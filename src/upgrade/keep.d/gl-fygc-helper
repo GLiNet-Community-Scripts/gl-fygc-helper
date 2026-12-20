@@ -1,0 +1,8 @@
+/usr/bin/gl-fygc-helper
+/usr/bin/fygc-verify
+/etc/init.d/gl-fygc-helper
+/etc/rc.d/S11gl-fygc-helper
+/lib/upgrade/keep.d/gl-fygc-helper
+/etc/gl-fygc-helper/
+/etc/gl-fygc-updates
+/etc/gl-fygc-cache/

@@ -1,0 +1,123 @@
+# Offline package registration after Keep Settings
+
+A firmware upgrade can preserve a plug-in's files and discard its entry in the
+native package database. The plug-in can still work while it is missing from
+the package list. This design uses a local same-version installation to restore
+that entry. FYGC is the first implementation. Each plug-in needs its own keys,
+cache directory, file checks, state checks and uninstall hooks.
+
+## Shared contract
+
+1. Publish an IPK and an APK for the same stable version. Bind both lengths
+   and SHA-256 hashes in one signed release manifest. Verify against a pinned
+   public key. Keep the APK signing key scoped to the installation transaction.
+   Never replace a published pair in place. Assign a new version to every rebuild,
+   including a signing-key change. The cache check compares the signed version
+   with the installed version. It cannot distinguish two builds with the same number.
+2. Have the installer retain the signed manifest, signature and both packages
+   outside the managed package files. The cache belongs to the plug-in. Include
+   it in the native Keep Settings list. Keep code, preferences and recovery
+   data independently verifiable. Never save or restore the package database.
+3. After startup, check the current package manager and registration. An
+   existing registration ends the check. An ambiguous manager, incomplete
+   installation, active upgrade, conflicting operation or invalid recovery
+   record must prevent installation.
+4. Verify the selected local package against the trusted manifest and require
+   the exact installed version. Use the native package manager's simulation
+   and local install. Verify the new registration, payload and original state.
+   Never fetch a replacement as part of registration. Respect an administrator's update
+   choice independently of this repair.
+5. Remove the cache on deletion, including when the package manager already
+   lost its record. A cache by itself must never start an installation.
+
+## FYGC integration
+
+The [universal installer](../packaging/README.md#universal-first-installation)
+selects the native format from the package database layout. It verifies both
+formats, installs the native package, checks registration and calls
+`gl-fygc-helper cache-release` from a private, root-owned 0700 staging
+directory containing these four files. The command takes no arguments and
+reads its working directory.
+
+| Local name | Input |
+| --- | --- |
+| `release` | Stable manifest |
+| `release.sig` | Detached usign signature |
+| `payload.ipk` | IPK named by the release version |
+| `payload.apk` | APK named by the release version |
+
+This command does not contact a server. A bare package installation cannot
+populate the pair by itself. A successful version update also tries to fetch
+the companion format and refresh the pair. Notification checks only fetch
+metadata. The cache is optional. Failure to refresh it is logged and does
+not convert a successful update into a failed installation.
+
+FYGC uses `/etc/gl-fygc-cache/` with private files. It checks for space for
+both packages plus a 1 MiB reserve before replacement. It removes the previous
+signature first and writes the new signature last. An interruption can leave
+no usable cache. Signature, exact version, size and digest are always checked
+again before installation. If space drops below the reserve, repair stops.
+
+The early removal hook does not wait for package recovery. If the signature
+exists, a background process waits 120 seconds before invoking
+`gl-fygc-helper register-local`. It can retry a busy check after 30 and 60
+seconds. Recovery waits for nginx and avoids active package managers. It
+shares the writer lock, maintenance checks and interrupted installation
+marker with the updater. An installation error requires review. See the
+[package recovery procedure](../packaging/README.md#recovering-an-interrupted-fygc-update).
+
+### Check recovery readiness
+
+Before upgrading firmware, run `gl-fygc-helper status` while FYGC is idle. On a signed
+installation, `cache ready` means both packages match the signed manifest for the installed
+version. It does not predict compatibility with future firmware. An older or different
+signed pair reports `stale`. A missing directory reports `missing`, and an incomplete,
+unsafe or unverifiable pair reports `invalid`. Check `registration` separately. A record in
+the native database does not guarantee that the GL Plug-ins catalog lists FYGC.
+If status reports `registration broken`, stop before updating or deleting FYGC.
+FYGC found duplicate records, an incomplete or unrecognized opkg installation status,
+or an APK error flag for files, scripts or extended attributes. You can still stop daily
+checks. See [package recovery](../packaging/README.md#recovering-an-interrupted-fygc-update).
+
+To retry a cache refresh, obtain the exact installed release and its detached manifest
+signature from a trusted source. In a new private root-owned directory with mode 0700,
+use the four local names in the table above. Run `gl-fygc-helper cache-release` there and
+check status again. If the command refuses, resolve any partial installation, permission
+or recovery problem first. Keep your backups and avoid overwriting the installed files.
+
+If registration is still absent after the startup retries, review the system log. After
+resolving the cause, run `gl-fygc-helper register-local` and check status again. This
+retries local registration without rebooting. Confirm that status reports
+`registration present` before updating. APK can keep the old configuration and
+write a separate `.apk-new` file if ownership is missing, so FYGC blocks online
+installation of a newer APK until registration returns. If the matching signed
+cache is unavailable, seek support before reinstalling. Opted-in update checks
+can separately contact GitHub after startup.
+
+### Conflicting settings after migration
+
+The new firmware can generate a second configuration while FYGC retains the
+original. For a completed removal with a verified journal, offline registration
+can proceed if all recovery sources are accounted for. FYGC checks the full
+archive, including the duplicate files, modes and hashes. The cache must still
+match the installed version. This exception applies only when native
+registration is absent. It does not authorize a remote update or deletion.
+
+The manual MT3000 switch from stable 4.11.4 to 4.11.2-op25 beta1 is a separate
+compatibility test. A reinstall within either branch can also lose registration.
+The branch switch can retire the old GoodPAS switch action. FYGC checks
+the exact file record, its absence from both filesystems, matching live and ROM
+`aw-s2s` package lists and the retained mptun service and configuration records.
+Unknown missing sources still block registration. A duplicate configuration
+remains available for [explicit recovery](../README.md) even after the package
+manager reports FYGC installed.
+
+## Verification before rollout to other plug-ins
+
+Test stock and removed states, manual and opted-in preferences, both package
+formats, a firmware change between managers, repeated boot and both deletion
+paths. Confirm native registration and ownership in addition to served UI.
+Verify that registration makes no network requests and that a missing, corrupt, stale or
+unsafe cache cannot authorize an installation. Test the plug-in's own settings
+and service behavior through its native installation hooks. A VPN plug-in
+must separately verify routing and traffic protection across this operation.

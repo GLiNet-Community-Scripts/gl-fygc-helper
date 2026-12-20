@@ -1,0 +1,799 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Use the signed-in GL admin panel’s native RPC client.
+(() => {
+  'use strict';
+  const id = 'fygc-helper';
+  if (document.getElementById(id)) return;
+  const applications = document.currentScript?.dataset.layout === 'applications';
+
+  const host = document.createElement('div');
+  host.id = id;
+  const root = host.attachShadow({mode: 'open'});
+  const style = document.createElement('style');
+  style.textContent = `
+    :host { color-scheme:light; }
+    * { box-sizing:border-box }
+    dialog { --ink:#112f42; --muted:#516979; --edge:#dce6eb; --surface:white;
+      --soft:#f2f7f9; --accent:#006c67; --tint:#def6ee; --red:#ae2c37;
+      font:14px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--surface);
+      padding:0; width:min(510px,calc(100vw - 24px)); max-height:calc(100dvh - 24px);
+      border:1px solid var(--edge); border-radius:16px; box-shadow:0 20px 65px #00273a36;
+      overscroll-behavior:contain; text-align:left; }
+    dialog::backdrop { background:#001b2b66 }
+    dialog.quick { position:fixed; inset:auto; margin:0; width:min(340px,calc(100vw - 24px)) }
+    .quick::backdrop { background:#001b2b18 }
+    header,footer,.row { display:flex; align-items:center; gap:12px }
+    header { border-bottom:1px solid var(--edge); padding:14px 22px }
+    header strong { font-size:15px; flex:1 }
+    main { padding:22px }
+    footer { padding:15px 22px; gap:8px; justify-content:flex-end; flex-wrap:wrap;
+      background:var(--soft); border-top:1px solid var(--edge) }
+    h2 { font-size:21px; font-weight:650; letter-spacing:-.4px; line-height:1.3; margin:0 }
+    p { color:var(--muted); margin:8px 0 0 }
+    small { font-size:12px; color:var(--muted) }
+    .badge { font-size:11px; text-transform:uppercase; font-weight:700; letter-spacing:1px;
+      border:1px solid var(--edge); padding:3px 8px; border-radius:6px; color:var(--muted) }
+    .glyph { display:grid; place-items:center; width:46px; height:46px; flex:none;
+      background:var(--tint); color:var(--accent); border-radius:14px }
+    button { cursor:pointer; border:1px solid var(--edge); border-radius:8px;
+      padding:10px 14px; font:600 13px/1.4 system-ui,sans-serif;
+      color:var(--ink); background:var(--surface); min-height:40px }
+    button:hover { filter:brightness(.94); text-decoration:underline }
+    button:focus-visible { outline:3px solid #268fda; outline-offset:2px }
+    .close { font:24px/1 system-ui,sans-serif; padding:0; width:36px; min-height:36px;
+      background:transparent; border:0; color:var(--muted) }
+    .primary { background:#007871; color:white; border-color:transparent }
+    .danger { background:#b42535; color:white; border-color:transparent }
+    .delete { margin-right:auto; color:var(--ink); background:none; border-color:transparent }
+    summary,a { color:var(--accent); cursor:pointer; font-weight:600 }
+    ul { list-style:none; padding:0; margin:18px 0 0; border-block:1px solid var(--edge) }
+    li { display:flex; align-items:center; justify-content:space-between; gap:8px;
+      font-size:13px; padding:10px 0 }
+    li+li { border-top:1px solid var(--edge) }
+    li span { color:var(--accent); font-weight:600; font-size:12px }
+    .note { font-size:12px; margin-top:16px }
+    .note button { flex:none; padding:6px 10px; min-height:36px }
+    .settings { flex-wrap:wrap; gap:8px; margin-top:8px }
+    .settings + small { display:block; margin-top:10px }
+    .settings select { flex:1; min-width:0; padding:8px; border-radius:8px; font:inherit;
+      background:var(--surface); color:var(--ink); border:1px solid var(--edge) }
+    .settings button:disabled { opacity:.55; cursor:default }
+    .warning { border-left:3px solid #e5a116; padding-left:10px; color:var(--ink) }
+    .credit { font-size:11px }
+    .credit a { color:inherit; font-weight:500; text-decoration:none }
+    .credit a:hover, .credit a:focus-visible { text-decoration:underline }
+    @media(max-width:460px) {
+      header,footer,main { padding:15px }
+      footer button { width:100% }
+
+      h2 { font-size:18px }
+    }
+    @media(prefers-color-scheme:dark) {
+      dialog { --ink:#eef7f9; --muted:#b5c9d2; --edge:#385160; --surface:#122c3a;
+        --soft:#0c2431; --accent:#82e6d3; --tint:#174945; --red:#ff9eaa }
+    }`;
+  const panel = document.createElement('dialog');
+  panel.setAttribute('aria-labelledby', 'title');
+  root.append(style, panel);
+  document.body.append(host);
+
+  function element(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+
+  function icon(removed) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('width','23');
+    svg.setAttribute('height','23');
+    svg.setAttribute('aria-hidden','true');
+    const path = document.createElementNS(ns,'path');
+    path.setAttribute('d', removed
+      ? 'M3 3l18 18M9 5a7 7 0 0 1 10 6 4 4 0 0 1 2 6M6 7a7 7 0 0 0-1 4 4 4 0 0 0 1 8h10'
+      : 'M6 19a4 4 0 0 1-1-8 7 7 0 0 1 14 0 4 4 0 0 1-1 8Z');
+    for (const [key,value] of Object.entries({fill:'none',stroke:'currentColor',
+        'stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round'})) {
+      path.setAttribute(key,value);
+    }
+    svg.append(path);
+    return svg;
+  }
+
+  function button(label, action, cls) {
+    const b = element('button', label, cls);
+    b.type = 'button';
+    b.addEventListener('click', action);
+    return b;
+  }
+
+  const readme = 'https://github.com/RemoteToHome-io/gl-fygc-helper#readme';
+  const labels = {
+    removed:'GoodCloud removed', stock:'GoodCloud installed', partial:'Incomplete installation',
+    none:'No supported packages', loading:'Checking GoodCloud…', error:'Status unavailable',
+    busy:'FYGC is busy',
+    uncertain:'Check the last change', writing:'Change in progress',
+    prepare:'Preparing permissions…', remove:'Removing GoodCloud…', restore:'Restoring GoodCloud…',
+    delete:'Deleting FYGC Helper…', update:'Updating FYGC…', updated:'FYGC updated',
+    preferences:'Saving update settings…'
+  };
+  let state = 'loading';
+  let components = [];
+  let preparation = false;
+  let recoveryReview = false;
+  let brokenRegistration = false;
+  let restricted = false;
+  const restrictedUpdates = data => data.recovery_review === true || data.registration === 'broken' ||
+    data.registration_required === true;
+  let packaged = false;
+  let updatable = false;
+  let recoveryNotice = '';
+  function offlineNotice(data) {
+    if (data.packaged !== true) return '';
+    const notes = [];
+    if (data.registration === 'broken') {
+      notes.push('The package manager reports a broken FYGC installation. Repair it before updating or deleting FYGC.');
+    }
+    if (data.registration === 'absent') notes.push('FYGC is missing from the package manager. After a reboot, wait a few minutes and check again.');
+    if (data.registration_required === true) {
+      notes.push(data.cache === 'ready'
+        ? 'Before updating FYGC, restore APK registration from the matching cache over SSH with gl-fygc-helper register-local. If it fails, contact support.'
+        : 'Contact support to restore APK registration before updating FYGC. A matching installer cache is required.');
+    } else if (['missing','stale','invalid'].includes(data.cache)) {
+      notes.push('The offline installer cache is ' + data.cache +
+        '. Before upgrading firmware, refresh the cache so FYGC can restore its package registration.');
+    }
+    return notes.join(' ');
+  }
+  let updates = {};
+  const modes = {manual:'Manual only',notify:'Check daily and notify',automatic:'Check and install daily'};
+  const version = v => typeof v === 'string' && /^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/.test(v);
+  const timestamp = t => typeof t === 'string' && /^[1-9]\d{9}$/.test(t);
+  function updateInfo(data) {
+    if (data.warning === 'repair') return {warning:'repair',id:data.notice_id === 'repair' ? 'repair' : null};
+    if (!Object.keys(modes).includes(data.mode)) return {};
+    if (!updatable) {
+      if (restricted && packaged && data.updatable === undefined && version(data.installed)) {
+        return {mode:data.mode,installed:data.installed};
+      }
+      return {};
+    }
+    const info = {mode:data.mode};
+    if (version(data.installed)) info.installed = data.installed;
+    if (version(data.available) && info.installed) {
+      const parts = info.installed.split('.');
+      const difference = data.available.split('.').map((n,i) => n - parts[i]).find(n => n);
+      if (difference > 0) info.available = data.available;
+    }
+    if (timestamp(data.last_check)) {
+      const last = Number(data.last_check)*1000;
+      info.checked = new Date(last).toLocaleString();
+      info.overdue = Date.now() - last > 48*60*60*1000;
+    }
+    if (data.mode !== 'manual' && data.warning === 'firmware' && timestamp(data.notice_id)) {
+      info.warning = 'firmware';
+      info.id = data.notice_id;
+    }
+    return info;
+  }
+  const reviewMessage = 'Some original files are missing from this firmware or saved settings conflict. ' +
+    'FYGC kept your recovery data. Review gl-fygc-helper restore --dry-run on the command line before restoring.';
+  const reloadNotice = 'Change verified. Reload the admin page to refresh the vendor menus.';
+  function componentNames(flags) {
+    const names = [];
+    if (flags?.account === true) names.push('GL.iNet Account');
+    if (flags?.cloud === true) {
+      names.push(flags.terminal === true ? 'GoodCloud & remote terminal' : 'GoodCloud');
+    } else if (flags?.terminal === true) names.push('Remote terminal');
+    if (flags?.s2s === true) names.push('Site-to-Site');
+    if (flags?.goodpas === true) names.push('GoodPAS (AstroWarp)');
+    return names;
+  }
+  // Browser storage holds only a check hint and notice acknowledgments. Always read fresh state.
+  const flag = 'fygc.checkRequired';
+  const uncertain = 'A change may still be running. Wait for it to finish, then check status before trying again.';
+  const repair = 'Keep your backup. Do not retry Update FYGC or use Delete plugin. ' +
+    'Run gl-fygc-helper status to check the engine version and cloud state. ' +
+    'If repair is needed, verify the official package for that exact version before a manual reinstall. ' +
+    'If unsure, contact support.';
+  const updateUnknown = 'FYGC may be partially installed. The update may still be running. Wait for it to finish. ' + repair;
+  const updateStops = {
+    busy:'Wait for any firmware upgrade or other operation to finish before updating FYGC.',
+    refused:'FYGC stopped before installing the update. Check status and review the installation from the command line.',
+    recovery_review:'Update stopped before installation. Keep your recovery data and review the restore or cleanup with support.',
+    update_preflight:'FYGC stopped before installation. No update was installed. Check download access, free space and package manager availability. Never bypass verification.',
+    update_repair:'FYGC stopped before installation. Check the existing package files. ' + repair
+  };
+  const recovery = 'If status shows Incomplete installation, use the command line to finish removal or restore the files.';
+  const messages = {
+    busy:'Wait for the current operation to finish, then check status.',
+    invalid_preferences:'FYGC cannot verify its update settings. Check the package and backup first. See the README for command-line recovery with gl-fygc-helper preferences manual.',
+    confirmation_required:'A cloud binding or active mesh requires review. Run gl-fygc-helper remove --yes --dry-run from a local connection. Automatic removal can pause after a firmware upgrade.',
+    preparation_required:'Check status to prepare directory permissions before removal.',
+    recovery_review:reviewMessage,
+    refused:'The helper refused the operation. Check status and review the command-line preview. ' + recovery,
+    preflight_unavailable:'Could not check service status before this change. No changes were made. Wait a moment and check status again.',
+    forbidden:'Sign in as the router administrator to check status.',
+    verify_failed:'The helper could not verify the expected state. Check the installation from the command line.',
+    runtime_unknown:'Service status could not be verified. Wait a moment and check status again. ' + recovery,
+    wrong_state:'The installation changed. Check status before choosing an action.',
+    failed:'The helper reported an error. Check the installation from the command line.',
+    unavailable:'The helper did not return a complete response. Check your admin connection and try checking status again.',
+    invalid_args:'The dashboard request was rejected. Check that the dashboard and helper versions match.',
+    unsupported:'This helper does not support the requested operation.'
+  };
+  let generation = 0;
+  let pending = false;
+  let writing = false;
+  let needsCheck = '';
+  let notice = '';
+  let dashboard;
+  try {
+    const hint = sessionStorage.getItem(flag);
+    if (hint === '1' || hint === 'update' || Object.prototype.hasOwnProperty.call(updateStops,hint)) {
+      needsCheck = hint;
+    }
+  } catch {}
+  function markCheck(value) {
+    needsCheck = value;
+    try {
+      if (value) sessionStorage.setItem(flag,value);
+      else sessionStorage.removeItem(flag);
+    } catch {}
+  }
+  function open(view) {
+    show(view);
+    if (!pending && !needsCheck) request('status');
+  }
+  async function request(method, choice) {
+    const reading = method === 'status';
+    const deleting = method === 'delete';
+    const updating = method === 'update';
+    const original = state;
+    const saving = method === 'preferences';
+    const optingOut = saving && restricted && choice === 'manual' &&
+      ['notify','automatic'].includes(updates.mode);
+    const installed = updates.installed;
+    if (saving && !optingOut && (!updatable || !updates.mode || !Object.keys(modes).includes(choice) || (choice === updates.mode && !updates.overdue))) return;
+    const confirm = deleting ? 'delete_' + state : saving ? choice : method;
+    if (pending || writing || !dashboard || state === 'updated' || (!reading && needsCheck)) return;
+    const token = ++generation;
+    pending = true;
+    if (!reading) {
+      writing = true;
+      markCheck(updating ? 'update' : '1');
+    }
+    notice = '';
+    recoveryNotice = '';
+    components = [];
+    preparation = false;
+    recoveryReview = false;
+    brokenRegistration = false;
+    restricted = false;
+    packaged = false;
+    updatable = false;
+    updates = {};
+    statusFrom = reading ? original : '';
+    state = reading ? 'loading' : method;
+    render();
+    let data;
+    try {
+      const args = reading ? {} : {confirm};
+      // Update allows 180 seconds plus two 75-second snapshots and proxy overhead.
+      data = await window.$rpcRequest('call',['sid','fygc',method,args],
+        {isCancel:false,timeout:reading ? 90000 : updating ? 350000 : 260000});
+    } catch {
+      // Transport errors leave the outcome unknown. Never resubmit a write.
+    }
+    if (!reading) writing = false;
+    if (deleting && data?.ok === true && data.state === 'deleted') {
+      markCheck('');
+      observer.disconnect();
+      window.removeEventListener('resize',position);
+      dashboard = null;
+      panel.close();
+      entry.remove();
+      marker.remove();
+      headerStyle.remove();
+      host.remove();
+      return;
+    }
+    const validUpdate = updating && data?.ok === true && data.state === original &&
+      data.updatable === true && data.packaged === true && data.recovery_review === undefined && !restrictedUpdates(data) &&
+      (data.preparation === undefined || (data.preparation === true && original === 'stock')) &&
+      version(data.version);
+    // A dashboard remount still runs this copy of the script. Only a page reload replaces it.
+    if (validUpdate && data.update === 'installed') {
+      pending = false;
+      markCheck('');
+      state = 'updated';
+      recoveryNotice = offlineNotice(data);
+      notice = 'FYGC ' + data.version + ' installed. Reload the admin page to use the new version.';
+      render();
+      return;
+    }
+    const code = data?.ok === false ? data.code : null;
+    if (updating && typeof code === 'string' && Object.prototype.hasOwnProperty.call(updateStops,code)) {
+      markCheck(code);
+      pending = false;
+      state = code === 'busy' ? 'busy' : 'error';
+      notice = updateStops[code];
+      render();
+      return;
+    }
+    if (token !== generation) {
+      if (!reading && dashboard) {
+        pending = false;
+        state = 'uncertain';
+        notice = updating ? updateUnknown : uncertain;
+        render();
+      }
+      return;
+    }
+    pending = false;
+    if (data?.ok === true && ['removed','stock','partial','none'].includes(data.state)
+        && (data.recovery_review === undefined ||
+          (data.recovery_review === true && data.state === 'removed'))
+        && (data.preparation === undefined ||
+          (data.preparation === true && data.state === 'stock' && method !== 'prepare'))
+        && (reading || (saving ? data.mode === choice && data.state === original &&
+            data.packaged === true && (optingOut
+              ? restrictedUpdates(data) && data.updatable === undefined && data.installed === installed
+              : data.updatable === true && data.recovery_review === undefined && !restrictedUpdates(data))
+          : updating ? validUpdate && data.update === 'current'
+          : data.state === (method === 'remove' ? 'removed' : 'stock')))) {
+      state = data.state;
+      preparation = data.preparation === true;
+      recoveryReview = data.recovery_review === true;
+      packaged = data.packaged === true;
+      brokenRegistration = data.registration === 'broken';
+      restricted = restrictedUpdates(data);
+      updatable = packaged && !restricted && data.updatable === true;
+      updates = updateInfo(data);
+      recoveryNotice = offlineNotice(data);
+      if (state === 'stock' || state === 'removed') components = componentNames(data.components);
+      markCheck('');
+      if (updates.warning === 'repair') {
+        state = 'error';
+        updatable = false;
+        notice = repair;
+      } else if (saving) notice = 'Update settings saved.';
+      else if (updating) notice = 'FYGC ' + data.version + ' is up to date.';
+      else if (method === 'prepare') notice = 'Permissions prepared. GoodCloud is still installed.';
+      else if (!reading) notice = reloadNotice;
+    } else {
+      state = code === 'busy' ? code : 'error';
+      notice = typeof code === 'string' && Object.prototype.hasOwnProperty.call(messages,code)
+        ? messages[code] : messages.unavailable;
+      if (reading && updateStops[needsCheck]) {
+        notice += ' ' + updateStops[needsCheck];
+      } else if (needsCheck && !['forbidden','invalid_args','confirmation_required',
+          'unsupported','wrong_state','busy','preflight_unavailable','preparation_required','recovery_review'].includes(code)) {
+        state = 'uncertain';
+        notice = needsCheck === 'update' ? updateUnknown : notice + ' ' + uncertain;
+      }
+    }
+    render();
+    if (reading && updates.id && !panel.open) showNotice();
+  }
+  function render() {
+    refresh();
+    if (panel.open) show(screen);
+  }
+  function externalLink(label, url) {
+    const link = element('a',label);
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  }
+  function documentation() {
+    const details = element('details','','note');
+    details.append(element('summary','What is FYGC Helper?'),
+      element('p','FYGC is an independent add-on installed by a router administrator. It lets you remove or restore GL.iNet cloud management locally. It can repeat removal after a firmware upgrade that retains settings.'),
+      element('p',(components.length ? 'This router’s cloud components include ' + components.join(', ') + '. ' : '') +
+        'Local administration remains available. These controls leave Dynamic DNS alone.'));
+    details.append(externalLink('FYGC README on GitHub',readme));
+    const credit = element('p','From ','credit');
+    credit.append(externalLink('remotetohome.io','https://remotetohome.io/'));
+    details.append(credit);
+    details.addEventListener('toggle',position);
+    return details;
+  }
+  const seen = new Set();
+  function showNotice() {
+    const key = 'fygc.notice.' + updates.id;
+    if (seen.has(key)) return;
+    try { if (localStorage.getItem(key) === 'seen') return; } catch {}
+    show('manage');
+  }
+  function rememberNotice() {
+    const key = 'fygc.notice.' + updates.id;
+    if (seen.has(key)) return;
+    seen.add(key);
+    try { localStorage.setItem(key,'seen'); } catch {}
+  }
+  function updateSummary(body) {
+    if (updates.warning === 'firmware') {
+      const warning = element('p','A GL.iNet firmware upgrade may affect FYGC. Check the FYGC README before upgrading.','warning');
+      warning.append(' ',externalLink('Read the README',readme));
+      body.append(warning);
+    }
+    if (!updates.installed) return;
+    const line = element('p','FYGC ' + updates.installed + ' installed','note');
+    if (updates.available) {
+      line.append(' · ' + updates.available + ' available · ',
+        externalLink('Release notes','https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v' + updates.available));
+    }
+    if (updates.checked) line.append(element('br'), 'Last checked ' + updates.checked);
+    body.append(line);
+    if (!recoveryReview && updates.mode !== 'manual' && !updates.checked) line.append(element('br'), 'No successful update check yet.');
+    if (updates.overdue) body.append(element('p','Daily update check overdue. Check connectivity and save your update preference again.','warning'));
+  }
+  function updateSettings() {
+    const wrapper = element('div','','note');
+    const select = element('select');
+    select.setAttribute('aria-label','FYGC updates');
+    for (const [value,label] of Object.entries(modes)) select.append(new Option(label,value));
+    select.value = updates.mode;
+    const save = button('Save',() => {
+      if (panel.open && screen === 'manage' && panel.contains(save)) request('preferences',select.value);
+    });
+    const explanation = element('small');
+    function describe() {
+      save.disabled = select.value === updates.mode && !updates.overdue;
+      explanation.textContent = select.value === 'manual' ? 'FYGC checks for updates only when you select Update FYGC.' :
+        'FYGC checks GitHub daily and shows firmware warnings here. GitHub and its download providers can see the public IP address used by the router. This may be your WAN IP even when a VPN is active. ' +
+        (select.value === 'automatic' ? 'Signed stable updates install automatically without rebooting.' :
+          'An amber dot signals an update. You choose when to install it.');
+    }
+    select.addEventListener('change',describe);
+    describe();
+    const line = element('div','','row settings');
+    line.append(select,save);
+    wrapper.append(line,explanation);
+    return wrapper;
+  }
+  let screen = '';
+  const marker = button('', () => open('quick'));
+  const menu = button('', () => open('manage'));
+  const menuLabel = element('span','Cloud Services');
+  menu.append(menuLabel);
+  const menuIcon = element('span');
+  menuIcon.setAttribute('aria-hidden','true');
+  menuIcon.style.cssText = 'display:flex;width:18px;align-items:center';
+  menu.prepend(menuIcon);
+  for (const b of [marker,menu]) b.setAttribute('aria-haspopup','dialog');
+  marker.style.cssText = 'display:grid;place-items:center;flex:none;width:36px;height:36px;' +
+    'margin-right:8px;background:transparent;color:var(--icon,#176e78);border:0;cursor:pointer';
+  menu.style.cssText = 'display:flex;align-items:center;gap:12px;width:100%;min-height:56px;' +
+    'padding:10px 20px;background:transparent;color:var(--text-menu,#d7e7ed);' +
+    'border:0;cursor:pointer;text-transform:uppercase;font-family:inherit;font-size:14px;font-weight:400';
+  const entry = element('li');
+  entry.setAttribute('role','none');
+  entry.style.cssText = 'padding:0;list-style:none';
+  if (applications) {
+    entry.style.background = 'var(--background-submenu,transparent)';
+    menu.style.cssText = 'display:flex;align-items:center;justify-content:space-between;width:100%;' +
+      'height:40px;padding:0 20px 0 40px;background:transparent;color:var(--text-menu,inherit);font:inherit;' +
+      'text-transform:none;cursor:pointer;border:0;box-sizing:border-box';
+    menu.append(menuIcon);
+  }
+  entry.append(menu);
+  marker.style.borderRight = '1px solid currentColor';
+  marker.style.height = '18px';
+  marker.style.padding = '0 16px 0 0';
+  marker.style.marginRight = '16px';
+  for (const b of [marker,menu]) {
+    if (applications && b === menu) {
+      b.onmouseenter = () => { b.style.color = 'var(--text-menu-hover,var(--text-menu,inherit))'; };
+      b.onmouseleave = () => { b.style.color = 'var(--text-menu,inherit)'; };
+      continue;
+    }
+    b.onmouseenter = () => { b.style.backgroundColor = 'rgba(31,171,165,.16)'; };
+    b.onmouseleave = () => { b.style.backgroundColor = 'transparent'; };
+  }
+  // Some GL headers render a standalone cloud even without the Cloud Services menu.
+  // Keep Vue's nodes intact. The rule stops applying as soon as our replacement goes away.
+  const headerCloud = '.cloud-services-wrapper.clouds';
+  const replacedCloud = '.hd-right > [data-fygc-replacement] ~ ' + headerCloud;
+  const headerStyle = element('style',replacedCloud + ', ' + replacedCloud +
+    ' + span.divide-right {display:none !important}');
+  if (!applications) document.head.append(headerStyle);
+  let statusFrom = '';
+  let nativeMenu = false;
+  let nativeIcon = false;
+  let legacySlot = false;
+  function indicator(control, title) {
+    control.querySelector('[data-fygc-dot]')?.remove();
+    if (updates.available || updates.warning) {
+      const dot = element('span');
+      dot.dataset.fygcDot = '';
+      dot.style.cssText = 'position:absolute;right:6px;top:4px;width:8px;height:8px;' +
+        'border-radius:50%;background:#f5ab18;box-shadow:0 0 0 1px #784500';
+      control.style.position = 'relative';
+      control.append(dot);
+      title += updates.warning ? ' · FYGC warning' : ' · FYGC update available';
+    }
+    control.title = title;
+    control.setAttribute('aria-label',title);
+  }
+  function refresh() {
+    // Retain only the previous branding during a read. Actions still use the pending state.
+    const removed = state === 'removed' || (state === 'loading' && statusFrom === 'removed');
+    const distinct = nativeMenu || nativeIcon || !removed;
+    const cloud = icon(removed);
+    cloud.setAttribute('height','18');
+    cloud.setAttribute('width','18');
+    if (applications) {
+      const replacement = legacySlot && !distinct;
+      menuLabel.textContent = replacement ? 'GoodCloud' : 'FYGC Helper';
+      menuIcon.replaceChildren();
+      if (replacement) menuIcon.append(cloud);
+      indicator(menu,menuLabel.textContent + ' · ' + labels[state]);
+      return;
+    }
+    marker.style.display = state === 'loading' && statusFrom === 'loading' ? 'none' : 'grid';
+    marker.toggleAttribute('data-fygc-replacement',!distinct);
+    menuLabel.textContent = distinct ? 'FYGC Helper' : 'Cloud Services';
+    menuIcon.replaceChildren(distinct ? element('span','⚙') : icon(removed));
+    const badge = element('span','FYGC');
+    badge.style.cssText = 'font:600 11px Arial,sans-serif';
+    marker.style.width = distinct ? '52px' : '36px';
+    marker.replaceChildren(distinct ? badge : cloud);
+    indicator(menu,menuLabel.textContent + ' · ' + labels[state]);
+    indicator(marker,(distinct ? 'FYGC Helper · ' : 'Cloud Services · FYGC Helper · ') + labels[state]);
+  }
+  refresh();
+
+  function position() {
+    if (!panel.open || screen !== 'quick') return;
+    const box = marker.getBoundingClientRect();
+    panel.style.left = Math.max(12,Math.min(box.right,innerWidth-12)-panel.offsetWidth)+'px';
+    panel.style.top = Math.max(12,Math.min(box.bottom+9,innerHeight-panel.offsetHeight-12))+'px';
+  }
+  function show(next) {
+    screen = next;
+    panel.classList.toggle('quick',next === 'quick');
+    panel.removeAttribute('style');
+    const head = element('header');
+    const close = button('×', () => panel.close(), 'close');
+    close.setAttribute('aria-label','Close');
+    head.append(element('strong','FYGC Helper'),close);
+    const body = element('main');
+    const footer = element('footer');
+    const title = element('h2');
+    title.id = 'title';
+    const row = element('div','','row');
+    const glyph = element('div','','glyph');
+    const removed = state === 'removed';
+    glyph.append(icon(removed));
+    row.append(glyph,title);
+    body.append(row);
+    const back = () => show('manage');
+    if (next === 'manage' || next === 'quick') {
+      title.textContent = labels[state];
+      title.setAttribute('aria-live','polite');
+      if (notice) body.append(element('p',notice));
+      if (recoveryNotice && state !== 'error') body.append(element('p',recoveryNotice,'warning'));
+      updateSummary(body);
+      if (removed || state === 'stock') {
+        body.append(element('p',removed
+          ? recoveryReview ? reviewMessage : 'FYGC removed cloud management. You can restore it from the firmware on this router.'
+          : 'The cloud components are present. Individual services may be disabled.'));
+        if (next === 'quick') {
+          footer.append(button('Manage GoodCloud',back,'primary'));
+        } else {
+          const list = element('ul');
+          for (const name of components) {
+            const li = element('li',name);
+            li.append(element('span',removed ? 'Removed' : 'Installed'));
+            list.append(li);
+          }
+          if (components.length) body.append(list);
+          body.append(element('p','Dynamic DNS stays unchanged.'));
+          if (updatable) {
+            const update = button('Update FYGC',() => {
+              if (panel.open && screen === 'manage' && panel.contains(update) && updatable) request('update');
+            });
+            const line = element('div','','row note');
+            line.append(update,element('small','Check for and install signed FYGC updates before upgrading router firmware.'));
+            body.append(line);
+            if (updates.mode) body.append(updateSettings());
+          } else if (restricted && ['notify','automatic'].includes(updates.mode)) {
+            const stop = button('Stop daily checks',() => {
+              if (panel.open && screen === 'manage' && panel.contains(stop)) request('preferences','manual');
+            });
+            body.append(element('p','FYGC updates: ' + modes[updates.mode] + '.'),stop);
+          }
+          if (notice === reloadNotice) footer.append(button('Reload admin page', () => {
+            if (applications && removed && /^#\/cloud(?:[/?]|$)/.test(location.hash)) {
+              history.replaceState(history.state,'','#/internet');
+            }
+            location.reload();
+          }));
+          if (packaged && !recoveryReview && !brokenRegistration) {
+            footer.append(button('Delete plugin',() => show('delete'),'delete'));
+          }
+          if (recoveryReview) {
+            footer.append(button('Check status',() => request('status'),'primary'));
+          } else if (preparation) {
+            body.append(element('p','FYGC needs to restrict who can change /etc before removal. If a service or dependency blocks preparation, review the command-line preview.'));
+            footer.append(button('Prepare permissions',() => show('prepare'),'primary'));
+          } else footer.append(button(removed ? 'Restore GoodCloud' : 'Remove GoodCloud',
+            () => show(removed ? 'restore' : 'remove'),'primary'));
+        }
+      } else if (state === 'updated') {
+        footer.append(button('Reload admin page',() => location.reload(),'primary'));
+      } else if (!pending) {
+        if (state === 'partial') body.append(element('p','The dashboard cannot complete this change. Use the command line to finish removal or restore the files.'));
+        if (state === 'none') body.append(element('p','Review the installation from the command line before making changes.'));
+        footer.append(button('Check status',() => request('status'),'primary'));
+      } else {
+        body.append(element('p', writing
+          ? 'A change is running. Keep this tab open and avoid reloading until it finishes.'
+          : 'Reading the current installation and service state.'));
+      }
+      const help = documentation();
+      help.open = !!panel.querySelector('details[open]');
+      body.append(help);
+    } else if (next === 'delete') {
+      const original = state;
+      title.textContent = 'Delete FYGC Helper?';
+      body.append(element('p','This removes the FYGC menu, dashboard controls, scheduled update checks and startup protection.'),
+        element('p',removed
+          ? 'GoodCloud stays removed on this firmware. An upgrade or reinstall can bring it back, even with Keep Settings enabled. FYGC will no longer remove it automatically.'
+          : 'GoodCloud stays installed. Its service settings will not change.'));
+      if (!removed && !nativeMenu) {
+        body.append(element('p','Reload the admin page after deletion to see the original GoodCloud menu.'));
+      }
+      if (removed) {
+        body.append(element('p','To restore GoodCloud now, cancel and choose Restore GoodCloud first. Private recovery files stay on the router. The first-install script refuses to overwrite them. Back them up securely and ask for help before reinstalling.'));
+      }
+      footer.append(button('Cancel',back),button('Delete FYGC Helper',() => {
+        if (!panel.open || screen !== next || pending || !packaged || recoveryReview || brokenRegistration ||
+            original !== state || !['removed','stock'].includes(state)) return;
+        screen = 'manage';
+        request('delete');
+      },'danger'));
+    } else {
+      const restore = next === 'restore';
+      const prepare = next === 'prepare';
+      if (prepare) {
+        title.textContent = 'Prepare permissions?';
+        body.append(element('p','FYGC removes group write permission from /etc only (0775 to 0755). Files and folders inside it keep their permissions.'),
+          element('p','This change stays in place after you restore GoodCloud. While GoodCloud is removed, FYGC may repeat the change if a Keep Settings upgrade sets /etc to 0775 again.'),
+          element('p','Removing GoodCloud requires a separate confirmation. A cloud binding or mesh setting requires review on the command line.'));
+      } else {
+        title.textContent = restore ? 'Restore GoodCloud?' : 'Remove GoodCloud?';
+        body.append(element('p', restore
+          ? 'Restore the cloud files and stop automatic removal. FYGC leaves the service switches it disabled off. Review them before enabling access.'
+          : 'This removes ' + (components.join(', ') || 'cloud management') +
+            '. Continue only if you can reach the router locally. FYGC can repeat removal after supported upgrades that keep settings and may restore /etc to its previous 0755 permissions. A binding or active mesh can pause automatic removal.'));
+      }
+      const confirm = prepare ? 'Confirm permissions' : restore ? 'Confirm restore' : 'Confirm removal';
+      footer.append(button('Cancel',back),button(confirm,() => {
+        if (!panel.open || screen !== next || pending || recoveryReview || prepare !== preparation || state !== (restore ? 'removed' : 'stock')) return;
+        screen = 'manage';
+        request(next);
+      },restore ? 'primary' : 'danger'));
+    }
+    panel.replaceChildren(head,body,footer);
+    if (!panel.open) panel.showModal();
+    if (updates.id && (next === 'manage' || next === 'quick')) rememberNotice();
+    position();
+    close.focus({preventScroll:true});
+  }
+
+  panel.addEventListener('click', e => {
+    if (e.target !== panel) return;
+    const b = panel.getBoundingClientRect();
+    if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)
+      panel.close();
+  });
+  window.addEventListener('resize',position);
+  function mountApplications(nav) {
+    const group = nav.querySelector('[data-testid="navbar.applications.button"] .el-menu-item-group > ul');
+    if (!group) {
+      entry.remove();
+      return;
+    }
+    const rows = [...group.children].filter(row => row !== entry);
+    const find = name => rows.find(row => row.dataset.testid === 'navbar.applications.' + name + '.button');
+    const cloud = find('cloud');
+    const previous = cloud || find('dynamicdns');
+    const storage = find('nasview');
+    const hasSlot = !!(previous || storage);
+    if (nativeMenu !== !!cloud || legacySlot !== hasSlot) {
+      nativeMenu = !!cloud;
+      legacySlot = hasSlot;
+      refresh();
+    }
+    const anchor = previous ? rows[rows.indexOf(previous)+1] : storage;
+    if (entry.parentNode !== group || entry.nextElementSibling !== (anchor || null)) {
+      const ref = rows.find(row => !row.classList.contains('is-active')) || rows[0];
+      if (ref) {
+        const css = getComputedStyle(ref);
+        for (const key of ['fontFamily','fontSize','fontWeight','lineHeight','letterSpacing',
+                           'paddingLeft','paddingRight','height']) menu.style[key] = css[key];
+      }
+      group.insertBefore(entry,anchor || null);
+    }
+  }
+  function mount() {
+    const home = document.querySelector('#app .home-wrapper');
+    const header = home?.querySelector('.header-container .hd-wrapper .hd-right');
+    const nav = home?.querySelector('.menu-container .aside-wrapper > .el-menu');
+    const current = nav && (applications || header) ? home : null;
+    if (dashboard !== current) {
+      dashboard = current;
+      statusFrom = '';
+      generation++;
+      pending = writing;
+      components = [];
+      preparation = false;
+      recoveryReview = false;
+      brokenRegistration = false;
+      restricted = false;
+      packaged = false;
+      updatable = false;
+      updates = {};
+      recoveryNotice = '';
+      if (state !== 'updated') {
+        state = writing ? 'writing' : needsCheck ? 'uncertain' : 'loading';
+        notice = '';
+        if (needsCheck && !writing) {
+          if (updateStops[needsCheck]) {
+            state = needsCheck === 'busy' ? 'busy' : 'error';
+            notice = updateStops[needsCheck];
+          } else notice = needsCheck === 'update' ? updateUnknown : uncertain;
+        }
+      }
+      panel.close();
+      refresh();
+      if (current && !needsCheck && !writing) request('status');
+    }
+    if (!current) {
+      panel.close();
+      marker.remove();
+      entry.remove();
+      return;
+    }
+    if (applications) return mountApplications(nav);
+    if (marker.parentNode !== header) header.prepend(marker);
+    const items = [...nav.children].filter(item => item !== entry);
+    // GL can populate either control asynchronously, including after a restore.
+    const vendorMenu = items.some(item => item.querySelector('.icon-cloud-services') ||
+      (item.querySelector('.menu-title') || item).textContent.trim().toUpperCase() === 'CLOUD SERVICES');
+    const vendorIcon = [...header.querySelectorAll('.cloud-entry, .icon-cloud-services')].some(node => {
+      const wrapper = node.closest(headerCloud);
+      return !wrapper || wrapper.parentNode !== header;
+    });
+    if (nativeMenu !== vendorMenu || nativeIcon !== vendorIcon) {
+      nativeMenu = vendorMenu;
+      nativeIcon = vendorIcon;
+      refresh();
+    }
+    const vpn = items.find(item => item.querySelector('.icon-vpn') ||
+      (item.querySelector('.menu-title') || item).textContent.trim().toUpperCase() === 'VPN');
+    const clients = items.find(item => item.textContent.trim().toUpperCase() === 'CLIENTS');
+    const anchor = vpn || (clients ? items[items.indexOf(clients)+1] : null) || null;
+    if (entry.parentNode !== nav || entry.nextElementSibling !== anchor) {
+      const ref = nav.querySelector('.el-submenu__title, .el-menu-item');
+      if (ref) {
+        const css = getComputedStyle(ref);
+        for (const key of ['fontFamily','fontSize','fontWeight','letterSpacing']) {
+          menu.style[key] = css[key];
+        }
+      }
+      nav.insertBefore(entry,anchor);
+    }
+  }
+  // The router can replace the whole app element during startup or logout.
+  const observer = new MutationObserver(mount);
+  observer.observe(document.body,{childList:true,subtree:true});
+  mount();
+})();

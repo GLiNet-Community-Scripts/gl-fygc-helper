@@ -1,0 +1,453 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Run from the repository root with Lua 5.1+ or luatex --luaonly.
+local asynchronous
+local queue, session, checks = {}, {}, 0
+local function check(value, what)
+    assert(value, what)
+    checks = checks + 1
+end
+
+package.loaded["oui.rpc"] = {
+    session = function()
+        if asynchronous then coroutine.yield("session") end
+        if session == false then error("private error") end
+        return session
+    end
+}
+ngx = {ctx = {sid = "test"}, pipe = {}}
+local commands = {}
+function ngx.pipe.spawn(argv, opts)
+    commands[#commands + 1] = {argv, opts}
+    local item = table.remove(queue, 1)
+    if not item or item.unavailable then return nil, "private error" end
+    return {stdout_read_all = function()
+        if asynchronous then coroutine.yield("pipe") end
+        if item.throw then error("private error") end
+        return item.output
+    end}
+end
+
+local api = dofile("src/rpc/fygc")
+local function step(action, data, rc)
+    return {action = action, output = (data or "") .. "\nFYGC_RC=" .. (rc or 0) .. "\n"}
+end
+local function expect(method, args, desired, ...)
+    commands, queue = {}, {...}
+    local result = api[method](args)
+    local success = desired == "deleted" or desired == "stock" or desired == "removed" or desired == "partial" or desired == "none"
+    local key = success and "state" or "code"
+    check(result.ok == success and result[key] == desired,
+          method .. " expected " .. desired .. ", got " .. tostring(result[key]))
+    local fields = {mode=true, installed=true, available=true, warning=true, notice_id=true, last_check=true}
+    for k in pairs(result) do
+        check(k == "ok" or k == key or (success and (k == "components" or (k == "packaged" and result[k] == true) or
+            (k == "updatable" and result[k] == true and result.packaged == true and not result.recovery_review
+                and (desired == "stock" or desired == "removed")) or
+            (k == "cache" or k == "registration") or
+            (k == "registration_required" and result[k] == true and result.registration == "absent") or
+            ((k == "warning" or k == "notice_id") and result[k] == "repair") or
+            ((k == "installed" or k == "mode") and (result.recovery_review or result.registration == "broken" or result.registration_required) and result.packaged
+                and not result.updatable and result.warning ~= "repair") or
+            (fields[k] and result.updatable and type(result[k]) == "string" and result[k] ~= "-") or
+            (method == "update" and (k == "update" or k == "version")) or
+            (k == "recovery_review" and desired == "removed" and result[k] == true) or
+            (k == "preparation" and desired == "stock" and result[k] == true))), "unexpected field")
+    end
+    if success and desired ~= "deleted" then
+        check(type(result.components) == "table", "missing components")
+        local allowed = {account=true, cloud=true, terminal=true, s2s=true, goodpas=true}
+        for name, value in pairs(result.components) do
+            check(allowed[name] and value == true, "unexpected component or value")
+        end
+    end
+    check(#commands == select("#", ...), method .. " unexpected command count")
+    for i, command in ipairs(commands) do
+        local argv, opts = command[1], command[2]
+        local item = select(i, ...)
+        check(#argv == 3 and argv[1] == "/bin/sh" and argv[2] == "-c", "invalid command")
+        local purge = {preview="--dry-run", delete_stock="--confirm-stock", delete_removed="--confirm-removed"}
+        local expected = purge[item.action] and "purge " .. purge[item.action] or item.action
+        local update = {update_stock="update --confirm-stock", update_removed="update --confirm-removed"}
+        if update[item.action] then expected = update[item.action] end
+        check(argv[3]:find("/usr/bin/gl-fygc-helper " .. expected .. " ", 1, true), "wrong command")
+        local checked = argv[3]
+        if purge[item.action] or update[item.action] then checked = checked:gsub("%-%-[a-z%-]+ ", "", 1) end
+        if item.action == "prepare" then
+            check(checked:find("prepare --confirm-0755 >/dev/null </dev/null", 1, true), "prepare command")
+            checked = checked:gsub("%-%-confirm%-0755 ", "", 1)
+        end
+        check(not checked:find("--", 1, true) and checked:find("FYGC_CORE_ONLY=1", 1, true), "unsafe options")
+        local limits = {status=30000, verify=45000, prepare=90000, remove=120000, restore=90000}
+        limits.preview, limits.delete_stock, limits.delete_removed = 60000, 90000, 90000
+        limits.update_stock, limits.update_removed = 180000, 180000
+        if item.action:match("^preferences ") then limits[item.action] = 90000 end
+        check(opts.stdout_read_timeout == limits[item.action], "invalid timeout")
+    end
+    return result.components, result.preparation, result.recovery_review, result
+end
+
+local remove, restore = {confirm = "remove"}, {confirm = "restore"}
+local stock = step("status", "private\nfygc none\nstate stock\n")
+local removed = step("status", "fygc removed\nstate removed\n")
+local clean = step("verify", "verify clean\n")
+local partial = step("status", "fygc removing\nstate partial\n")
+for _, method in ipairs({"status", "prepare", "remove", "restore", "delete", "update", "preferences"}) do
+    session = {aclgroup = "guest"}
+    expect(method, {}, "forbidden")
+    session = {aclgroup = "root"}
+    ngx.ctx.sid = ""
+    expect(method, {}, "forbidden")
+    ngx.ctx.sid = "test"
+    session = nil
+    expect(method, {}, "forbidden")
+    session = false
+    commands = {}
+    check(not pcall(api[method], {}) and #commands == 0, "abort on session failure")
+end
+session = {aclgroup = "root"}
+expect("delete", {}, "invalid_args")
+expect("delete", {confirm="delete"}, "invalid_args")
+expect("delete", {confirm="delete_stock",force=true}, "invalid_args")
+expect("delete", {confirm="delete_stock"}, "unsupported", stock)
+local packaged = step("status", "fygc none\npurge supported\nstate stock\n")
+local protected = step("status", "fygc removed\npurge supported\nstate removed\n")
+local preview = step("preview", "WOULD purge FYGC only, cloud state stock\n")
+local plan = step("preview", "WOULD purge FYGC only, cloud state removed\n")
+local installed, absent = {confirm="delete_stock"}, {confirm="delete_removed"}
+expect("delete", absent, "wrong_state", packaged)
+expect("delete", installed, "wrong_state", protected, clean)
+expect("delete", installed, "wrong_state", packaged, plan)
+expect("delete", absent, "refused", protected, clean, step("preview", "", 4))
+expect("delete", installed, "verify_failed", packaged, preview, step("delete_stock", ""))
+expect("delete", installed, "deleted", packaged, preview, step("delete_stock", "purge done\n"))
+expect("delete", absent, "deleted", protected, clean, plan, step("delete_removed", "purge done\n"))
+expect("delete", absent, "recovery_review",
+       step("status", "fygc removed\npurge supported\nrecovery review\nstate removed\n"), clean)
+expect("status", nil, "invalid_args")
+expect("status", remove, "invalid_args")
+for _, action in ipairs({"prepare", "remove", "restore", "update", "preferences"}) do
+    for _, args in ipairs({{}, "yes", {confirm = true}, {action}, {confirm = action, yes = true},
+                            {confirm = action, ddns = true}, {confirm = action .. " "}}) do
+        expect(action, args, "invalid_args")
+    end
+end
+local update = {confirm="update"}
+local keyed = "purge supported\nupdate supported\n"
+local ready = step("status", "fygc none\n" .. keyed .. "state stock\n")
+local locked = step("status", "fygc removed\n" .. keyed .. "state removed\n")
+local conflict = step("status", "fygc removed\nrecovery review\n" .. keyed .. "state removed\n")
+local applied = step("update_stock", "installed 1.20.0\n")
+local current = step("update_removed", "current 0.2.999999\n")
+expect("update", {confirm="update_stock"}, "invalid_args")
+expect("update", {confirm="update",url="private"}, "invalid_args")
+expect("update", update, "unsupported", packaged)
+expect("update", update, "unsupported", step("status", "fygc none\nupdate supported\nstate stock\n"))
+expect("update", update, "unsupported", step("status", "fygc removing\n" .. keyed .. "state partial\n"))
+expect("update", update, "recovery_review", conflict, clean)
+expect("update", update, "busy", step("status", "", 9))
+expect("update", update, "recovery_review", step("status", "", 13))
+expect("update", update, "update_preflight", step("status", "", 3))
+expect("update", update, "update_preflight", locked, step("verify", "", 1))
+for _, bad in ipairs({"update supported\n", "update unknown\n"}) do
+    expect("update", update, "update_preflight", step("status", "fygc none\n" .. keyed .. bad .. "state stock\n"))
+end
+local _, _, _, info = expect("status", {}, "stock", ready)
+check(info.updatable == true, "missing update capability")
+local function schedule(line, hidden)
+    return step("status", (hidden and "fygc removed\n" or "fygc none\n") .. keyed ..
+        "updates " .. line .. "\nstate " .. (hidden and "removed" or "stock") .. "\n")
+end
+local defaults = schedule("manual 0.3.0 - - - -")
+local notice = schedule("notify 0.3.0 0.4.0 firmware 1797282568 1797282569")
+local repair = schedule("automatic 0.3.0 - repair repair -", true)
+local notify = {confirm="notify"}
+local save = step("preferences notify")
+_, _, _, info = expect("status", {}, "stock", defaults)
+check(info.mode == "manual" and info.installed == "0.3.0" and not (info.available or
+    info.warning or info.notice_id or info.last_check), "manual default")
+_, _, _, info = expect("preferences", notify, "stock", defaults, save, notice)
+check(info.mode == "notify" and info.available == "0.4.0" and info.warning == "firmware"
+    and info.notice_id == "1797282568" and info.last_check == "1797282569", "notification result")
+expect("preferences", {confirm="manual"}, "stock", notice, step("preferences manual"), defaults)
+_, _, _, info = expect("preferences", {confirm="automatic"}, "removed",
+    schedule("manual 0.3.0 - - - -", true), clean, step("preferences automatic"), repair, clean)
+check(info.warning == "repair" and info.notice_id == "repair", "repair warning")
+for _, method in ipairs({"prepare", "remove", "restore", "update", "preferences", "delete"}) do
+    local confirm = ({preferences="manual", delete="delete_removed"})[method] or method
+    expect(method, {confirm=confirm}, "update_repair", repair, clean)
+end
+local both = step("status", "fygc removed\nrecovery review\n" .. keyed ..
+    "updates manual 0.3.0 - repair repair 1800000000\ncache ready\nregistration absent\nstate removed\n")
+_, _, _, info = expect("status", {}, "removed", both, clean)
+check(info.recovery_review and info.warning == "repair" and info.notice_id == "repair"
+    and not info.updatable and not info.mode and info.cache == "ready" and info.registration == "absent",
+    "repair suppressed during recovery review")
+for _, method in ipairs({"prepare", "remove", "restore", "update", "preferences", "delete"}) do
+    local confirm = ({preferences="manual", delete="delete_removed"})[method] or method
+    expect(method, {confirm=confirm}, "update_repair", both, clean)
+end
+local function reviewing(mode, capabilities, warning)
+    return step("status", "fygc removed\nrecovery review\n" .. (capabilities or keyed) ..
+        "updates " .. mode .. " 0.3.0 - " .. (warning or "- -") .. " -\nstate removed\n")
+end
+local manual = {confirm="manual"}
+local opted_out = reviewing("manual")
+for _, mode in ipairs({"notify", "automatic"}) do
+    local active = reviewing(mode)
+    _, _, _, info = expect("status", {}, "removed", active, clean)
+    check(info.mode == mode and info.installed == "0.3.0" and not info.updatable, "opt-out missing")
+    _, _, _, info = expect("preferences", manual, "removed", active, clean,
+        step("preferences manual"), opted_out, clean)
+    check(info.recovery_review and info.mode == "manual" and not info.updatable, "opt-out result")
+    for _, choice in ipairs({"notify", "automatic"}) do
+        expect("preferences", {confirm=choice}, "recovery_review", active, clean)
+    end
+    expect("restore", restore, "recovery_review", active, clean)
+    expect("delete", {confirm="delete_removed"}, "recovery_review", active, clean)
+    expect("update", update, "recovery_review", active, clean)
+    expect("preferences", manual, "update_repair", reviewing(mode, keyed, "repair repair"), clean)
+    expect("preferences", manual, "verify_failed", active, step("verify", "", 1))
+    expect("preferences", manual, "verify_failed", active, clean, step("preferences manual"), active, clean)
+end
+for _, unavailable in ipairs({opted_out, conflict, reviewing("notify", "purge supported\n"),
+        reviewing("notify", "update supported\n")}) do
+    expect("preferences", manual, "recovery_review", unavailable, clean)
+end
+for _, value in ipairs({"ready","missing","stale","invalid"}) do
+    _, _, _, info = expect("status", {}, "stock", step("status", "fygc none\n" .. keyed ..
+        "cache " .. value .. "\nregistration present\nstate stock\n"))
+    check(info.cache == value and info.registration == "present", "cache status")
+end
+_, _, _, info = expect("status", {}, "stock", step("status", "fygc none\n" .. keyed ..
+    "registration broken\nstate stock\n"))
+check(info.registration == "broken" and not info.updatable, "broken registration")
+local function broken(mode)
+    return step("status", "fygc none\n" .. keyed .. "registration broken\nupdates " .. mode ..
+        " 0.3.0 - - - -\nstate stock\n")
+end
+for _, mode in ipairs({"manual", "notify", "automatic"}) do
+    local damaged = broken(mode)
+    _, _, _, info = expect("status", {}, "stock", damaged)
+    check(info.mode == mode and not info.updatable and info.packaged, "broken capability")
+    expect("update", update, "unsupported", damaged)
+    expect("delete", installed, "unsupported", damaged)
+    expect("preferences", notify, "unsupported", damaged)
+    expect("preferences", {confirm="automatic"}, "unsupported", damaged)
+    if mode ~= "manual" then
+        expect("preferences", manual, "stock", damaged, step("preferences manual"), broken("manual"))
+    else
+        expect("preferences", manual, "unsupported", damaged)
+    end
+end
+local function missing(manager, mode)
+    return step("status", "fygc none\n" .. keyed .. "package-manager " .. manager ..
+        "\nregistration absent\nupdates " .. mode .. " 0.3.0 - - - -\nstate stock\n")
+end
+local lost = missing("apk", "automatic")
+_, _, _, info = expect("status", {}, "stock", lost)
+check(info.registration_required and not info.updatable and info.mode == "automatic", "unregistered APK")
+expect("update", update, "unsupported", lost)
+expect("preferences", notify, "unsupported", lost)
+expect("preferences", manual, "stock", lost, step("preferences manual"), missing("apk","manual"))
+expect("delete", installed, "deleted", lost, preview, step("delete_stock", "purge done\n"))
+_, _, _, info = expect("status", {}, "stock", missing("opkg","manual"))
+check(not info.registration_required and info.updatable, "unregistered IPK")
+for _, value in ipairs({"package-manager other","package-manager opkg\npackage-manager apk", "cache wrong", "cache ready\ncache stale", "registration unknown",
+        "registration present\nregistration absent"}) do
+    expect("status", {}, "failed", step("status", "fygc none\n" .. keyed .. value .. "\nstate stock\n"))
+end
+for _, bad in ipairs({"preferences", "manual ", "notify; id", "auto", "status"}) do
+    expect("preferences", {confirm=bad}, "invalid_args")
+end
+expect("preferences", {confirm="notify",url="private"}, "invalid_args")
+expect("preferences", notify, "unsupported", ready)
+expect("preferences", notify, "unsupported", packaged)
+expect("preferences", notify, "recovery_review", conflict, clean)
+expect("preferences", notify, "busy", defaults, step("preferences notify", "", 9))
+expect("preferences", notify, "verify_failed", defaults, step("preferences notify", "private"))
+expect("preferences", notify, "verify_failed", defaults, save, defaults)
+expect("preferences", notify, "verify_failed", defaults, save, ready)
+expect("preferences", notify, "verify_failed", defaults, save, schedule("notify 0.3.0 - - - -", true), clean)
+expect("preferences", notify, "verify_failed", defaults, save, schedule("notify 0.4.0 - - - -"))
+expect("preferences", notify, "busy", defaults, save, step("status", "", 9))
+for _, bad in ipairs({"auto 0.3.0 - - - -", "manual 0.3 - - - -", "manual 0.03.0 - - - -",
+    "notify 0.3.0 1.1000000.0 - - -", "notify 0.3.0 - - repair -", "notify 0.3.0 - repair - -",
+    "notify 0.3.0 - firmware 123 -", "notify 0.3.0 - other 1797282568 -", "notify 0.3.0 - - - 1797282569x",
+    "manual 0.3.0 - - - - extra", "manual 0.3.0 - - - -\nupdates manual 0.3.0 - - - -"}) do
+    expect("status", {}, "failed", schedule(bad))
+end
+local line = "updates manual 0.3.0 - - - -\n"
+for _, data in ipairs({"fygc none\npurge supported\n", "fygc none\nupdate supported\n"}) do
+    _, _, _, info = expect("status", {}, "stock", step("status", data .. line .. "state stock\n"))
+    check(not info.mode, "unexpected scheduler capability")
+end
+_, _, _, info = expect("status", {}, "partial", step("status", "fygc removing\n" .. keyed .. line .. "state partial\n"))
+check(not info.mode, "unexpected partial scheduler capability")
+local refreshed = step("status", "pkg gl-sdk4-cloud present 1/1\npreparation required\nfygc none\n" .. keyed .. "state stock\n")
+_, _, _, info = expect("update", update, "stock", ready, applied, refreshed)
+check(info.update == "installed" and info.version == "1.20.0" and info.updatable
+    and info.components.cloud and info.preparation, "installed result and refreshed status")
+_, _, _, info = expect("update", update, "removed", locked, clean, current, locked, clean)
+check(info.update == "current" and info.version == "0.2.999999" and info.updatable, "current result")
+for _, bad in ipairs({"", "available 1.2.3\n", "current 1.2.3", "installed 1.2\n",
+                      "installed 1.2.03\n", "current 1000000.2.3\n", "installed 1.2.3\nprivate\n"}) do
+    expect("update", update, "update_uncertain", ready, step("update_stock", bad))
+end
+for rc, code in pairs({[3]="update_preflight", [4]="refused", [9]="busy", [13]="recovery_review",
+                       [14]="update_preflight", [15]="update_repair", [16]="update_uncertain",
+                       [11]="update_uncertain", [143]="update_uncertain"}) do
+    expect("update", update, code, ready, step("update_stock", "", rc))
+    expect("update", update, code, locked, clean, step("update_removed", "", rc))
+end
+expect("status", {}, "invalid_preferences", step("status", "", 17))
+for _, rc in ipairs({3, 14, 15, 16}) do
+    expect("status", {}, "failed", step("status", "", rc))
+end
+expect("update", update, "busy", ready, step("update_stock", "check busy refuse writer-lock\n", 9))
+expect("update", update, "update_uncertain", ready, step("update_stock", "installed 1.2.3\n", 9))
+expect("update", update, "update_uncertain", ready, {action="update_stock", output="installed 1.2.3\n"})
+expect("update", update, "update_uncertain", ready, {action="update_stock", unavailable=true})
+expect("update", update, "update_uncertain", ready, applied, locked, clean)
+expect("update", update, "update_uncertain", ready, applied, packaged)
+expect("update", update, "update_uncertain", locked, clean, current, conflict, clean)
+expect("update", update, "update_uncertain", locked, clean, current, locked, step("verify", "", 1))
+expect("update", update, "update_uncertain", ready, applied, {action="status"})
+for _, rc in ipairs({3, 4, 9, 13, 14, 15}) do
+    expect("update", update, "update_uncertain", ready, applied, step("status", "", rc))
+    expect("update", update, "update_uncertain", locked, clean, step("update_removed", "installed 1.2.3\n"),
+           locked, step("verify", "", rc))
+end
+local prepare = {confirm="prepare"}
+local required = step("status", "preparation required\nfygc none\nstate stock\n")
+local _, flag = expect("status", {}, "stock", required)
+check(flag == true, "preparation missing")
+expect("prepare", remove, "invalid_args")
+expect("remove", prepare, "invalid_args")
+expect("prepare", {confirm="prepare",mode="0755"}, "invalid_args")
+expect("prepare", prepare, "wrong_state", stock)
+expect("prepare", prepare, "wrong_state", removed, clean)
+expect("prepare", prepare, "wrong_state", partial)
+expect("prepare", prepare, "verify_failed", required, step("prepare"), required)
+expect("prepare", prepare, "verify_failed", required, step("prepare"), partial)
+expect("prepare", prepare, "unavailable", required, {action="prepare",output=""})
+expect("prepare", prepare, "busy", required, step("prepare"), step("status","",9))
+expect("prepare", prepare, "preflight_unavailable", required, step("prepare","",11))
+expect("prepare", prepare, "confirmation_required", required, step("prepare","",5))
+expect("prepare", prepare, "refused", required, step("prepare","",4))
+_, flag = expect("prepare", prepare, "stock", required, step("prepare"), stock)
+check(flag == nil, "preparation flag persisted")
+expect("remove", remove, "preparation_required", required)
+expect("remove", remove, "preparation_required", stock, step("remove","",12))
+for _, bad in ipairs({"preparation required\n", "preparation bad\n"}) do
+    expect("status", {}, "failed", step("status", bad .. "preparation required\nfygc none\nstate stock\n"))
+end
+expect("status", {}, "failed", step("status", "preparation required\nfygc removed\nstate removed\n"))
+expect("remove", restore, "invalid_args")
+expect("restore", remove, "invalid_args")
+expect("status", {}, "stock", stock)
+expect("status", {}, "none", step("status", "fygc none\nstate none\n"))
+expect("status", {}, "partial", partial)
+expect("status", {}, "partial", step("status", "fygc restoring\nstate stock\n"))
+expect("status", {}, "partial", step("status", "fygc none\nstate removed\n"))
+expect("status", {}, "removed", removed, clean)
+local review = step("status", "fygc removed\nrecovery review\nstate removed\n")
+local _, _, needs_review = expect("status", {}, "removed", review, clean)
+check(needs_review == true, "migration warning missing")
+expect("restore", restore, "recovery_review", review, clean)
+expect("restore", restore, "recovery_review", removed, clean, step("restore", "", 13))
+expect("status", {}, "failed", step("status", "fygc none\nrecovery review\nstate stock\n"))
+expect("status", {}, "failed", step("status", "fygc removed\nrecovery review\nrecovery review\nstate removed\n"))
+expect("status", {}, "verify_failed", removed, step("verify", "verify clean\n", 1))
+expect("status", {}, "verify_failed", removed, step("verify", "verify clean none-applicable\n"))
+queue = {{throw = true}}
+check(not pcall(api.status, {}), "abort on socket exception")
+asynchronous = true
+local co = coroutine.create(function() expect("status", {}, "removed", removed, clean) end)
+for _, event in ipairs({"session", "pipe", "pipe", "done"}) do
+    local ok, yielded = coroutine.resume(co)
+    check(ok and (yielded or "done") == event, "async " .. event)
+end
+asynchronous = false
+expect("status", {}, "unavailable", {action = "status", output = "fygc none\nstate stock\n"})
+expect("status", {}, "unavailable", {action = "status", unavailable = true})
+for _, data in ipairs({"state stock\n", "fygc none\nstate bogus\n", "fygc none\nstate stock\nstate stock\n",
+                       "fygc removed\nfygc none\nstate stock\n"}) do
+    expect("status", {}, "failed", step("status", data))
+end
+expect("remove", remove, "wrong_state", partial)
+expect("restore", restore, "wrong_state", stock)
+expect("remove", remove, "preflight_unavailable", stock, step("remove", "", 11))
+expect("status", {}, "partial", step("status", "fygc removing\nstate removed\n"))
+expect("remove", remove, "refused", stock, step("remove", "private", 4))
+expect("remove", remove, "confirmation_required", stock, step("remove", "private", 5))
+expect("remove", remove, "failed", stock, step("remove", "private", 3))
+expect("remove", remove, "update_repair", stock, step("remove", "", 15))
+expect("restore", restore, "update_repair", removed, clean, step("restore", "", 15))
+expect("prepare", prepare, "update_repair", required, step("prepare", "", 15))
+expect("delete", installed, "update_repair", packaged, preview, step("delete_stock", "", 15))
+expect("remove", remove, "verify_failed", stock, step("remove"), stock)
+expect("remove", remove, "verify_failed", stock, step("remove"), removed, step("verify", "", 1))
+expect("remove", remove, "removed", stock, step("remove"), removed, clean)
+expect("restore", restore, "verify_failed", removed, clean, step("restore"), partial)
+expect("restore", restore, "stock", removed, clean, step("restore"), stock)
+for rc, code in pairs({[8]="runtime_unknown", [9]="busy"}) do
+    expect("status", {}, code, step("status", "", rc))
+    expect("restore", restore, code, removed, step("verify", "verify clean\n", rc))
+    expect("remove", remove, code, stock, step("remove", "", rc))
+    expect("remove", remove, code, stock, step("remove"), removed, step("verify", "", rc))
+end
+expect("restore", restore, "verify_failed", removed, step("verify", "FOUND runtime mptun\n", 1))
+expect("restore", restore, "unavailable", removed, {action="verify"})
+expect("restore", restore, "unavailable", removed, clean, {action="restore"})
+expect("remove", remove, "unavailable", stock, {action="remove",output=""})
+expect("remove", remove, "busy", stock, step("remove"), step("status", "", 9))
+expect("remove", remove, "verify_failed", stock, step("remove"), partial)
+local function inventory(actual, expected)
+    for name in pairs(actual) do check(expected[name], "unexpected " .. name) end
+    for name in pairs(expected) do check(actual[name], "missing " .. name) end
+end
+local legacy = {cloud=true, terminal=true, s2s=true}
+local original = step("status", [[pkg gl-sdk4-ui-cloud present 1/1
+pkg gl-sdk4-rtty present 2/2
+pkg gl-sdk4-s2s present 1/1
+pkg gl-sdk4-ui-account absent 0/0
+pkg gl-sdk4-ui-goodpas absent 0/0
+pkg gl-sdk4-ddns present 1/1
+pkg gl-sdk4-ui-account-extra present 1/1
+pkg mptun-core present 1/1 private
+fygc none
+state stock
+]])
+local hidden = step("status", [[pkg gl-sdk4-cloud removed 0/2
+pkg rtty-openssl removed 0/1
+pkg gl-sdk4-s2s removed 0/1
+fygc removed
+state removed
+]])
+inventory(expect("status", {}, "stock", original), legacy)
+inventory(expect("status", {}, "removed", hidden, clean), legacy)
+expect("status", {}, "verify_failed", hidden, step("verify", "", 1))
+inventory(expect("remove", remove, "removed", stock, step("remove"), hidden, clean), legacy)
+inventory(expect("restore", restore, "stock", removed, clean, step("restore"), original), legacy)
+inventory(expect("status", {}, "stock", stock), {})
+for _, pkg in ipairs({"gl-sdk4-ui-goodpas", "gl-sdk4-ui-astrowarp", "aw-s2s", "mptun-core"}) do
+    local data = "pkg " .. pkg .. " present 1/1\npkg gl-sdk4-ui-account present 1/1\nfygc none\nstate stock\n"
+    inventory(expect("status", {}, "stock", step("status", data)), {account=true, goodpas=true})
+end
+local fixture = os.getenv("FYGC_CONTRACT")
+if fixture then
+    local function actual(action, name)
+        local file = assert(io.open(fixture .. "/" .. name, "r"))
+        local output = file:read("*a")
+        file:close()
+        return step(action, output)
+    end
+    local before = actual("status", "stock")
+    local after = actual("status", "removed")
+    local verified = actual("verify", "verify")
+    local expected = {cloud=true, terminal=true, s2s=true, goodpas=true}
+    inventory(expect("remove", remove, "removed", before, step("remove"), after, verified), expected)
+    local restored = actual("status", "restored")
+    inventory(expect("restore", restore, "stock", after, verified, step("restore"), restored), expected)
+end
+print("Unit 4 RPC checks passed", checks)

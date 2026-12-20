@@ -1,0 +1,303 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- /usr/lib/oui-httpd/rpc/fygc. The dispatcher caches this module across requests.
+local rpc = require "oui.rpc"
+local function is_root()
+    local sid = ngx.ctx.sid
+    if type(sid) ~= "string" or sid == "" then return false end
+    local session = rpc.session()
+    return type(session) == "table" and session.aclgroup == "root"
+end
+
+local commands = {
+    status = "status", verify = "verify", prepare = "prepare --confirm-0755 >/dev/null",
+    remove = "remove >/dev/null", restore = "restore >/dev/null",
+    preview = "purge --dry-run", delete_stock = "purge --confirm-stock",
+    delete_removed = "purge --confirm-removed",
+    update_stock = "update --confirm-stock", update_removed = "update --confirm-removed",
+    manual = "preferences manual", notify = "preferences notify", automatic = "preferences automatic"
+}
+-- Allow two complete runtime scans during verification, including the final remove check.
+local limits = {status = 30000, verify = 45000, prepare = 90000, remove = 120000, restore = 90000}
+limits.preview, limits.delete_stock, limits.delete_removed = 60000, 90000, 90000
+limits.update_stock, limits.update_removed = 180000, 180000
+local modes = {manual=true, notify=true, automatic=true}
+limits.manual, limits.notify, limits.automatic = 90000, 90000, 90000
+local failures = {
+    ["4"] = "refused", ["5"] = "confirmation_required", ["8"] = "runtime_unknown",
+    ["9"] = "busy", ["11"] = "preflight_unavailable",
+    ["12"] = "preparation_required", ["13"] = "recovery_review", ["17"] = "invalid_preferences"
+}
+-- Only these update exits establish where installation stopped. Exit 3 covers early engine
+-- checks. After the package manager starts, an installation failure must return 16.
+local update_failures = {
+    ["3"] = "update_preflight", ["4"] = "refused", ["9"] = "busy", ["13"] = "recovery_review", ["17"] = "invalid_preferences",
+    ["14"] = "update_preflight", ["15"] = "update_repair", ["16"] = "update_uncertain"
+}
+local function run(action)
+    -- GL oui-init.lua implements wait() as read_all(). Only a complete
+    -- trailing marker establishes that the engine actually returned.
+    local cmd = "FYGC_ROOT='' FYGC_CORE_ONLY=1 /usr/bin/gl-fygc-helper " ..
+        commands[action] .. " </dev/null 2>/dev/null; printf '\\nFYGC_RC=%s\\n' \"$?\""
+    local proc = ngx.pipe.spawn({"/bin/sh", "-c", cmd}, {
+        stdout_read_timeout = limits[action]
+    })
+    local updating = action == "update_stock" or action == "update_removed"
+    local missing = updating and "update_uncertain" or "unavailable"
+    if not proc then return nil, missing end
+    local data = proc:stdout_read_all()
+    if type(data) ~= "string" then return nil, missing end
+    local out, rc = data:match("^(.*)\nFYGC_RC=(%d+)\n$")
+    if not rc or rc == "126" or rc == "127" then return nil, missing end
+    if updating and rc ~= "0" then
+        if out ~= "" and not (rc == "9" and out == "check busy refuse writer-lock\n") then
+            return nil, "update_uncertain"
+        end
+        return nil, update_failures[rc] or "update_uncertain"
+    end
+    if rc == "15" and (action == "prepare" or action == "remove" or action == "restore"
+        or action == "delete_stock" or action == "delete_removed") then return nil, "update_repair" end
+    if failures[rc] then return nil, failures[rc] end
+    if rc ~= "0" then return nil, "failed" end
+    return out
+end
+
+-- Keep package names and counts private. Removed packages retain their lists, so the same
+-- component names are available for restore. These flags never decide whether a write is allowed.
+local component = {
+    ["gl-sdk4-ui-account"] = "account",
+    ["gl-sdk4-cloud"] = "cloud", ["gl-sdk4-ui-cloud"] = "cloud",
+    ["gl-sdk4-rtty"] = "terminal", ["rtty-openssl"] = "terminal",
+    ["gl-sdk4-s2s"] = "s2s",
+    ["gl-sdk4-ui-goodpas"] = "goodpas", ["gl-sdk4-ui-astrowarp"] = "goodpas",
+    ["aw-s2s"] = "goodpas", ["mptun-core"] = "goodpas"
+}
+
+-- Match the signed manifest's canonical, six-digit maximum per component.
+local function valid_version(version)
+    if not version:match("^%d+%.%d+%.%d+$") then return false end
+    for part in version:gmatch("%d+") do
+        if #part > 6 or part:match("^0%d") then return false end
+    end
+    return true
+end
+
+local function timestamp(value)
+    return #value == 10 and value:match("^[1-9]%d+$")
+end
+
+local function updates(line)
+    local mode, installed, available, warning, id, last =
+        line:match("^updates (%S+) (%S+) (%S+) (%S+) (%S+) (%S+)$")
+    if not modes[mode] or not valid_version(installed) then return end
+    if available ~= "-" and not valid_version(available) then return end
+    if last ~= "-" and not timestamp(last) then return end
+    if not ((warning == "-" and id == "-") or (warning == "repair" and id == "repair")
+        or (warning == "firmware" and timestamp(id))) then return end
+    local info = {mode=mode, installed=installed}
+    if available ~= "-" then info.available = available end
+    if warning ~= "-" then info.warning, info.notice_id = warning, id end
+    if last ~= "-" then info.last_check = last end
+    return info
+end
+
+local function status()
+    local data, err = run("status")
+    if not data then return nil, err end
+    local state, phase, preparation, review, packaged, keyed, settings
+    local cache, registration, manager
+    local components = {}
+    for line in data:gmatch("[^\n]+") do
+        if line:sub(1, 4) == "pkg " then
+            local pkg, disposition = line:match("^pkg (%S+) (%a+) %d+/%d+$")
+            local name = component[pkg]
+            if name and (disposition == "present" or disposition == "removed") then
+                components[name] = true
+            end
+        elseif line:sub(1, 6) == "purge " then
+            if packaged or line ~= "purge supported" then return nil, "failed" end
+            packaged = true
+        elseif line:sub(1, 7) == "update " then
+            if keyed or line ~= "update supported" then return nil, "failed" end
+            keyed = true
+        elseif line:sub(1, 7) == "updates" then
+            if settings then return nil, "failed" end
+            settings = updates(line)
+            if not settings then return nil, "failed" end
+        elseif line:sub(1, 5) == "cache" then
+            if cache then return nil, "failed" end
+            cache = line:match("^cache (%a+)$")
+            if cache ~= "ready" and cache ~= "missing" and cache ~= "invalid" and cache ~= "stale" then
+                return nil, "failed"
+            end
+        elseif line:sub(1, 15) == "package-manager" then
+            if manager then return nil, "failed" end
+            manager = line:match("^package%-manager (%a+)$")
+            if manager ~= "apk" and manager ~= "opkg" then return nil, "failed" end
+        elseif line:sub(1, 12) == "registration" then
+            if registration then return nil, "failed" end
+            registration = line:match("^registration (%a+)$")
+            if registration ~= "present" and registration ~= "absent" and registration ~= "broken" then
+                return nil, "failed"
+            end
+        elseif line:sub(1, 9) == "recovery " then
+            if review or line ~= "recovery review" then return nil, "failed" end
+            review = true
+        elseif line:sub(1, 12) == "preparation " then
+            if preparation or line ~= "preparation required" then return nil, "failed" end
+            preparation = true
+        elseif line:sub(1, 5) == "fygc " then
+            if phase then return nil, "failed" end
+            phase = line:sub(6)
+        elseif line:sub(1, 6) == "state " then
+            if state then return nil, "failed" end
+            state = line:sub(7)
+        end
+    end
+    if not phase or not state or data:sub(-7 - #state) ~= "state " .. state .. "\n" then
+        return nil, "failed"
+    end
+    if review and (state ~= "removed" or phase ~= "removed") then return nil, "failed" end
+    local info = {state = state, components = components}
+    local function capable()
+        if packaged and manager == "apk" and registration == "absent" then
+            info.registration_required = true
+        end
+        local restricted = review or registration == "broken" or info.registration_required
+        info.packaged, info.updatable = packaged, packaged and keyed and not restricted or nil
+        if packaged then info.cache, info.registration = cache, registration end
+        if settings and settings.warning == "repair" then
+            info.warning, info.notice_id = "repair", "repair"
+        elseif restricted and packaged and keyed and settings then
+            -- Keep updates disabled. Only expose the fields needed to revoke and verify consent.
+            info.mode, info.installed = settings.mode, settings.installed
+        end
+        if info.updatable and settings then
+            for key, value in pairs(settings) do info[key] = value end
+        end
+        return info
+    end
+    if state == "stock" and phase == "none" then
+        info.preparation = preparation
+        return capable()
+    end
+    if preparation then return nil, "failed" end
+    if state == "none" and phase == "none" then return info end
+    if state == "removed" and phase == "removed" then
+        local result, failure = run("verify")
+        if failure and failure ~= "failed" then return nil, failure end
+        if result ~= "verify clean\n" then return nil, "verify_failed" end
+        info.recovery_review = review
+        return capable()
+    end
+    if state == "partial" or state == "stock" or state == "removed" then
+        info.state = "partial"
+        return info
+    end
+    return nil, "failed"
+end
+
+local function update(before)
+    if before.recovery_review then return nil, "recovery_review" end
+    if not before.updatable then return nil, "unsupported" end
+    local out, failure = run(before.state == "stock" and "update_stock" or "update_removed")
+    if not out then return nil, failure end
+    local outcome, version = out:match("^(%a+) (%d+%.%d+%.%d+)\n$")
+    if outcome ~= "installed" and outcome ~= "current" then return nil, "update_uncertain" end
+    if not valid_version(version) then return nil, "update_uncertain" end
+    -- A busy or refused read here says nothing about whether the update wrote files.
+    local after = status()
+    if not after or after.state ~= before.state or not after.updatable then return nil, "update_uncertain" end
+    after.update, after.version = outcome, version
+    return after
+end
+
+local function manage(method, args)
+    if type(args) ~= "table" then return nil, "invalid_args" end
+    if method == "status" then
+        if next(args) ~= nil then return nil, "invalid_args" end
+        return status()
+    end
+    if next(args) ~= "confirm" or next(args, "confirm") ~= nil then
+        return nil, "invalid_args"
+    end
+    local confirm = args.confirm
+    if method == "delete" then
+        if confirm ~= "delete_removed" and confirm ~= "delete_stock" then return nil, "invalid_args" end
+    elseif method == "preferences" then
+        if not modes[confirm] then return nil, "invalid_args" end
+    elseif confirm ~= method then return nil, "invalid_args" end
+    local info, err = status()
+    if not info then
+        -- No installer was invoked when the initial status read failed.
+        if method == "update" and err ~= "busy" and err ~= "recovery_review" then
+            return nil, "update_preflight"
+        end
+        return nil, err
+    end
+    -- A stale dashboard must not clear the repair flag or start another write.
+    if info.warning == "repair" then return nil, "update_repair" end
+    if method == "update" then return update(info) end
+    if method == "preferences" then
+        if not info.updatable and (confirm ~= "manual" or not info.mode or info.mode == "manual") then
+            return nil, info.recovery_review and "recovery_review" or "unsupported"
+        end
+        if not info.mode then return nil, "unsupported" end
+        local out, failure = run(confirm)
+        if not out then return nil, failure end
+        if out ~= "" then return nil, "verify_failed" end
+        local after, read_error = status()
+        if not after then return nil, read_error end
+        if after.state ~= info.state or after.mode ~= confirm or after.installed ~= info.installed then
+            return nil, "verify_failed"
+        end
+        return after
+    end
+    local before, needed, review = info.state, info.preparation, info.recovery_review
+    if method == "delete" then
+        if not info.packaged then return nil, "unsupported" end
+        if review then return nil, "recovery_review" end
+        if info.registration == "broken" then return nil, "unsupported" end
+        if confirm ~= "delete_" .. before then return nil, "wrong_state" end
+        local plan, problem = run("preview")
+        if not plan then return nil, problem end
+        if not plan:find("WOULD purge FYGC only, cloud state " .. before .. "\n", 1, true) then
+            return nil, "wrong_state"
+        end
+        -- The module and executable no longer exist after success. The engine
+        -- emits this marker only after checking every path and nginx.
+        local result, failure = run(before == "stock" and "delete_stock" or "delete_removed")
+        if not result then return nil, failure end
+        if result:sub(-11) ~= "purge done\n" then return nil, "verify_failed" end
+        return {state = "deleted"}
+    end
+    local removing = method == "remove"
+    if before ~= (method == "restore" and "removed" or "stock") then return nil, "wrong_state" end
+    if method == "prepare" and not needed then return nil, "wrong_state" end
+    if method == "restore" and review then return nil, "recovery_review" end
+    if removing and needed then return nil, "preparation_required" end
+    local out, failure = run(method)
+    if not out then return nil, failure end
+    local after, read_error = status()
+    if read_error then return nil, read_error end
+    if after.state ~= (removing and "removed" or "stock") then return nil, "verify_failed" end
+    if method == "prepare" and after.preparation then return nil, "verify_failed" end
+    return after
+end
+
+local function endpoint(method)
+    return function(args)
+        -- On GL's Lua 5.1 both session and command sockets yield. A pcall
+        -- around either prevents the yield. Let nginx abort on exceptions.
+        if not is_root() then return {ok = false, code = "forbidden"} end
+        local result, code = manage(method, args)
+        if not result then return {ok = false, code = code} end
+        result.ok = true
+        return result
+    end
+end
+
+return {
+    status = endpoint("status"), prepare = endpoint("prepare"), remove = endpoint("remove"),
+    restore = endpoint("restore"), delete = endpoint("delete"), update = endpoint("update"),
+    preferences = endpoint("preferences")
+}

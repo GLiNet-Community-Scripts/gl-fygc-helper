@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Handle the named and anonymous sections used by the synthetic configurations.
+set -eu
+[ "${1:-}" != -q ] || shift
+[ "$1" = -c ] || exit 1
+dir=$2; shift 2
+[ "$1" != -P ] || shift 2
+[ "$#" = 2 ] || exit 1
+op=$1; arg=$2
+key=${arg%%=*}; config=${key%%.*}; file=$dir/$config
+[ -f "$file" ] || exit 1
+[ "$op" != commit ] || exit 0
+if [ "$op" = show ]; then
+	awk -v config="$config" -v key="$key" '
+		$1 == "config" {
+			name=$3
+			gsub(/^\047|\047$/, "", name)
+			anon="@" $2 "[" (count[$2]++ + 0) "]"
+			selected=(key == config || key == config "." anon || (name != "" && key == config "." name))
+			if (selected) {
+				path=config "." (name == "" ? anon : name)
+				print path "=" $2
+			}
+			if (key == config || selected) seen=1
+			next
+		}
+		$1 == "option" { if (selected) print path "." $2 "=" $3; next }
+		NF { exit 1 }
+		END { if (!seen) exit 1 }
+	' "$file"
+	exit $?
+fi
+case "$op" in get|set) ;; *) exit 1 ;; esac
+secopt=${key#*.}; sec=${secopt%.*}; opt=${secopt##*.}
+process() {
+	awk -v op="$op" -v sec="$sec" -v opt="$opt" -v val="${arg#*=}" '
+		function unquote(s) {gsub(/^\047|\047$/, "", s);return s}
+		$1=="config" {
+			selected=(unquote($3)==sec || ("@" $2 "[0]" == sec && seen[$2]++ == 0))
+		}
+		selected && $1=="option" && $2==opt {
+			found=1
+			if(op=="get") {print unquote($3);exit}
+			printf "\toption %s \047%s\047\n",opt,val
+			next
+		}
+		op=="set" {print}
+		END{if(!found) exit 1}
+	' "$file"
+}
+if [ "$op" = get ]; then process
+else
+	tmp=$file.uci.$$
+	if process >"$tmp"; then cat "$tmp" >"$file"; rc=$?; else rc=1; fi
+	rm -f "$tmp"; exit "$rc"
+fi

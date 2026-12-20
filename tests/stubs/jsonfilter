@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The stdin queries used for synthetic procd replies."""
+import json
+import sys
+
+data = json.load(sys.stdin)
+args = sys.argv[1:]
+if args == ['-e', '@[*]', '-e', '@[*].running']:
+    for instance in data.values():
+        print(json.dumps(instance))
+    for instance in data.values():
+        if 'running' in instance:
+            print(json.dumps(instance['running']))
+elif len(args) == 2 and args[0] == '-e' and args[1].endswith('].instances'):
+    print(json.dumps(data[json.loads(args[1][2:-11])]['instances']))
+elif args == ["-e", "@.triggers"]:
+    print(json.dumps(data["triggers"]))
+elif len(args) == 2 and args[0] == "-e" and args[1].endswith("]"):
+    obj = data[json.loads(args[1][2:-1])]
+    print("{ " + json.dumps(obj)[1:-1] + " }" if isinstance(obj, dict) else json.dumps(obj))
+else:
+    sys.exit(2)

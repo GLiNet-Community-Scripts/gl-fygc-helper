@@ -1,0 +1,128 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Generated for one signed release. Run the complete trusted file with sh.
+# All failed preconditions use the same refusal path.
+# shellcheck disable=SC2015
+set -eu
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset FYGC_ROOT FYGC_CORE_ONLY IPKG_INSTROOT CDPATH
+expected_version='@VERSION@'
+engine=/usr/bin/gl-fygc-helper
+fail() { printf 'FYGC: %s\n' "$1" >&2; exit 1; }
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+idle() {
+	for marker in /sysupgrade.tgz /tmp/sysupgrade /tmp/sysupgrade.tgz /tmp/sysupgrade.img /tmp/firmware.img; do
+		absent "$marker" || fail 'Firmware upgrade pending'
+	done
+	for service in sysupgrade upgraded opkg apk; do
+		if pidof "$service" >/dev/null; then fail 'Firmware or package operation active'; fi
+	done
+}
+fresh() {
+	idle
+	# The installed guard may quarantine a failed integration only under these exact parents.
+	for dir in /etc/nginx /etc/nginx/gl-conf.d; do
+		# shellcheck disable=SC2012
+		[ "$(cd -P "$dir" && pwd -P)" = "$dir" ] &&
+			ls -ldn "$dir" | awk '$1=="drwxr-xr-x" && $3==0 && $4==0 {ok=1} END{exit !ok}' ||
+			fail 'Unsafe dashboard directory'
+	done
+	for file in @FILES@ /etc/gl-fygc-helper /etc/.gl-fygc-restored /etc/gl-fygc-conflicts \
+		/etc/gl-fygc-cache /etc/gl-fygc-updates "$engine.purging" \
+		/etc/nginx/gl-conf.d/fygc.conf.fygc-disabled /etc/nginx/gl-conf.d/fygc.conf.fygc-off; do
+		absent "$file" || fail 'Existing FYGC files or recovery data. Check status before installing.'
+	done
+	[ -s "$db" ] && [ ! -L "$db" ] || fail 'Package database unavailable'
+	awk '/^Package: gl-fygc-helper$|^P:gl-fygc-helper$/{exit 1}' "$db" ||
+		fail 'Check existing FYGC package registration'
+}
+space() {
+	df -Pk "$1" | awk -v need="$2" 'END{exit !(NF>=6 && $4~/^[0-9]+$/ && $4>=need)}' ||
+		fail 'Insufficient or unknown free space'
+}
+verify() (
+@VERIFIER@
+)
+[ "$#" = 0 ] && [ "$(id -u)" = 0 ] || fail 'Run as root without arguments'
+[ -s /etc/glversion ] && [ -s /www/gl_home.html ] && [ -s /usr/share/gl-ngx/oui-access.lua ] ||
+	fail 'Required GL dashboard files missing'
+for tool in curl usign flock sha256sum nginx pidof; do
+	command -v "$tool" >/dev/null || fail "Missing $tool"
+done
+if [ -d /lib/apk/packages ] && absent /usr/lib/opkg/info; then
+	fmt=apk; other=ipk; db=/lib/apk/db/installed
+elif [ -d /usr/lib/opkg/info ] && absent /lib/apk/packages; then
+	fmt=ipk; other=apk; db=/usr/lib/opkg/status
+else
+	fail 'Cannot determine package manager'
+fi
+fresh
+space /tmp 3072
+stage=$(mktemp -d /tmp/fygc-update.XXXXXX)
+trap 'rm -f "$stage/engine.sha256" "$stage/release" "$stage/release.sig" "$stage/payload.apk" "$stage/payload.ipk" "$stage/keys/fygc.pub"
+	if [ -d "$stage/keys" ]; then rmdir "$stage/keys"; fi
+	rmdir "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$stage"
+result=$(verify 0.0.0 "$fmt" fetch) || fail 'Could not verify release and native package'
+[ "$result" = "verified $expected_version" ] || fail 'Release changed. Obtain its matching installer.'
+verify "$expected_version" "$other" companion >/dev/null || fail 'Could not verify companion package'
+a=$(wc -c <payload.apk)
+b=$(wc -c <payload.ipk)
+space /etc "$((2048 + (a + b + 1023) / 1024))"
+exec 9</etc
+flock -n 9 || fail 'FYGC operation active'
+grep -q 'FLOCK.*WRITE' /proc/$$/fdinfo/9 || fail 'Cannot verify installer lock'
+fresh
+nginx -t || fail 'Existing dashboard configuration failed validation'
+file=$stage/payload.$fmt
+if [ "$fmt" = apk ]; then
+	mkdir keys
+	cat >keys/fygc.pub <<'PUBLIC_KEY'
+@APK_KEY@
+PUBLIC_KEY
+	set -- apk --no-network --keys-dir "$stage/keys"
+	"$@" verify "$file" 9<&- || fail 'APK signature refused'
+	plan=$("$@" --simulate add "$file" 9<&-) || fail 'APK simulation failed'
+	printf '%s\n' "$plan" | awk -v v="($expected_version-r1)" '
+		$1=="(1/1)" && $2=="Installing" && $3=="gl-fygc-helper" && $4==v && NF==4 {n++;next}
+		/^OK: / {next} {exit 1} END{if(n!=1)exit 1}' || fail 'Unexpected APK transaction'
+	set -- "$@" add "$file"
+else
+	opkg --noaction install "$file" 9<&- || fail 'IPK simulation failed'
+	set -- opkg install "$file"
+fi
+for kind in ipk apk; do verify "$expected_version" "$kind" exact >/dev/null || fail 'Staged package changed'; done
+fresh
+# The package hook acknowledges this transaction without testing or reloading nginx. Even
+# after a manager error, run the exact installed guard under the original lock if available.
+exec 8>engine.sha256
+rc=0
+(exec "$@" 8>&- 9<&-) || rc=$?
+exec 8>&-
+# shellcheck disable=SC2012
+[ -f "$engine" ] && [ ! -L "$engine" ] &&
+	ls -ldn "$engine" | awk '$1=="-rwxr-xr-x" && $2==1 && $3==0 && $4==0 {ok=1} END{exit !ok}' &&
+	echo '@ENGINE_HASH@  /usr/bin/gl-fygc-helper' | sha256sum -c - || fail 'Installed engine mismatch'
+if ! "$engine" verify-package || ! [ -s /www/gl_home.html ] || [ -L /www/gl_home.html ] ||
+	! [ -s /usr/share/gl-ngx/oui-access.lua ] || [ -L /usr/share/gl-ngx/oui-access.lua ] ||
+	! nginx -t 9<&-; then
+	"$engine" guard-ui || :
+	fail 'Dashboard validation failed. Check nginx and the FYGC installation.'
+fi
+[ "$rc" = 0 ] && printf '%s\n' '@ENGINE_HASH@' | cmp -s - engine.sha256 ||
+	fail 'Installation failed. Check package status before retrying.'
+if [ "$fmt" = apk ]; then
+	installed=$(apk --no-network list --installed gl-fygc-helper 9<&-)
+	case "$installed" in "gl-fygc-helper-$expected_version-r1 "*) ;; *) fail 'APK registration mismatch' ;; esac
+else
+	[ "$(opkg list-installed gl-fygc-helper 9<&-)" = "gl-fygc-helper - $expected_version-1" ] || fail 'IPK registration mismatch'
+fi
+if pidof nginx 9<&- >/dev/null 2>&1; then
+	nginx -s reload 9<&- || fail 'Dashboard reload failed'
+else
+	[ "$?" = 1 ] || fail 'Dashboard status unknown'
+fi
+"$engine" cache-release || fail 'FYGC installed but offline recovery cache could not be saved'
+printf 'Installed FYGC %s (%s). Both offline installers retained.\n' "$expected_version" "$fmt"

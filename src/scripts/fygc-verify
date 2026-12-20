@@ -1,0 +1,124 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Internal verifier. Caller supplies the installed version and manager, a trusted PATH and a
+# private staging directory as cwd. Never accept a URL, file name or key from release metadata.
+set -efu
+export LC_ALL=C
+UPDATE_KEY=''
+[ "$#" = 3 ] || exit 2
+case "$2" in ipk|apk) ;; *) exit 2 ;; esac
+case "$3" in check|package|latest|inspect|fetch|exact|companion) ;; *) exit 2 ;; esac
+
+bounded() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	bytes=$(wc -c <"$1") || return 1
+	[ "$bytes" -gt 0 ] && [ "$bytes" -le "$2" ]
+}
+
+[ -n "$UPDATE_KEY" ] || exit 3
+download() (
+	# Cap the output independently of HTTP Content-Length, including for chunked transfers.
+	ulimit -f "$3" || exit 4
+	exec curl -q -fsSL --proto '=https' --proto-redir '=https' \
+		--connect-timeout 5 --max-time 15 --max-redirs 4 --max-filesize "$4" \
+		--user-agent FYGC --output "$2" "$base/$1"
+)
+base=https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest/download
+if [ "$3" = latest ] || [ "$3" = inspect ] || [ "$3" = fetch ]; then
+	umask 077
+	command -v usign >/dev/null || exit 3
+	if [ "$3" != fetch ]; then
+		stage=$(mktemp -d /tmp/fygc-check.XXXXXX) || exit 4
+		trap 'rm -f "$stage/release" "$stage/release.sig"; rmdir "$stage"' EXIT
+		trap 'exit 4' HUP INT TERM
+		cd "$stage" || exit 4
+		if [ "$3" = latest ]; then set -- "$1" "$2" check; fi
+	else
+		case "$(pwd -P)" in /tmp/fygc-update.??????) ;; *) exit 4 ;; esac
+		owner=$(id -u) || exit 4
+		attrs=$(ls -ldn .) || exit 4
+		printf '%s\n' "$attrs" | awk -v uid="$owner" '
+			$1=="drwx------" && $3==uid {ok=1} END {exit !ok}' || exit 4
+		for file in release release.sig "payload.$2"; do
+			[ ! -e "$file" ] && [ ! -L "$file" ] || exit 4
+		done
+	fi
+	for file in release release.sig; do
+		download "$file" "$file" 1 512 2>/dev/null || exit 4
+	done
+fi
+bounded release 512 && bounded release.sig 512 || exit 4
+printf 'untrusted comment: FYGC release key\n%s\n' "$UPDATE_KEY" |
+	usign -V -q -p - -m release -x release.sig >/dev/null 2>&1 || exit 4
+
+# Exact serialization also rejects extra lines, missing final LF and bytes discarded by read.
+warning=-
+{
+	IFS= read -r _
+	read -r _ version
+	read -r _ published
+	read -r _ isize ihash
+	read -r _ asize ahash
+	if IFS= read -r notice; then
+		[ "$notice" = 'warning firmware' ] || exit 4
+		warning=firmware
+	fi
+} <release
+{
+	printf 'gl-fygc-helper stable 1\nversion %s\npublished %s\nipk %s %s\napk %s %s\n' \
+		"$version" "$published" "$isize" "$ihash" "$asize" "$ahash"
+	if [ "$warning" = firmware ]; then printf 'warning firmware\n'; fi
+} | cmp -s - release || exit 4
+
+asset() {
+	case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+	case "$2" in *[!0-9a-f]*) return 1 ;; esac
+	[ "${#1}" -le 7 ] && [ "$1" -le 1048576 ] && [ "${#2}" = 64 ]
+}
+asset "$isize" "$ihash" && asset "$asize" "$ahash" || exit 4
+case "$published" in *[!0-9]*|0*) exit 4 ;; esac
+[ "${#published}" = 10 ] || exit 4
+# Compare components individually, including on 32-bit targets. Never interpret versions as floats.
+case "$1" in ''|*[!0-9.]*) exit 4 ;; esac
+case "$version" in ''|*[!0-9.]*) exit 4 ;; esac
+awk -v old="$1" -v new="$version" '
+function valid(s) {return s ~ /^(0|[1-9][0-9]*)$/ && length(s)<=6}
+BEGIN {
+	if (split(old,a,"[.]")!=3 || split(new,b,"[.]")!=3) exit 1
+	for(i=1;i<=3;i++) {
+		if (!valid(a[i]) || !valid(b[i])) exit 1
+		if (!order) order=b[i]-a[i]
+	}
+	if (order<0) exit 1
+}' || exit 4
+
+if [ "$3" = exact ] || [ "$3" = companion ]; then
+	[ "$version" = "$1" ] || exit 4
+	if [ "$3" = companion ]; then
+		case "$(pwd -P)" in /tmp/fygc-update.??????) ;; *) exit 4 ;; esac
+		[ ! -e "payload.$2" ] && [ ! -L "payload.$2" ] || exit 4
+	fi
+elif [ "$3" = inspect ]; then
+	state=available
+	if [ "$version" = "$1" ]; then state=current; fi
+	printf '%s %s %s %s\n' "$state" "$version" "$published" "$warning"
+	exit 0
+elif [ "$version" = "$1" ]; then
+	[ "$3" != package ] || exit 4
+	printf 'current %s\n' "$version"
+	exit 0
+elif [ "$3" = check ]; then
+	printf 'available %s\n' "$version"
+	exit 0
+fi
+case "$2" in
+ipk) name=gl-fygc-helper_${version}-1_all.ipk; size=$isize; expected=$ihash ;;
+apk) name=gl-fygc-helper-${version}-r1.apk; size=$asize; expected=$ahash ;;
+esac
+if [ "$3" = fetch ] || [ "$3" = companion ]; then
+	download "$name" "payload.$2" 2048 "$size" 2>/dev/null || exit 4
+fi
+bounded "payload.$2" "$size" && [ "$bytes" -eq "$size" ] || exit 4
+sum=$(sha256sum <"payload.$2") || exit 4
+[ "${sum%% *}" = "$expected" ] || exit 4
+printf 'verified %s\n' "$version"

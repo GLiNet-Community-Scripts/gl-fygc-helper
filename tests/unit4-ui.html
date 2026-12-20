@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FYGC Helper • Interface test</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0; background:#f2f5f7; color:#193848; font:14px system-ui,sans-serif}
+  .hd-wrapper,.hd-right,.container {display:flex}
+  .hd-wrapper {height:56px; padding:0 20px; background:#fff; align-items:center;justify-content:space-between}
+  .hd-right {align-items:center;gap:9px}
+  .menu-container {width:225px;min-height:calc(100vh - 56px);background:#001d2f;color:#d7e7ed}
+  ul {margin:0;padding:16px 0 0;list-style:none}
+  li {padding:16px 20px; text-transform:uppercase; font-size:13px}
+  li:first-child {background:#076f74}
+  article {flex:1;margin:28px}
+  section {background:#fff;border-radius:12px;margin:16px 0;padding:24px}
+  @media(max-width:850px){.menu-container {display:none}}
+</style>
+<div id="app"></div>
+<template id="fixture">
+  <div class="home-wrapper">
+    <div class="header-container">
+      <div class="hd-wrapper">
+        <strong>Router UI · Test fixture</strong>
+        <div class="hd-right"><span>English ▾</span></div>
+      </div>
+    </div>
+    <div class="container">
+      <nav class="menu-container">
+        <div class="aside-wrapper">
+          <ul class="el-menu">
+            <li>Internet</li><li>Wireless</li><li>Clients</li>
+            <li>VPN</li><li>Applications</li><li>Network</li><li>System</li>
+          </ul>
+        </div>
+      </nav>
+      <article><h2>Internet</h2><section>Ethernet</section><section>Repeater</section></article>
+    </div>
+  </div>
+</template>
+<script>
+if (location.hash === '#reload') sessionStorage.setItem('fygc.checkRequired','1');
+if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequired','update');
+</script>
+<script src="../src/www/fygc.js"></script>
+<script>
+(async () => {
+  let app = document.querySelector('#app');
+  const redraw = async () => {
+    app.replaceChildren(document.querySelector('#fixture').content.cloneNode(true));
+    await Promise.resolve();
+  };
+  const assert = (v,msg) => { if (!v) throw Error(msg); };
+  const shadow = document.querySelector('#fygc-helper').shadowRoot;
+  const dialog = shadow.querySelector('dialog');
+  const marker = () => app.querySelector('.hd-right button');
+  const menu = () => app.querySelector('.aside-wrapper button');
+  function click(label) {
+    const b = [...shadow.querySelectorAll('button')].find(b => b.textContent === label);
+    assert(b,'missing '+label);
+    b.click();
+  }
+  function check(text) {
+    assert(dialog.open && dialog.textContent.includes(text),text);
+    const b = dialog.getBoundingClientRect();
+    assert(b.x >= 0 && b.right <= innerWidth && b.y >= 0 && b.bottom <= innerHeight, 'bounds');
+    assert(dialog.scrollWidth <= dialog.clientWidth, 'horizontal overflow');
+  }
+  let state = 'removed', hold;
+  const branded = () => assert(menu().lastElementChild.textContent==='FYGC Helper' &&
+    marker().textContent==='FYGC','FYGC controls expected');
+  function addHeaderCloud() {
+    const header=app.querySelector('.hd-right');
+    const wrapper=document.createElement('div'), divider=document.createElement('span');
+    wrapper.className='cloud-services-wrapper clouds';
+    wrapper.innerHTML='<span><span class="cloud-icons iconfont icon-cloud-services btn-icon"></span></span>';
+    divider.className='divide-right';
+    header.append(wrapper,divider);
+    return [wrapper,divider];
+  }
+  const actions = [];
+  const components = {account:true,cloud:true,terminal:true,s2s:true,goodpas:true};
+  let reads=0, errorCode, mode, recovery_review, updatable, packaged=true;
+  let settings = {};
+  const status = () => ({ok:true,state,components,recovery_review,packaged,updatable,...settings});
+  const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+  window.$rpcRequest = async (op,[sid,obj,method,args],opts) => {
+    assert(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
+    assert(opts.timeout===(method==='status' ? 90000 : method==='update' ? 350000 : 260000),'timeout');
+    if (method === 'status') {
+      reads++;
+      if (errorCode) return {ok:false,code:errorCode};
+      assert(!Object.keys(args).length,'status args');
+      if (state==='wait') return new Promise(resolve => {hold=resolve});
+      if (state==='error') throw Error('private');
+      return status();
+    }
+    if (method==='preferences') {
+      assert(Object.keys(args).length===1 && ['manual','automatic','notify'].includes(args.confirm),'preferences args');
+      actions.push(args.confirm);
+      if (mode!=='wrong') settings.mode=args.confirm;
+      return status();
+    }
+    if (method==='delete') {
+      assert(args.confirm==='delete_'+state,'wrong deletion scope');
+      actions.push(method);
+      if (mode==='timeout') throw Error('unknown');
+      return {ok:true,state:'deleted'};
+    }
+    assert(JSON.stringify(args)===JSON.stringify({confirm:method}),'confirm');
+    actions.push(method);
+    if (mode==='pause') return new Promise(resolve=>{hold=resolve});
+    if (mode==='timeout') throw Error('private');
+    if (method==='update') {
+      if (mode && !['wrong','unknown','malformed'].includes(mode)) return {ok:false,code:mode};
+      const reply={ok:true,state,components,packaged,updatable,update:'current',version:'1.2.3'};
+      if (mode==='wrong') reply.state='stock';
+      if (mode==='unknown') reply.update='available';
+      if (mode==='malformed') reply.version='<private>';
+      return reply;
+    }
+    if (mode==='wrong') return {ok:true,state,components};
+    if (['busy','runtime_unknown','refused','preflight_unavailable'].includes(mode))
+      return {ok:false,code:mode};
+    state = method==='restore' ? 'stock' : 'removed';
+    return status();
+  };
+  await redraw();
+  if (['#reload','#update-reload'].includes(location.hash)) {
+    menu().click(); check('may still be running');
+    if (location.hash==='#update-reload') check('gl-fygc-helper status');
+    assert(!reads,'automatic read after reload');
+    click('Check status'); await settle(); check('GoodCloud removed'); dialog.close();
+  }
+  await settle();
+  assert(menu().parentElement.nextElementSibling.textContent==='VPN' &&
+    menu().textContent==='Cloud Services','menu position and label');
+  marker().click(); await Promise.resolve(); check('GoodCloud removed');
+  check('What is FYGC Helper?');
+  const help = dialog.querySelector('details');
+  const credit = help.querySelector('.credit a');
+  assert(credit && !help.open && !credit.checkVisibility(),'credit hidden by default');
+  const expanded = new Promise(resolve => help.addEventListener('toggle',resolve,{once:true}));
+  help.querySelector('summary').click();
+  await expanded;
+  function checkReadme(container) {
+    const links=container.querySelectorAll('a[href="https://github.com/RemoteToHome-io/gl-fygc-helper#readme"]');
+    assert(links.length===1 && links[0].checkVisibility(),'one visible README link');
+    assert(links[0].target==='_blank' && links[0].relList.contains('noopener') &&
+      links[0].relList.contains('noreferrer'),'README link isolation');
+  }
+  checkReadme(help);
+  check('From remotetohome.io');
+  assert(credit.href==='https://remotetohome.io/' && credit.target==='_blank' &&
+    credit.relList.contains('noopener') && credit.relList.contains('noreferrer'),'credit link');
+  assert(credit.checkVisibility() && getComputedStyle(credit).fontSize==='11px' &&
+    getComputedStyle(credit).color===getComputedStyle(help.querySelector('p')).color,'muted credit');
+  click('Manage GoodCloud');
+  checkReadme(dialog.querySelector('details[open]'));
+  assert(dialog.querySelectorAll('details[open] .credit').length===1,'one credit after redraw');
+  click('Restore GoodCloud');
+  assert(!dialog.querySelector('.credit'),'no credit on confirmation');
+  click('Cancel');
+  assert(!actions.length,'cancel');
+  settings={cache:'stale',registration:'absent'};
+  recovery_review=true;
+  dialog.close(); menu().click(); await settle(); check('GoodCloud removed');
+  check('restore --dry-run');
+  check('offline installer cache is stale'); check('missing from the package manager');
+  settings={cache:'ready',registration:'broken'};
+  click('Check status'); await settle(); check('The package manager reports a broken FYGC installation');
+  settings={cache:'ready',registration:'present'};
+  assert(!/Restore GoodCloud|Delete plugin/.test(dialog.textContent),'unsafe recovery action');
+  recovery_review=undefined;
+  click('Check status'); await settle(); check('Restore GoodCloud');
+  assert(!dialog.textContent.includes('broken FYGC installation'),'broken warning persisted');
+  assert(!dialog.textContent.includes('offline installer cache'),'stale cache warning persisted');
+  settings={};
+  assert(dialog.querySelectorAll('li').length===4,'modern component count');
+  for (const label of ['GL.iNet Account','GoodCloud & remote terminal','Site-to-Site','GoodPAS'])
+    assert(dialog.querySelector('ul').textContent.includes(label),'modern list '+label);
+  click('Restore GoodCloud'); click('Confirm restore'); await Promise.resolve();
+  check('GoodCloud installed');
+  check('Reload admin page');
+  click('Delete plugin'); check('Reload the admin page after deletion'); click('Cancel');
+  assert(menu().lastElementChild.textContent==='FYGC Helper','stock label');
+  const group=document.createElement('li'), cloud=document.createElement('span');
+  group.innerHTML='<span class="menu-title">Cloud Services</span><ul><li>GoodCloud</li></ul>';
+  cloud.className='cloud-entry icon-cloud-services';
+  app.querySelector('.el-menu').prepend(group);
+  app.querySelector('.hd-right').append(cloud);
+  await settle();
+  click('Remove GoodCloud'); check('GoodPAS'); click('Confirm removal'); await Promise.resolve();
+  check('GoodCloud removed');
+  assert(actions.join(',')==='restore,remove','actions');
+  check('Dynamic DNS stays unchanged');
+  assert(menu().lastElementChild.textContent==='FYGC Helper' && marker().textContent==='FYGC','distinct controls');
+  assert(group.isConnected && cloud.isConnected,'native controls preserved');
+  const [wrapper,divider]=addHeaderCloud();
+  await settle(); branded();
+  assert(wrapper.checkVisibility() && divider.checkVisibility(),'real cloud menu retained');
+  group.remove(); await settle(); branded();
+  assert(wrapper.checkVisibility(),'unknown cloud controls retained');
+  cloud.remove(); await settle();
+  function replaced() {
+    assert(wrapper.isConnected && !wrapper.checkVisibility() && !divider.checkVisibility(),
+      'orphan cloud and divider hidden');
+    assert(menu().textContent==='Cloud Services' && marker().querySelector('svg') &&
+      !marker().textContent && marker().title.includes('removed'),'replacement branding');
+    assert(app.querySelector('.hd-right > span').checkVisibility(),'other header control visible');
+  }
+  replaced();
+  state='wait'; dialog.close(); menu().click(); await settle();
+  check('Checking');
+  assert(!wrapper.checkVisibility() && marker().querySelector('svg') &&
+    menu().textContent==='Cloud Services' && marker().title.includes('Checking'),'refresh flicker');
+  hold({ok:true,state:'removed',components}); await settle(); replaced();
+  for (state of ['stock','partial','error','removed']) {
+    dialog.close(); menu().click(); await settle();
+    if (state==='removed') replaced();
+    else {
+      branded();
+      assert(wrapper.checkVisibility() && divider.checkVisibility(),'native header restored '+state);
+    }
+  }
+  const replacement=wrapper.cloneNode(true);
+  wrapper.replaceWith(replacement); await settle();
+  assert(!replacement.checkVisibility() && !divider.checkVisibility(),'late header replacement');
+  replacement.remove(); await settle();
+  assert(divider.checkVisibility(),'unrelated divider visible');
+  divider.remove(); await settle();
+  assert(menu().textContent==='Cloud Services' && marker().querySelector('svg'),'native controls gone');
+  click('Restore GoodCloud'); mode='pause';
+  const confirmButton=[...shadow.querySelectorAll('button')].find(b=>b.textContent==='Confirm restore');
+  confirmButton.click(); confirmButton.click(); branded();
+  const count=reads;
+  await redraw(); menu().click(); check('change is running');
+  assert(actions.length===3 && reads===count,'no replay or remount read');
+  hold({ok:true,state:'stock',components}); await settle(); check('may still be running');
+  assert(!dialog.textContent.includes('Remove GoodCloud'),'stale mutation reply');
+  click('Check status'); await settle(); check('GoodCloud removed');
+  for (mode of ['timeout','wrong','busy']) {
+    click('Restore GoodCloud'); click('Confirm restore'); await settle();
+    check(mode==='busy' ? 'FYGC is busy' : 'may still be running');
+    const calls=reads;
+    dialog.close(); menu().click(); check('Check status');
+    assert(reads===calls && !dialog.textContent.includes('private'),'no implicit retry');
+    click('Check status'); await settle(); check('GoodCloud removed');
+  }
+  assert(actions.length===6,'no automatic mutation retries');
+  for (mode of ['preflight_unavailable','runtime_unknown','refused']) {
+    state='stock'; dialog.close(); menu().click(); await settle(); branded();
+    click('Remove GoodCloud'); click('Confirm removal'); await settle(); branded();
+    if (mode==='preflight_unavailable') {
+      check('No changes were made');
+      assert(!dialog.textContent.includes('may still be running'),'preflight incorrectly uncertain');
+    } else {
+      check('finish removal or restore'); state='partial';
+    }
+    click('Check status'); await settle();
+    if (state==='partial') {
+      check('Incomplete installation'); check('finish removal or restore'); branded();
+      assert(!dialog.textContent.includes('Remove GoodCloud') &&
+        !dialog.textContent.includes('Restore GoodCloud'),'incomplete state allows writes');
+    } else check('GoodCloud installed');
+  }
+  mode=null; state='removed';
+  for (const [code,msg] of Object.entries({
+    busy:'FYGC is busy', refused:'preview', forbidden:'Sign in', failed:'reported an error',
+    runtime_unknown:'could not be verified', wrong_state:'installation changed',
+    verify_failed:'could not verify', confirmation_required:'Automatic removal can pause', invalid_preferences:'gl-fygc-helper preferences manual', unavailable:'complete response',
+    invalid_args:'versions match', unsupported:'does not support', constructor:'complete response'
+  })) {
+    errorCode=code; dialog.close(); menu().click(); await settle(); check(msg); branded();
+    assert(!dialog.textContent.includes('Restore GoodCloud'),'error disables writes');
+  }
+  errorCode=null;
+  for (state of ['error','partial','none','unknown']) {
+    dialog.close(); menu().click(); await Promise.resolve(); check('Check status');
+    assert(!dialog.textContent.includes('private') && !dialog.textContent.includes('Restore GoodCloud'),'fail closed');
+  }
+  state='wait'; click('Check status'); check('Checking'); branded();
+  app.replaceChildren(); await Promise.resolve();
+  assert(!dialog.open && !marker() && !menu(),'logout');
+  const oldReply=hold;
+  await redraw();
+  const [startupCloud,startupDivider]=addHeaderCloud(); await settle();
+  assert(!marker().checkVisibility() && startupCloud.checkVisibility(),'initial duplicate');
+  state='removed';
+  hold({ok:true,state,components}); await settle();
+  assert(marker().checkVisibility() && !startupCloud.checkVisibility(),'resolved header');
+  startupCloud.remove(); startupDivider.remove(); await settle();
+  oldReply({ok:true,state:'stock',components}); await Promise.resolve(); await Promise.resolve();
+  assert(marker().title.includes('removed'),'stale reply');
+  if(location.hash==='#quick') marker().click(); else menu().click();
+  await Promise.resolve(); check('GoodCloud removed');
+  if (!location.hash || location.hash==='#preferences') {
+    const before=actions.length;
+    const select=()=>dialog.querySelector('select');
+    const choose=value=>{
+      select().value=value;
+      select().dispatchEvent(new Event('change'));
+    };
+    const dots=on=>{
+      for (const el of [menu(),marker()]) assert(el.querySelectorAll('[data-fygc-dot]').length===Number(on),'dot count');
+    };
+    const reload=async()=>{dialog.close(); menu().click(); await settle();};
+    const remount=async()=>{await redraw(); await settle();};
+    assert(!select(),'old server');
+    updatable=true;
+    settings={installed:'1.9.2',mode:'manual'};
+    await reload(); check('FYGC 1.9.2 installed'); dots(false);
+    check('Check for and install signed FYGC updates before upgrading router firmware.');
+    assert(!dialog.textContent.includes('Never run both'), 'redundant update warning');
+    assert(select().value==='manual','default preference');
+    choose('notify'); check('amber dot'); check('public IP address');
+    const row=select().closest('.settings');
+    assert(row.nextElementSibling.getBoundingClientRect().top-row.getBoundingClientRect().bottom>=9.5,
+      'update explanation spacing');
+    assert(actions.length===before,'unsaved changes');
+    const save=[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Save');
+    save.click(); save.click(); await settle(); check('settings saved');
+    assert(select().value==='notify','notify saved'); check('No successful update check yet');
+    for (settings.available of ['1.9.2','1.8.9','01.0.0','2.0.1/x','<private>']) {
+      await reload(); dots(false);
+      assert(!dialog.textContent.includes('Release notes'),'bad release URL');
+    }
+    settings.available='1.10.0'; settings.last_check=String(Math.floor(Date.now()/1000)-172900);
+    await remount(); dots(true);
+    assert(!dialog.open,'update alone opened modal');
+    marker().click(); await settle(); check('1.10.0 available'); check('Last checked'); check('check overdue');
+    const notes=dialog.querySelector('a');
+    assert(notes.href==='https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.10.0' &&
+      notes.relList.contains('noopener') && notes.relList.contains('noreferrer'),'release URL');
+    click('Manage GoodCloud');
+    click('Save'); await settle(); check('settings saved');
+    assert(actions.slice(before).join(',')==='notify,notify','overdue retry did not submit');
+    choose('automatic'); check('without rebooting');
+    click('Save'); await settle(); assert(select().value==='automatic','automatic saved');
+    settings.warning='firmware'; settings.notice_id='untrusted';
+    await remount(); assert(!dialog.open,'invalid notice id');
+    for (const id of ['1797000001','1797000002','repair']) localStorage.removeItem('fygc.notice.'+id);
+    settings.notice_id='1797000000';
+    localStorage.setItem('fygc.notice.1797000000','seen');
+    await remount(); assert(!dialog.open,'persisted warning repeated');
+    settings.notice_id='1797000001';
+    await remount(); check('Check the FYGC README'); dots(true);
+    checkReadme(dialog.querySelector('.warning'));
+    assert(localStorage.getItem('fygc.notice.1797000001')==='seen','warning not remembered');
+    await remount(); assert(!dialog.open,'duplicate warning');
+    settings.notice_id='1797000002';
+    await remount(); check('Check the FYGC README');
+    choose('manual'); click('Save'); await settle(); check('settings saved');
+    assert(!dialog.textContent.includes('Check the FYGC README'),'manual firmware warning');
+    mode='wrong'; choose('notify'); click('Save'); await settle(); check('may still be running');
+    assert(!select(),'wrong response accepted');
+    mode=null; recovery_review=true; updatable=undefined;
+    settings={installed:'1.9.2',mode:'automatic',warning:'repair',notice_id:'repair'};
+    click('Check status'); await settle(); check('gl-fygc-helper status');
+    assert(!select() && ![...dialog.querySelectorAll('button')].some(b=>/Restore|Delete|Update|Stop daily/.test(b.textContent)),
+      'repair permits writes');
+    assert(actions.slice(before).join(',')==='notify,notify,automatic,manual,notify','unexpected writes');
+    const optOut='Stop daily checks';
+    for (const active of ['automatic','notify']) {
+      settings={installed:'1.9.2',mode:active};
+      await reload(); check(optOut);
+      assert(!select() && !/Restore GoodCloud|Delete plugin|Update FYGC/.test(dialog.textContent),
+        'review permits more than opt-out');
+      click(optOut); await settle(); check('settings saved'); check('restore --dry-run');
+      assert(!select() && !dialog.textContent.includes(optOut),'manual still permits changes');
+    }
+    assert(actions.slice(before+5).join(',')==='manual,manual','unexpected review writes');
+    for (settings of [{mode:'notify'}, {mode:'automatic',installed:'bad'}, {installed:'1.9.2'}]) {
+      await reload(); assert(!dialog.textContent.includes(optOut),'invalid opt-out');
+    }
+    recovery_review=undefined;
+    settings={registration:'broken',mode:'notify',installed:'1.9.2'};
+    await reload(); check('broken FYGC installation'); check('Restore GoodCloud'); check(optOut);
+    assert(!select() && !/Delete plugin|Update FYGC/.test(dialog.textContent),'broken package actions');
+    click(optOut); await settle(); check('settings saved');
+    assert(!dialog.textContent.includes(optOut),'broken opt-out failed');
+    updatable=true;
+    await reload();
+    assert(!select() && !/Delete plugin|Update FYGC/.test(dialog.textContent),'conflicting capability');
+    updatable=undefined;
+    settings={registration:'absent',registration_required:true,cache:'ready',mode:'automatic',installed:'1.9.2'};
+    await reload(); check('gl-fygc-helper register-local'); check('Delete plugin'); check(optOut);
+    assert(!select() && !dialog.textContent.includes('Update FYGC'),'unregistered APK actions');
+    click(optOut); await settle(); check('settings saved');
+    settings.cache='stale';
+    await reload(); check('support');
+    assert(!dialog.textContent.includes('register-local'),'stale cache recovery');
+    settings.registration_required=undefined; updatable=true;
+    await reload(); check('Update FYGC'); check('Delete plugin');
+    settings={}; updatable=undefined; await reload(); dots(false);
+    check('Delete plugin');
+  }
+  if (!location.hash || location.hash==='#update') {
+    const before=actions.length;
+    const updateButton=()=>[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Update FYGC');
+    assert(!updateButton(),'unsigned install');
+    for ([packaged,updatable,state,recovery_review] of [[false,true,'stock'],[true,'true','stock'],
+                                      [true,true,'removed',true],[true,true,'none'],[true,true,'partial']]) {
+      dialog.close(); menu().click(); await settle();
+      assert(!updateButton(),'ineligible update');
+    }
+    state='stock';
+    dialog.close(); marker().click(); await settle(); check('GoodCloud installed');
+    assert(!updateButton(),'update in quick view');
+    click('Manage GoodCloud');
+    assert(actions.length===before,'automatic update');
+    assert(updateButton(),'missing update for packaged stock');
+    check('firmware');
+    click('Update FYGC'); await settle(); check('1.2.3'); check('up to date'); check('Remove GoodCloud');
+    state='removed'; dialog.close(); menu().click(); await settle();
+    const refusals={busy:'firmware upgrade', refused:'stopped before', recovery_review:'recovery data',
+      update_preflight:'download', update_repair:'package files'};
+    const recovery=()=>{
+      for (const text of ['gl-fygc-helper status','version','backup','Update FYGC','Delete plugin',
+                          'verify','official','reinstall']) check(text);
+      assert(![...dialog.querySelectorAll('button')].some(b=>/Delete|Update/.test(b.textContent)),
+        'unsafe recovery action');
+    };
+    for (mode of Object.keys(refusals)) {
+      click('Update FYGC'); await settle(); check(refusals[mode]);
+      await redraw(); menu().click(); check(refusals[mode]);
+      assert(!/may still be running|try again/.test(dialog.textContent),'known refusal '+mode);
+      if (mode==='update_repair') {
+        recovery();
+        errorCode='failed'; click('Check status'); await settle(); errorCode=null;
+        recovery();
+        assert(!dialog.textContent.includes('may still be running'),'failed read changed refusal');
+      }
+      click('Check status'); await settle();
+    }
+    const unknown=['wrong','unknown','malformed','timeout','update_uncertain','failed','constructor'];
+    for (mode of unknown) {
+      click('Update FYGC'); await settle(); check('may still be running');
+      recovery();
+      if (mode==='timeout') { await redraw(); menu().click(); recovery(); }
+      assert(!dialog.textContent.includes('private') && !updateButton(),'unsafe update reply '+mode);
+      click('Check status'); await settle(); check('Restore GoodCloud');
+    }
+    mode='pause';
+    const update=updateButton();
+    update.click(); update.click(); check('Updating FYGC');
+    const priorReads=reads;
+    if (location.hash==='#update') { await redraw(); menu().click(); }
+    hold({ok:true,state,components,packaged,updatable,update:'installed',version:'1.2.4'});
+    await settle(); check('1.2.4'); check('Reload admin page');
+    assert(!/Delete plugin|Restore GoodCloud|Remove GoodCloud|Check status/.test(dialog.textContent) &&
+      !updateButton(),'stale management actions');
+    dialog.close(); await redraw(); marker().click(); await settle(); check('Reload admin page');
+    assert(!/Delete plugin|Restore GoodCloud|Remove GoodCloud|Check status/.test(dialog.textContent) &&
+      !updateButton() && reads===priorReads,'stale controls after update');
+    assert(actions.slice(before).join(',')===Array(2+Object.keys(refusals).length+unknown.length)
+      .fill('update').join(','),'update calls');
+  }
+  if (location.hash==='#delete') {
+    const controls=addHeaderCloud(); await settle();
+    assert(controls.every(c=>!c.checkVisibility()),'pre-deletion header');
+    const before=actions.length;
+    click('Delete plugin'); check('even with Keep Settings enabled');
+    check('Restore GoodCloud first'); check('Private recovery files');
+    check('first-install script refuses to overwrite them');
+    click('Cancel'); assert(actions.length===before,'cancelled delete');
+    mode='timeout';
+    click('Delete plugin'); click('Delete FYGC Helper'); await settle(); check('Check status');
+    assert(marker() && menu(),'cleanup on timeout');
+    click('Check status'); await settle();
+    mode='success';
+    click('Delete plugin'); click('Delete FYGC Helper'); await settle();
+    assert(controls.every(c=>c.checkVisibility()),'deletion restores native controls');
+    assert(!marker() && !menu() && !dialog.open && !document.getElementById('fygc-helper'),'stale controls');
+    await redraw(); await settle();
+    assert(!marker() && !menu() && actions.length===before+2,'remounted after delete');
+  }
+  document.body.dataset.result='pass';
+})().catch(e => {document.body.dataset.result='failed '+e.message;});
+</script>
+</html>

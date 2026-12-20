@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The updater has one dedicated procd service. No host service is contacted.
+if [ "$#" = 7 ] && [ "$1 $2 $3 $4 $5" = '-S -t 3 call service' ] &&
+	[ "$7" = '{"name":"fygc-updates"}' ]; then
+	file=${FYGC_ROOT:?}/tmp/worker
+	case "$6" in
+	list) if [ -f "$file" ]; then echo '{"fygc-updates":{"instances":{"daily":{"running":true}}}}'
+		else echo '{}'; fi ;;
+	delete) [ "${FAIL_STOP:-}" != 1 ] && rm "$file" || exit 1 ;;
+	*) exit 2 ;;
+	esac
+	exit 0
+fi
+[ "$#" -eq 7 ] && [ "$1 $2 $3 $4 $5 $6" = '-S -t 3 call service list' ] || exit 2
+for svc in mptun gl_s2s rtty gl-cloud gl-alarm gl_ddns gl_timer; do
+	[ "$7" = "{\"name\":\"$svc\"}" ] || continue
+	file=${FYGC_ROOT:?}/tmp/procd-$svc
+	# Scripted observations begin after the payload is removed.
+	if [ ! -e "$FYGC_ROOT/usr/bin/gl-cloud" ] && [ -f "$file.sequence" ]; then
+		echo query >>"$file.calls"
+		result=$(sed -n '1p' "$file.sequence")
+		sed -i '1d' "$file.sequence"
+		case "$result" in
+		timeout) exit 1 ;;
+		invalid) printf 'bad\n'; exit 0 ;;
+		conflict) touch "$FYGC_ROOT/usr/bin/gl-cloud"; exit 1 ;;
+		esac
+	fi
+	if [ ! -e "$file" ]; then printf '{}\n'; exit 0; fi
+	data=$(cat "$file") || exit 1
+	[ "$data" != ERROR ] || exit 1
+	printf '%s\n' "$data"
+	exit 0
+done
+exit 2

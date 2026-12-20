@@ -1,0 +1,5 @@
+/usr/lib/oui-httpd/rpc/fygc
+/www/fygc.js
+/etc/nginx/gl-conf.d/fygc.conf
+/lib/upgrade/keep.d/gl-fygc-ui
+/usr/share/gl-ngx/fygc-shell.lua

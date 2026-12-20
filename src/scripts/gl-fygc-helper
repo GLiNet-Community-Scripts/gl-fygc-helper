@@ -1,0 +1,2981 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Report, remove and restore the listed vendor packages. The manifest precedes each deletion.
+# Chained checks share a single failure path if any operation fails.
+# shellcheck disable=SC2015
+set -u
+umask 077
+export LC_ALL=C
+CDPATH=
+# Restore before downgrading. Older builds without parent-mode support reject that record.
+VERSION="1.0.0"
+CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
+gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
+COND_PKGS="v2ray-core:/usr/bin/mptun"
+CORE_SERVICES="mptun gl_s2s rtty gl-cloud gl-alarm"
+CORE_PROGRAMS="/usr/bin/gl-cloud /usr/bin/alarm_event_report /usr/sbin/rtty /usr/bin/mptun
+/usr/bin/gl-p2p-daemon /usr/bin/echo_server"
+INTERPRETERS="eco"
+CORE_SWITCHES="gl-cloud.@cloud[0].enable gl_s2s.global.enable mptun.global.enable
+rtty.general.ssh_en rtty.general.web_en"
+EXTRA_PATHS="/etc/mptun/mpnet.json /etc/mptun/mpnet_conf /etc/mptun/mp_token /etc/mptun/policy.json
+/etc/mptun/server_delay /etc/mptun/debugip /etc/mp_connection_info /etc/mp_ip_mapping_info
+/etc/mp_scan_ip_mac_info /etc/mpcon_hosts /etc/mphosts"
+NL='
+'
+TAB=$(printf '\t')
+usage() {
+	printf 'usage: gl-fygc-helper status|verify\n'
+	printf '       gl-fygc-helper preferences manual|notify|automatic\n'
+	printf '       gl-fygc-helper check-update\n'
+	printf '       gl-fygc-helper update --confirm-stock|--confirm-removed\n'
+	printf '       gl-fygc-helper register-local\n'
+	printf '       gl-fygc-helper prepare --dry-run|--confirm-0755|--recover-0755\n'
+	printf '       gl-fygc-helper remove [--yes] [--dry-run]\n'
+	printf '       gl-fygc-helper restore [--keep-duplicates] [--dry-run]\n'
+	printf '       gl-fygc-helper purge --dry-run|--confirm-stock|--confirm-removed\n'
+}
+die() { printf 'gl-fygc-helper: %s\n' "$*" >&2; exit 3; }
+bad() { printf 'gl-fygc-helper: %s\n' "$*" >&2; INVALID=1; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+action() { printf '%s%s\n' "$PREFIX" "$*"; }
+usage_error() { usage >&2; exit 2; }
+
+CMD=${1:-}
+case "$CMD" in
+help|-h|--help) usage; exit 0 ;;
+cache-release|register-local|guard-ui|watch-updates|resume-updates|scheduled|verify-package|check-update) [ "$#" = 1 ] || usage_error; shift ;;
+preferences|update|purge|prepare) [ "$#" = 2 ] || usage_error; shift ;;
+status|verify|remove|restore|reapply) shift ;;
+*) usage_error ;;
+esac
+RECOVER_PARENT=0
+YES=0
+KEEP_DUPLICATES=0
+DRY=0
+for arg do
+	case "$CMD/$arg" in
+	preferences/manual|preferences/notify|preferences/automatic) requested=$arg ;;
+	prepare/--confirm-0755) ;;
+	prepare/--recover-0755) [ "${FYGC_CORE_ONLY:-0}" != 1 ] || usage_error; RECOVER_PARENT=1 ;;
+	prepare/--dry-run|purge/--dry-run) DRY=1 ;;
+	update/--confirm-stock|purge/--confirm-stock) purge_state=stock ;;
+	update/--confirm-removed|purge/--confirm-removed) purge_state=removed ;;
+	remove/--yes) YES=1 ;;
+	restore/--keep-duplicates)
+		[ "$KEEP_DUPLICATES" = 0 ] && [ "${FYGC_CORE_ONLY:-0}" != 1 ] || usage_error
+		KEEP_DUPLICATES=1 ;;
+	remove/--dry-run|restore/--dry-run) DRY=1 ;;
+	*) usage_error ;;
+	esac
+done
+PREFIX=
+[ "$DRY" = 0 ] || PREFIX='WOULD '
+MODE=live
+ROOT=
+IMAGE=/rom
+if [ -n "${FYGC_ROOT:-}" ]; then
+	ROOT=$(cd -P "$FYGC_ROOT" && pwd -P) || die 'invalid fixture or image root'
+	MODE=image
+	IMAGE=$ROOT
+	if [ -f "$ROOT/.fygc-synthetic-fixture" ] && [ ! -L "$ROOT/.fygc-synthetic-fixture" ]; then
+		[ "$ROOT" != / ] || die 'invalid fixture root'
+		MODE=fixture
+		IMAGE=$ROOT/rom
+	elif [ "$DRY" = 0 ]; then
+		case "$CMD" in remove|restore|reapply) die 'image mode permits previews only' ;; esac
+	fi
+fi
+if [ "$CMD" = purge ] && [ "$MODE" = image ]; then die 'cannot uninstall from an image'; fi
+if [ "$CMD" = prepare ] && [ "$MODE" = image ]; then die 'cannot prepare a firmware image'; fi
+STATE=$ROOT/etc/gl-fygc-helper
+CLEAN=$ROOT/etc/.gl-fygc-restored
+CONFLICTS=$ROOT/etc/gl-fygc-conflicts
+MAN=$STATE/manifest
+SAVED=$STATE/saved
+PHASE=none
+OLD_DIGEST=
+PARENT_MODE=
+REPAIR_PARENT=0
+INVALID=0
+HAS_UCI=0
+if [ "$MODE" != image ]; then
+	[ -d "/proc/$$" ] || die '/proc unavailable'
+	if command -v uci >/dev/null 2>&1; then HAS_UCI=1; fi
+fi
+uc() { uci -q -c "$ROOT/etc/config" "$@" 2>/dev/null; }
+regular() { [ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ]; }
+
+# Refuse aliases into the journal, image, package database and kernel filesystems. Canonical
+# components also give each saved file just one spelling in the journal.
+valid_path() {
+	case "$1" in
+	/|*/|*//*|*/./*|*/.|*/../*|*/..|*[[:space:][:cntrl:]]*) return 1 ;;
+	/etc/gl-fygc-cache|/etc/gl-fygc-cache/*|/etc/gl-fygc-updates|/etc/gl-fygc-updates.*|/etc/gl-fygc-conflicts|/etc/gl-fygc-conflicts/*|\
+	/etc/.gl-fygc-restored|/etc/.gl-fygc-restored/*|/etc/gl-fygc-helper|/etc/gl-fygc-helper/*|/rom|/rom/*|/proc/*|/sys/*|/dev/*|/overlay/*|\
+	/.fygc-synthetic-fixture|/usr/lib/opkg/*|/lib/apk/*|/etc/rc.d/*) return 1 ;;
+	# Refuse standalone DDNS paths even in an unexpected cloud list or recovery manifest.
+	/etc/config/gl_ddns|/etc/init.d/gl_ddns|/etc/hotplug.d/iface/*gl_ddns|/etc/uci-defaults/*ddns*|\
+	/usr/bin/ddns-gl|/usr/lib/gl_ddns/*|/usr/share/gl_ddns/*|/usr/lib/oui-httpd/rpc/ddns|\
+	/usr/lib/oui-httpd/rpc/ddns.*|/www/i18n/gl-sdk4-ui-dynamicdns.*|\
+	/usr/share/oui/menu.d/dynamicdns.json|/www/*/gl-sdk4-ui-dynamicdns.*) return 1 ;;
+	/*) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+# Verify the nearest existing ancestor of a prospective file or directory. A symlink on the
+# way to a missing parent is inspected too. Require the physical path for fixture isolation.
+safe_dir() (
+	dir=$1
+	while [ ! -d "$dir" ]; do
+		exists "$dir" && exit 1
+		dir=${dir%/*}
+		[ -n "$dir" ] || dir=/
+	done
+	real=$(cd -P "$dir" && pwd -P) || exit 1
+	[ "$real" = "$dir" ] || exit 1
+)
+safe_file() {
+	safe_dir "${1%/*}" && { ! exists "$1" || regular "$1"; }
+}
+mode_of() {
+	attrs=$(ls -ldn "$1") || return 1
+	printf '%s\n' "${attrs%% *}" | awk '
+		length($0) == 10 {
+			s = u = g = o = 0
+			for (i = 2; i <= 10; i++) {
+				c = substr($0, i, 1)
+				if (c ~ /[sS]/) s += (i == 4 ? 4 : 2)
+				if (c ~ /[tT]/) s += 1
+				v = (c ~ /r/ ? 4 : c ~ /w/ ? 2 : c ~ /[xst]/ ? 1 : 0)
+				if (i <= 4) u += v; else if (i <= 7) g += v; else o += v
+			}
+			printf "%d%d%d%d\n", s, u, g, o; ok = 1
+		}
+		END { if (!ok) exit 1 }'
+}
+state_input() {
+	safe_dir "$STATE" || die 'unsafe state directory'
+	exists "$STATE" || return 0
+	[ "$CMD" = reapply ] || [ "$RECOVER_PARENT" = 1 ] || [ "$(mode_of "$STATE")" = 0700 ] || die 'state directory permissions'
+	for f in "$STATE/state" "$MAN" "$STATE/modes" "$STATE/pending" "$STATE/saving"; do
+		safe_file "$f" || die 'unsafe journal file'
+		if exists "$f"; then
+			attrs=$(ls -ldn "$f") || die 'cannot inspect journal'
+			links=$(printf '%s\n' "$attrs" | awk '{print $2}')
+			[ "$links" = 1 ] || die 'hard-linked journal file'
+		fi
+	done
+	if ! regular "$STATE/state"; then
+		# No payload change can precede publication of the initial state.
+		[ "$CMD" = remove ] && [ ! -s "$MAN" ] && [ ! -s "$STATE/modes" ] &&
+			known_backups "$SAVED" || die 'state file missing'
+		return 0
+	fi
+	# Validate structure independently of ordering. Never evaluate values as shell assignments.
+	awk -F= '
+		$1 == "phase" && $2 ~ /^(removing|removed|restoring)$/ && NF == 2 {p++;next}
+		$1 == "options" && $2 == "core" && NF == 2 {o++;next}
+		$1 == "firmware" && length($0)>9 {f++;next}
+		$1 == "engine" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && NF == 2 {e++;next}
+		$0=="format=2" {v++;next}
+		$0=="parent=0755" {a++;next}
+		$1=="sha256" && NF==2 && length($2)==64 && $2 !~ /[^0-9a-f]/ {d++;next}
+		{exit 1} END {if (p!=1 || o!=1 || f!=1 || e!=1 || v!=d || d>1 || a>1) exit 1}
+	' "$STATE/state" || die 'invalid state file'
+	while IFS= read -r field; do
+		case "$field" in
+		phase=*) PHASE=${field#*=} ;;
+		options=*) OLD_OPTIONS=${field#*=} ;;
+		engine=*) OLD_ENGINE=${field#*=} ;;
+		firmware=*) OLD_FW=${field#*=} ;;
+		sha256=*) OLD_DIGEST=${field#*=} ;;
+		parent=0755) PARENT_MODE=0755 ;;
+		esac
+	done <"$STATE/state"
+}
+state_fields() {
+	if [ -n "$PARENT_MODE" ]; then printf 'parent=%s\n' "$PARENT_MODE" || return 1; fi
+	printf 'phase=%s\nengine=%s\nfirmware=%s\noptions=%s\n' "$1" "$2" "$3" "$4"
+}
+# Paths and order come from the raw modes file. Hash file contents on stdin, so neither the
+# fixture root nor the hash utility's filename escaping affects a kept journal.
+journal_digest() (
+	records=$(
+		state_fields "$@" || exit 1
+		sha256sum <"$MAN" && sha256sum <"$STATE/modes" || exit 1
+		while IFS="$TAB" read -r mode path; do
+			valid_path "$path" && safe_file "$SAVED$path" && regular "$SAVED$path" &&
+				sha256sum <"$SAVED$path" || exit 1
+		done <"$STATE/modes"
+	) || exit 1
+	sum=$(printf '%s\n' "$records" | sha256sum) || exit 1
+	hash=${sum%% *}
+	case "$hash" in ''|*[!0-9a-f]*) exit 1 ;; esac
+	[ "${#hash}" = 64 ] && printf '%s\n' "$hash"
+)
+check_digest() {
+	if [ -n "$OLD_DIGEST" ]; then
+		hash=$(journal_digest "$PHASE" "$OLD_ENGINE" "$OLD_FW" "$OLD_OPTIONS") && [ "$hash" = "$OLD_DIGEST" ] ||
+			die 'recovery data failed integrity check'
+	elif [ "$CMD" = reapply ]; then
+		die 'retained journal has no integrity record'
+	fi
+}
+state_text() {
+	if [ -n "$4" ]; then printf 'format=2\nsha256=%s\n' "$4" || return 1; fi
+	state_fields "$1" "${5:-$VERSION}" "$2" "$3"
+}
+write_state() {
+	if [ "$DRY" = 0 ]; then
+		mkdir -p "$SAVED" || die 'cannot create journal'
+		: >>"$MAN" && : >>"$STATE/modes" || die 'cannot initialize journal'
+		digest=
+		if [ "$1" = removed ] || { [ "$1" = removing ] && [ "$CMD" = reapply ] && [ "${2:-}" != editing ]; } ||
+			{ [ "$1" = restoring ] && [ -n "$OLD_DIGEST" ]; }; then
+			digest=$(journal_digest "$1" "$VERSION" "$FW" "$OPTIONS") || die 'cannot seal journal'
+		fi
+		# Publish completion and its integrity record in a single rename.
+		( set -C; state_text "$1" "$FW" "$OPTIONS" "$digest" >"$STATE/state.tmp.$$" ) &&
+			sync && mv "$STATE/state.tmp.$$" "$STATE/state" && sync || die 'cannot write state'
+	fi
+	[ "$#" = 1 ] || return 0
+	action "state $1"
+}
+# Only a previously validated boot transaction can create a sealed removing
+# record. During a multi-file journal edit, keep manual recovery available,
+# but never let boot trust a half-published backup or a stale digest.
+editing=0
+begin_edit() {
+	if [ "$CMD" = reapply ] && [ "$editing" = 0 ]; then
+		write_state removing editing
+		editing=1
+	fi
+}
+checkpoint() {
+	if [ "$editing" = 1 ]; then
+		write_state removing checkpoint
+		editing=0
+	fi
+}
+record() {
+	[ "$DRY" = 0 ] || return 0
+	grep -qxF "$1" "$MAN"
+	case $? in 0) return 0 ;; 1) ;; *) die 'cannot read manifest' ;; esac
+	begin_edit
+	printf '%s\n' "$1" >>"$MAN" && grep -qxF "$1" "$MAN" || die 'cannot verify manifest append'
+	if ! exists "$STATE/saving"; then checkpoint; fi
+}
+promoted_manifest() {
+	REPLACEMENT="$1$TAB$2" awk -F "$TAB" '($1=="F" || $1=="U") &&
+		substr(ENVIRON["REPLACEMENT"],3)==$2 {print ENVIRON["REPLACEMENT"];next} {print}' "$MAN"
+}
+journal_file() {
+	case "$1" in C|X)
+		if grep -qxF "F$TAB$2" "$MAN" || grep -qxF "U$TAB$2" "$MAN"; then
+			( set -C; promoted_manifest "$1" "$2" >"$STATE/promote.tmp.$$" ) &&
+				sync && mv "$STATE/promote.tmp.$$" "$MAN" || die 'cannot promote manifest record'
+		fi ;;
+	esac
+	record "$1$TAB$2"
+}
+valid_boot() {
+	case "$1" in [SK][0-9][0-9]*) service=${1#???} ;; *) return 1 ;; esac
+	case " $CORE_SERVICES " in *" $service "*) ;; *) return 1 ;; esac
+	[ "$2" = "../init.d/$service" ] || [ "$2" = "/etc/init.d/$service" ]
+}
+# Saved permissions are separate because a backup stays private until restored.
+saved_mode() {
+	awk -F "$TAB" -v path="$1" '$2 == path {m=$1;n++} END {
+		if(n!=1 || m !~ /^[0-7][0-7][0-7][0-7]$/) exit 1; print m
+	}' "$STATE/modes"
+}
+# Compare the permissions to restore. Saved copies always have private permissions.
+payload_mode() {
+	case "$1" in
+	"$SAVED"/*) saved_mode "${1#"$SAVED"}" ;;
+	*) mode_of "$1" ;;
+	esac
+}
+same_mode() {
+	left=$(payload_mode "$1") || die 'cannot read file permissions'
+	right=$(payload_mode "$2") || die 'cannot read file permissions'
+	[ "$left" = "$right" ]
+}
+# Compare failures other than "different" must never authorize unlinking a file.
+same() {
+	cmp -s "$1" "$2"
+	case $? in 0) same_mode "$1" "$2" ;; 1) return 1 ;; *) die 'file comparison failed' ;; esac
+}
+validate_saved() {
+	single_file "$SAVED$1" &&
+		[ "$(mode_of "$SAVED$1")" = 0600 ] && saved_mode "$1" >/dev/null
+}
+# A kept manifest can contain both generations of these firmware files. Do not
+# rewrite it or infer a replacement from a basename, router model or GL version.
+lua53_file() {
+	case "$1" in
+	/usr/local/lib/lua/5.3/gl/cloud.so|/usr/local/lib/lua/5.3/gl/astrowarp.lua|/usr/local/lib/lua/5.3/eco/mqtt.lua) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+lua54_transition() (
+	[ -n "$OLD_DIGEST" ] || exit 1
+	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
+	base=/usr/local/lib/lua
+	for dir in "$IMAGE" "$ROOT"; do
+		safe_dir "$dir$base" && [ -x "$dir$base" ] && ! exists "$dir$base/5.3" || exit 1
+	done
+	if [ -d "$ROOT/usr/lib/opkg/info" ] && ! exists "$ROOT/lib/apk/packages"; then
+		lists=/usr/lib/opkg/info
+	elif [ -d "$ROOT/lib/apk/packages" ] && ! exists "$ROOT/usr/lib/opkg/info"; then
+		lists=/lib/apk/packages
+	else exit 1; fi
+	for path in gl/cloud.so cloud/astrowarp.lua eco/mqtt.lua; do
+		new=$base/5.4/$path
+		owner=gl-sdk4-cloud
+		[ "$path" != eco/mqtt.lua ] || owner='lua-eco-mqtt'
+		grep -qxF "F$TAB$new" "$MAN" && single_file "$IMAGE$new" || exit 1
+		# Allow a verified copy during a retry, never a conflicting replacement.
+		if exists "$ROOT$new"; then
+			single_file "$ROOT$new" && same "$ROOT$new" "$IMAGE$new" || exit 1
+		elif [ "${1:-}" = complete ]; then
+			exit 1
+		fi
+		for dir in "$ROOT" "$IMAGE"; do
+			list=$dir$lists/$owner.list
+			single_file "$list" && awk -v file="$new" '
+				index($0,"/usr/local/lib/lua/5.3/")==1 {old=1}
+				$0==file {n++}
+				END {exit (old || n!=1)}' "$list" || exit 1
+		done
+	done
+)
+# The opkg aw-s2s switch action disappeared on APK. Never recreate an
+# obsolete action or discard an administrator's saved copy of a changed file.
+goodpas_transition() (
+	[ -n "$OLD_DIGEST" ] && ! exists "$ROOT/usr/lib/opkg/info" || exit 1
+	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
+	old=/etc/gl-switch.d/GoodPAS.sh
+	owner=/lib/apk/packages/aw-s2s.list
+	init=/etc/init.d/mptun
+	config=/etc/config/mptun
+	grep -qxF "F$TAB$old" "$MAN" && grep -qxF "F$TAB$init" "$MAN" &&
+		grep -qxF "C$TAB$config" "$MAN" && single_file "$IMAGE$init" || exit 1
+	for dir in "$IMAGE" "$ROOT"; do
+		safe_dir "$dir/etc/gl-switch.d" && [ -d "$dir/etc/gl-switch.d" ] &&
+			! exists "$dir$old" && single_file "$dir$owner" || exit 1
+	done
+	cmp -s "$ROOT$owner" "$IMAGE$owner" &&
+		awk -v old="$old" -v init="$init" -v config="$config" '
+			$0==old {stale++} $0==init {i++} $0==config {c++}
+			END {exit (stale || i!=1 || c!=1)}' "$IMAGE$owner" || exit 1
+	if exists "$ROOT$init"; then
+		single_file "$ROOT$init" && same "$ROOT$init" "$IMAGE$init" || exit 1
+	elif [ "${1:-}" = complete ]; then exit 1; fi
+)
+check_recovery() {
+	validate_manifest
+	check_digest
+	RETIRE_LUA53=0
+	RETIRE_GOODPAS=0
+	if [ "$lua53_missing" -ne 0 ]; then
+		if [ "$lua53_missing" = 3 ] && lua54_transition; then
+			RETIRE_LUA53=1
+		else MISSING_SOURCE=1; fi
+	fi
+	if [ "$goodpas_missing" = 1 ]; then
+		if goodpas_transition; then RETIRE_GOODPAS=1
+		else MISSING_SOURCE=1; fi
+	fi
+	if [ "$MISSING_SOURCE" = 1 ]; then RECOVERY_REVIEW=1; fi
+}
+validate_manifest() {
+	RECOVERY_REVIEW=0
+	MISSING_SOURCE=0
+	goodpas_missing=0
+	lua53_missing=0
+	regular "$MAN" || die 'manifest missing'
+	while :; do
+		if IFS= read -r raw; then continue; fi
+		[ -z "$raw" ] || die 'incomplete final manifest record'
+		break
+	done <"$MAN"
+	safe_dir "$SAVED" || die 'unsafe saved directory'
+	[ "$CMD" = reapply ] || [ "$RECOVER_PARENT" = 1 ] || [ "$(mode_of "$SAVED")" = 0700 ] || die 'saved directory permissions'
+	# Check exact field counts and empty fields before shell read collapses tab separators.
+	awk -F "$TAB" '
+		/^[FUCX]\t/ && NF==2 && length($2) {if (file[$2]++) exit 1; next}
+		/^[BD]\t/ && NF==3 && length($2) && length($3) {
+			if ($1=="B" && boot[$2]++) exit 1
+			if ($1=="D" && dup[$3]++) exit 1
+			next
+		}
+		{exit 1}
+	' "$MAN" || die 'invalid manifest'
+	while IFS="$TAB" read -r kind p extra; do
+		case "$kind" in
+		B) valid_boot "$p" "$extra" && safe_dir "$ROOT/etc/rc.d" &&
+			safe_file "$ROOT/etc/init.d/$service" || die 'unsafe boot record'
+			continue ;;
+		esac
+		valid_path "$p" && safe_file "$ROOT$p" || die 'unsafe recovery path'
+		case "$kind" in
+		F|U) safe_file "$IMAGE$p" || die 'unsafe image file'
+			if ! regular "$IMAGE$p"; then
+				if [ "$kind" = F ] && lua53_file "$p"; then
+					lua53_missing=$((lua53_missing+1))
+				elif [ "$kind" = F ] && [ "$p" = /etc/gl-switch.d/GoodPAS.sh ]; then
+					goodpas_missing=1
+				else MISSING_SOURCE=1; fi
+			fi ;;
+		C|X) validate_saved "$p" || die 'invalid saved copy' ;;
+		D) case "$extra" in "$p".fygc-*) n=${extra#"$p".fygc-} ;; *) die 'invalid duplicate path' ;; esac
+			case "$n" in ''|0*|*[!0-9]*) die 'invalid duplicate number' ;; esac
+			validate_saved "$extra" || die 'invalid duplicate copy'
+			RECOVERY_REVIEW=1 ;;
+		esac
+	done <"$MAN"
+}
+# A rename commits restore. A cleanup interrupted after that point must
+# never turn a stock router back into a half-restored one. Walk the actual
+# tree, never paths taken from the receipt. Refuse changed or extra files.
+cleanup_tree() (
+	safe_dir "$1" && [ -d "$1" ] || exit 1
+	for item in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+		exists "$item" || continue
+		rel=${item#"$2"}
+		case "$rel" in
+		/state|/manifest|/modes) ;;
+		/saved|/saved/*)
+			if [ -d "$item" ]; then cleanup_tree "$item" "$2" "$3" || exit 1; continue; fi
+			valid_path "${rel#/saved}" || exit 1 ;;
+		*) exit 1 ;;
+		esac
+		single_file "$item" && hash=$(sha256sum <"$item") || exit 1
+		row=${hash%% *}$TAB$rel
+		if [ "$3" = inventory ]; then
+			printf '%s\n' "$row" || exit 1
+		else
+			grep -qxF "$row" "$CLEAN/receipt" || exit 1
+			if [ "$3" = delete ]; then rm "$item" || exit 1; fi
+		fi
+	done
+	if [ "$3" = delete ]; then rmdir "$1" || exit 1; fi
+)
+# A receipt can outlive its journal. Require the complete, checksummed
+# inventory before deleting even the receipt itself. Paths are never executed.
+cleanup_receipt() (
+	inventory=$(cleanup_tree "$STATE" "$STATE" inventory) || exit 1
+	sum=$(printf '%s\n' "$inventory" | sha256sum) || exit 1
+	printf 'FYGC-cleanup-v1 %s\n%s\n' "${sum%% *}" "$inventory"
+)
+valid_receipt() (
+	file=$CLEAN/receipt
+	single_file "$file" && [ "$(mode_of "$file")" = 0600 ] || exit 1
+	inventory=$(sed '1d' "$file") || exit 1
+	for key in state modes manifest; do
+		printf '%s\n' "$inventory" | grep -q "^[0-9a-f]\{64\}$TAB/$key$" || exit 1
+	done
+	sum=$(printf '%s\n' "$inventory" | sha256sum) || exit 1
+	printf 'FYGC-cleanup-v1 %s\n%s\n' "${sum%% *}" "$inventory" | cmp -s "$file" -
+)
+finish_cleanup() (
+	exists "$CLEAN" || exit 0
+	safe_parent && exact_dir "$CLEAN" drwx------ || exit 1
+	for item in "$CLEAN"/* "$CLEAN"/.[!.]* "$CLEAN"/..?*; do
+		exists "$item" || continue
+		case "$item" in "$CLEAN/receipt"|"$CLEAN/journal") ;; *) exit 1 ;; esac
+	done
+	# Before the journal rename, a short receipt is disposable only if
+	# the original restoring journal independently reproduces every byte.
+	# After the rename even a partial journal requires a complete receipt.
+	if exists "$STATE" && ! exists "$CLEAN/journal"; then
+		[ "$CMD" = restore ] || exit 1
+		state_input
+		[ "$PHASE" = restoring ] || exit 1
+		check_recovery
+		expected=$(cleanup_receipt && printf .) || exit 1
+		expected=${expected%.}
+		if exists "$CLEAN/receipt"; then
+			single_file "$CLEAN/receipt" && [ "$(mode_of "$CLEAN/receipt")" = 0600 ] &&
+				length=$(wc -c <"$CLEAN/receipt") && [ "$length" -le "${#expected}" ] &&
+				printf '%s' "$expected" | prefix_of "$CLEAN/receipt" - || exit 1
+			rm "$CLEAN/receipt" || exit 1
+		fi
+		rmdir "$CLEAN"
+		exit $?
+	fi
+	# A crash after unlinking the final receipt can leave just the directory.
+	if ! exists "$CLEAN/receipt" && ! exists "$CLEAN/journal"; then
+		rmdir "$CLEAN"
+		exit $?
+	fi
+	valid_receipt || exit 1
+	if exists "$CLEAN/journal"; then
+		! exists "$STATE" && single_file "$CLEAN/receipt" &&
+			cleanup_tree "$CLEAN/journal" "$CLEAN/journal" check &&
+			cleanup_tree "$CLEAN/journal" "$CLEAN/journal" delete || exit 1
+	fi
+	if exists "$CLEAN/receipt"; then
+		single_file "$CLEAN/receipt" && [ "$(mode_of "$CLEAN/receipt")" = 0600 ] &&
+			rm "$CLEAN/receipt" || exit 1
+	fi
+	rmdir "$CLEAN"
+)
+remove_state() {
+	[ "$1" = "$ROOT/etc/gl-fygc-helper" ] && safe_parent &&
+		receipt=$(cleanup_receipt) && mkdir "$CLEAN" &&
+		(set -C; printf '%s\n' "$receipt" >"$CLEAN/receipt") && valid_receipt &&
+		cleanup_tree "$STATE" "$STATE" check && sync &&
+		mv "$STATE" "$CLEAN/journal" && sync && finish_cleanup
+}
+# Preserve any unjournalled saved file after an interrupted save. Hidden entries count too.
+known_backups() (
+	for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+		exists "$entry" || continue
+		[ ! -L "$entry" ] || exit 1
+		if [ -d "$entry" ]; then known_backups "$entry" || exit 1; continue; fi
+		rel=${entry#"$SAVED"}
+		grep -qxF "C$TAB$rel" "$MAN" || grep -qxF "X$TAB$rel" "$MAN" || exit 1
+	done
+)
+# Compare a truncated private copy with the beginning of a complete source. With cmp -l,
+# an early EOF returns 1 and no differing-byte rows. An I/O error is never a match.
+prefix_of() {
+	outcome=$({ cmp -l "$1" "$2" 2>/dev/null; printf 'rc=%s\n' "$?"; } |
+		awk '/^rc=/ {rc=$0;next} {diff=1} END{if(!diff) print rc}')
+	[ "$outcome" = rc=0 ] || [ "$outcome" = rc=1 ]
+}
+# A short metadata write may end inside any field. Reject unknown contents in reserved
+# names. Validate completed fields and the grammar of the remaining prefix.
+intent_prefix() {
+	awk -F "$TAB" -v pid="$2" '
+		NR>1 || NF>6 {exit 1}
+		NF==1 {if(index(pid,$1)!=1)exit 1;next}
+		$1!=pid {exit 1}
+		{
+			for(i=2;i<=3 && i<=NF;i++) {
+				if($i=="" && i==NF)continue
+				if($i !~ /^\// || $i ~ /[[:space:][:cntrl:]]/)exit 1
+			}
+			if(NF>=4 && $4 !~ /^[CXD]$/ && !(NF==4 && $4==""))exit 1
+			if(NF>=5 && ($5 ~ /[^0-7]/ || length($5)>4 || (NF==6 && length($5)!=4)))exit 1
+			if(NF==6 && $6 ~ /[^0-9]/)exit 1
+		}' "$1"
+}
+# UCI can replace a config with a new file. Publish the mode in an empty file's name before
+# each set. Restore it on the live file before clearing the marker or starting any file copy.
+single_file() {
+	safe_file "$1" && regular "$1" && attrs=$(ls -ldn "$1") &&
+		[ "$(printf '%s\n' "$attrs" | awk '{print $2}')" = 1 ]
+}
+finish_switch() {
+	single_file "$1" || return 1
+	if [ "$(mode_of "$1")" != "$2" ]; then
+		chmod "$2" "$1" && [ "$(mode_of "$1")" = "$2" ] || return 1
+	fi
+	rm -f "$3"
+}
+# Bind boot-created markers to the exact checkpoint and original mode.
+# Old empty markers may not authorize a boot-time permission change.
+switch_proof() (
+	sum=$(sha256sum <"$STATE/state") || exit 1
+	printf 'FYGC-switch-v1 %s %s\n' "${sum%% *}" "${1##*/}"
+)
+recover_switch() {
+	marker=
+	for candidate in "$STATE"/switch.*; do
+		exists "$candidate" || continue
+		[ -z "$marker" ] && [ "$PHASE" = removing ] && ! exists "$STATE/saving" &&
+			single_file "$candidate" &&
+			[ "$(mode_of "$candidate")" = 0600 ] || return 1
+		marker=$candidate
+	done
+	[ -n "$marker" ] || return 0
+	mode=${marker##*.}
+	case "$mode" in [0-7][0-7][0-7][0-7]) ;; *) return 1 ;; esac
+	for key in $CORE_SWITCHES; do
+		config=${key%%.*}
+		[ "$marker" = "$STATE/switch.$config.$mode" ] || continue
+		single_file "$ROOT/etc/config/$config" || return 1
+		if [ -s "$marker" ]; then
+			switch_proof "${marker##*/}" | cmp -s "$marker" - || return 1
+		elif [ "$CMD" = reapply ]; then
+			[ "$(mode_of "$ROOT/etc/config/$config")" = "$mode" ] || return 1
+		fi
+		[ "$1" = check ] || finish_switch "$ROOT/etc/config/$config" "$mode" "$marker"
+		return
+	done
+	return 1
+}
+# Match exact prefixes only. Before the first rename there is no published parent mode.
+# Either spelling of the initial record can be a leftover, but neither authorizes a repair.
+# Keep the candidate version and mode local to this subshell.
+known_state_temp() (
+	match_state_temp "$1" "$FW" && exit 0
+	[ "$PHASE" != none ] || exit 1
+	for version in "$OLD_FW" "$LIVE_FW"; do
+		[ -n "$version" ] && [ "$version" != "$FW" ] || continue
+		match_state_temp "$1" "$version" && exit 0
+	done
+	exit 1
+)
+match_state_temp() (
+	length=$(wc -c <"$1") || exit 1
+	for writer in "$VERSION" 0.3.0 0.2.0; do
+		if [ "$PHASE" = none ]; then
+			# Only the candidate serialization uses this local mode.
+			# shellcheck disable=SC2030
+			for PARENT_MODE in '' 0755; do
+				content=$(state_text removing "$2" "$OPTIONS" '' "$writer" && printf '.') || exit 1
+				content=${content%.}
+				[ "$length" -le "${#content}" ] || continue
+				if printf '%s' "$content" | prefix_of "$1" -; then exit 0; fi
+			done
+			continue
+		fi
+		for phase in removing removed restoring; do
+			for options in "$OPTIONS" "${OLD_OPTIONS:-$OPTIONS}"; do
+				digest=
+				if [ "$phase" = removed ] || [ "$phase" = removing ] || [ -n "$OLD_DIGEST" ]; then
+					digest=$(journal_digest "$phase" "$writer" "$2" "$options" 2>/dev/null) || digest=
+				fi
+				for seal in '' "$digest"; do
+					content=$(state_text "$phase" "$2" "$options" "$seal" "$writer" && printf '.') || exit 1
+					content=${content%.}
+					[ "$length" -le "${#content}" ] || continue
+					if printf '%s' "$content" | prefix_of "$1" -; then exit 0; fi
+				done
+			done
+		done
+	done
+	exit 1
+)
+boot_temps() (
+	temp=
+	for item in "$STATE"/switch.* "$STATE"/state.tmp.*; do
+		exists "$item" || continue
+		[ -z "$temp" ] || exit 1
+		temp=$item
+	done
+	case "$temp" in
+	'') exit 0 ;;
+	"$STATE"/switch.*) recover_switch "$1"; exit $? ;;
+	esac
+	case "${temp#"$STATE/state.tmp."}" in ''|*[!0-9]*) exit 1 ;; esac
+	single_file "$temp" && [ -n "$LIVE_FW" ] || exit 1
+	for phase in removing removed; do
+		next_hash=$(journal_digest "$phase" "$VERSION" "$LIVE_FW" "$OLD_OPTIONS") || exit 1
+		if state_text "$phase" "$LIVE_FW" "$OLD_OPTIONS" "$next_hash" | cmp -s "$temp" -; then
+			if [ "$1" = clean ]; then rm "$temp" || exit 1; fi
+			exit 0
+		fi
+	done
+	exit 1
+)
+recover_temps() {
+	recover_switch "$1" || return 1
+	for scratch in "$STATE"/state.tmp.*; do
+		exists "$scratch" || continue
+		case "${scratch#"$STATE/state.tmp."}" in ''|*[!0-9]*) return 1 ;; esac
+		single_file "$scratch" || return 1
+		known_state_temp "$scratch" || return 1
+		if [ "$1" = clean ]; then rm -f "$scratch" || return 1; fi
+	done
+	# A promotion can be regenerated from the journal and a verified saved copy. Compare
+	# the bytes before clearing the old temporary, including a prefix left by a short write.
+	for scratch in "$STATE"/promote.tmp.*; do
+		exists "$scratch" || continue
+		case "${scratch#"$STATE/promote.tmp."}" in ''|*[!0-9]*) return 1 ;; esac
+		regular "$scratch" && regular "$MAN" || return 1
+		length=$(wc -c <"$scratch") || return 1
+		recognized=0
+		while IFS="$TAB" read -r entry_kind path _; do
+			case "$entry_kind" in F|U|C|X) ;; *) continue ;; esac
+			validate_saved "$path" 2>/dev/null || continue
+			for replacement in C X; do
+				candidate=$(promoted_manifest "$replacement" "$path" && printf '.') || return 1
+				candidate=${candidate%.}
+				if [ "$length" -le "${#candidate}" ] && printf '%s' "$candidate" | prefix_of "$scratch" -; then
+					recognized=1; break 2
+				fi
+			done
+		done <"$MAN"
+		[ "$recognized" = 1 ] || return 1
+		if [ "$1" = clean ]; then rm -f "$scratch" || return 1; fi
+	done
+	# A copy can start only after publication. Validate a leftover staging record by name,
+	# format and absence of its associated copy before discarding the unused reservation.
+	for scratch in "$STATE"/saving.tmp.*; do
+		exists "$scratch" || continue
+		pidpart=${scratch#"$STATE/saving.tmp."}
+		case "$pidpart" in ''|*[!0-9]*) return 1 ;; esac
+		regular "$scratch" && ! exists "$STATE/copy.tmp.$pidpart" &&
+			intent_prefix "$scratch" "$pidpart" || return 1
+		if [ "$1" = clean ]; then rm -f "$scratch" || return 1; fi
+	done
+	exists "$STATE/saving" || return 0
+	# Older journals wrote the reservation directly. A short, unterminated first line with
+	# no staged payload can only precede copying. Preserve malformed or ambiguous records.
+	if regular "$STATE/saving" && ! IFS= read -r header <"$STATE/saving"; then
+		pidpart=${header%%"$TAB"*}
+		case "$pidpart" in *[!0-9]*) return 1 ;; esac
+		intent_prefix "$STATE/saving" "$pidpart" || return 1
+		for scratch in "$STATE"/copy.tmp.*; do exists "$scratch" && return 1; done
+		if [ "$1" = clean ]; then rm -f "$STATE/saving" || return 1; fi
+		return 0
+	fi
+	regular "$STATE/saving" &&
+		awk -F "$TAB" 'NF!=6 {exit 1} END{if(NR!=1)exit 1}' "$STATE/saving" || return 1
+	IFS="$TAB" read -r writer path saved kind original expected <"$STATE/saving" || return 1
+	case "$writer" in ''|*[!0-9]*) return 1 ;; esac
+	case "$expected" in ''|*[!0-9]*) return 1 ;; esac
+	case "$original" in [0-7][0-7][0-7][0-7]) ;; *) return 1 ;; esac
+	valid_path "$path" && valid_path "$saved" && safe_file "$ROOT$path" &&
+		safe_file "$SAVED$saved" || return 1
+	case "$kind" in
+	C|X) [ "$path" = "$saved" ] || return 1 ;;
+	D) case "$saved" in "$path".fygc-*) suffix=${saved#"$path".fygc-} ;; *) return 1 ;; esac
+		case "$suffix" in ''|0*|*[!0-9]*) return 1 ;; esac ;;
+	*) return 1 ;;
+	esac
+	scratch=$STATE/copy.tmp.$writer
+	if exists "$scratch"; then
+		regular "$scratch" || return 1
+		length=$(wc -c <"$scratch") || return 1
+		[ "$length" -le "$expected" ] || return 1
+		recognized=0
+		for full in "$ROOT$path" "$SAVED$saved"; do
+			regular "$full" || continue
+			if [ "$full" = "$ROOT$path" ]; then
+				[ "$(mode_of "$full")" = "$original" ] || continue
+			else
+				validate_saved "$saved" && [ "$(saved_mode "$saved")" = "$original" ] || continue
+			fi
+			bytes=$(wc -c <"$full") || return 1
+			[ "$bytes" -eq "$expected" ] || continue
+			if prefix_of "$scratch" "$full"; then recognized=1; break; fi
+		done
+		[ "$recognized" = 1 ] || return 1
+	elif ! regular "$SAVED$saved"; then
+		regular "$ROOT$path" && [ "$(mode_of "$ROOT$path")" = "$original" ] || return 1
+	fi
+	# If the mode was committed before the rename, finish the reserved copy
+	# on a removal retry. Never discard the reservation and strand a modes row.
+	# A changed or missing source is ambiguous. Preserve all evidence.
+	if [ "$1" = clean ] && [ "$CMD" = remove ] && ! exists "$SAVED$saved" &&
+		saved_mode "$saved" >/dev/null; then
+		[ "$(saved_mode "$saved")" = "$original" ] && owned_source "$ROOT$path" &&
+			[ "$(mode_of "$ROOT$path")" = "$original" ] &&
+			[ "$(wc -c <"$ROOT$path")" -eq "$expected" ] || return 1
+		if ! exists "$scratch"; then (set -C; : >"$scratch") || return 1; fi
+		single_file "$scratch" && [ "$(mode_of "$scratch")" = 0600 ] || return 1
+		if ! cmp -s "$ROOT$path" "$scratch"; then
+			# Only a verified short prefix may be completed from the original.
+			[ "$(wc -c <"$scratch")" -lt "$expected" ] &&
+				prefix_of "$scratch" "$ROOT$path" && cat "$ROOT$path" >"$scratch" || return 1
+		fi
+		cmp -s "$ROOT$path" "$scratch" && sync && mv "$scratch" "$SAVED$saved" || return 1
+	fi
+	if exists "$SAVED$saved"; then
+		validate_saved "$saved" && [ "$(saved_mode "$saved")" = "$original" ] || return 1
+		if [ "$1" = clean ]; then
+			case "$kind" in D) record "D$TAB$path$TAB$saved" ;; *) journal_file "$kind" "$path" ;; esac
+		fi
+	fi
+	if [ "$1" = clean ]; then rm -f "$scratch" "$STATE/saving" || return 1; fi
+	return 0
+}
+# A published marker owns one destination temporary. An unpublished marker owns no payload.
+inspect_pending() {
+	pending_stage=
+	pending_copy=
+	if exists "$STATE/pending"; then
+		[ "$PHASE" = restoring ] && regular "$STATE/pending" || return 1
+		if IFS= read -r path <"$STATE/pending"; then
+			length=$(wc -c <"$STATE/pending") || return 1
+			[ "$length" -eq "$((${#path}+1))" ] || return 1
+			valid_path "$path" && safe_file "$ROOT$path.fygc-tmp" || return 1
+			for tag in F U C X; do
+				if grep -qxF "$tag$TAB$path" "$MAN"; then pending_copy=$ROOT$path.fygc-tmp; break; fi
+			done
+			[ -n "$pending_copy" ] || return 1
+		else
+			# Older versions could leave an unterminated reservation before copying began.
+			pending_stage=$STATE/pending
+		fi
+	fi
+	for candidate in "$STATE"/pending.tmp.*; do
+		exists "$candidate" || continue
+		case "${candidate#"$STATE/pending.tmp."}" in ''|0*|*[!0-9]*) return 1 ;; esac
+		[ "$PHASE" = restoring ] && [ -z "$pending_stage$pending_copy" ] && regular "$candidate" || return 1
+		attrs=$(ls -ldn "$candidate") || return 1
+		[ "$(printf '%s\n' "$attrs" | awk '{print $1, $2}')" = '-rw------- 1' ] || return 1
+		pending_stage=$candidate
+	done
+	[ -n "$pending_stage" ] || return 0
+	length=$(wc -c <"$pending_stage") || return 1
+	recognized=0
+	while IFS="$TAB" read -r tag path _; do
+		case "$tag" in F|U|C|X) ;; *) continue ;; esac
+		[ "$length" -le "$((${#path}+1))" ] || continue
+		printf '%s\n' "$path" | prefix_of "$pending_stage" - || continue
+		# Even a partial prefix must never claim an existing destination temporary.
+		exists "$ROOT$path.fygc-tmp" && return 1
+		if ! exists "$ROOT$path"; then recognized=1; fi
+	done <"$MAN"
+	[ "$recognized" = 1 ]
+}
+
+# Publish the reservation before creating the destination temporary. Never truncate an
+# unclaimed name.
+reserve_temp() {
+	if exists "$STATE/pending"; then
+		IFS= read -r pending <"$STATE/pending" && [ "$pending" = "$1" ] || return 1
+		if exists "$2"; then regular "$2" && rm -f "$2" || return 1; fi
+	else
+		! exists "$2" && (set -C; printf '%s\n' "$1" >"$STATE/pending.tmp.$$") &&
+			mv "$STATE/pending.tmp.$$" "$STATE/pending" || return 1
+	fi
+	(set -C; : >"$2") 2>/dev/null
+}
+# gl_timer copies persistent jobs to tmpfs and concatenates the fragments.
+# Keep the exact stock fragment outside crontabs.d for same-boot restore.
+# No timer restart: it copies new fragments without clearing stale ones.
+# Keep procd data (which can include arguments) off disk, argv and diagnostics.
+# Return 0 for active, 1 for idle, 2 for inconsistent, 3 for transient.
+procd_state() (
+	[ "$MODE" != image ] || exit 1
+	case "$1" in
+	mptun) device=mptun0 ;;
+	gl_s2s) device=wg1 ;;
+	*) device= ;;
+	esac
+	if [ -n "$device" ] && exists "$ROOT/sys/class/net/$device"; then exit 2; fi
+	reply=$(ubus -S -t 3 call service list "{\"name\":\"$1\"}" 2>/dev/null) || exit 3
+	case "$reply" in
+	'{}'|'{ }'|"{\"$1\":{}}") ;;
+	*)
+		if ! instances=$(printf '%s\n' "$reply" | jsonfilter -e "@[\"$1\"].instances" 2>/dev/null); then
+			# Accept only a parsed object containing just a triggers array.
+			# Compare normalized JSON so extra or malformed fields still refuse.
+			obj=$(printf '%s\n' "$reply" | jsonfilter -e "@[\"$1\"]" 2>/dev/null) || exit 2
+			triggers=$(printf '%s\n' "$obj" | jsonfilter -e '@.triggers' 2>/dev/null) || exit 2
+			case "$triggers" in '['*']') ;; *) exit 2 ;; esac
+			[ "$obj" = "{ \"triggers\": $triggers }" ] || exit 2
+			exit 1
+		fi
+		case "$instances" in
+		'{}'|'{ }') ;;
+		'{'*'}')
+			# Require one positive running flag per instance. A pending or
+			# incomplete instance is not evidence that a stop is safe.
+			rows=$(printf '%s\n' "$instances" | jsonfilter -e '@[*]' -e '@[*].running' 2>/dev/null) || exit 2
+			printf '%s\n' "$rows" | awk '
+				/^\{.*\}$/ {n++; next}
+				/^true$/ {running++; next}
+				/^false$/ {pending++; next}
+				{bad=1}
+				END {if (bad || !n || n != running + pending) exit 2; if (pending) exit 3}' || exit "$?"
+			exit 0 ;;
+		*) exit 2 ;;
+		esac ;;
+	esac
+	exit 1
+)
+AW=/etc/gl_crontabs/crontabs.d/aw_arp_scan
+GLTAB=$ROOT/tmp/gl_crontabs
+PARTS=$GLTAB/crontabs.d
+LIVE_AW=$PARTS/aw_arp_scan
+HELD_AW=$GLTAB/.gl-fygc-aw
+TABLE=$GLTAB/root
+cron_owned() (
+	if [ -d "$1" ]; then safe_dir "$1" || exit 1
+	else single_file "$1" || exit 1; fi
+	attrs=$(ls -ldn "$1") || exit 1
+	printf '%s\n' "$attrs" | awk -v uid="$cron_uid" '
+		$3==uid && substr($1,6,1)!="w" && substr($1,9,1)!="w" {ok=1}
+		END {exit !ok}'
+)
+# Reproduce only the vendor layout. Never parse jobs as commands or print
+# their contents. The active table must match the entire input byte for byte.
+cron_render() (
+	names=aw_arp_scan
+	for f in "$PARTS"/*; do
+		exists "$f" || continue
+		[ "$f" != "$LIVE_AW" ] || continue
+		case "${f##*/}" in *[!a-zA-Z0-9_.-]*) exit 1 ;; esac
+		names="$names$NL${f##*/}"
+	done
+	order=$(printf '%s\n' "$names" | sort) || exit 1
+	while IFS= read -r name; do
+		if [ "$name" = aw_arp_scan ]; then
+			[ "$1" = with ] || continue
+			cat "$IMAGE$AW" || exit 1
+		else
+			cat "$PARTS/$name" || exit 1
+		fi
+	done <<END
+$order
+END
+)
+cron_state() (
+	[ "$MODE" != image ] && exists "$GLTAB" || { echo absent; exit 0; }
+	cron_uid=$(id -u) || exit 1
+	cron_owned "$GLTAB" && [ -d "$GLTAB" ] || exit 1
+	if ! exists "$LIVE_AW" && ! exists "$HELD_AW" && [ "${1:-}" != restore ]; then
+		# An orphaned line is evidence of a problem, not permission to
+		# rewrite a schedule without its source fragment.
+		if exists "$TABLE" && regular "$IMAGE$AW"; then
+			single_file "$TABLE" && cron_owned "$TABLE" || exit 1
+			grep -qxF -f "$IMAGE$AW" "$TABLE" && exit 1
+			[ "$?" = 1 ] || exit 1
+		fi
+		echo absent; exit 0
+	fi
+	[ -d "$PARTS" ] && cron_owned "$PARTS" && single_file "$TABLE" &&
+		cron_owned "$TABLE" && single_file "$IMAGE$AW" || exit 1
+	awk 'END {exit (NR!=1 || !length($0))}' "$IMAGE$AW" || exit 1
+	awk '{print}' "$IMAGE$AW" | cmp -s - "$IMAGE$AW" || exit 1
+	if exists "$LIVE_AW"; then
+		! exists "$HELD_AW" || exit 1
+		job=$LIVE_AW
+	elif exists "$HELD_AW"; then job=$HELD_AW
+	else
+		# A boot clears both volatile copies. Only the journaled restore
+		# may reconstruct from this firmware with an exact remaining table.
+		job=
+	fi
+	if [ -n "$job" ]; then
+		single_file "$job" && cron_owned "$job" && same "$job" "$IMAGE$AW" || exit 1
+	fi
+	for f in "$PARTS"/*; do
+		exists "$f" || continue
+		single_file "$f" && cron_owned "$f" || exit 1
+		[ "$f" != "$LIVE_AW" ] || continue
+		grep -qxF -f "$IMAGE$AW" "$f" && exit 1
+		[ "$?" = 1 ] || exit 1
+	done
+	if [ -z "$job" ]; then
+		cron_matches without || exit 1
+		echo rebuild
+	elif cron_matches with; then
+		if [ "$job" = "$LIVE_AW" ]; then echo active; else echo pending; fi
+	elif [ "$job" = "$HELD_AW" ] && cron_matches without; then
+		echo parked
+	else exit 1; fi
+)
+cron_matches() (
+	# Preserve trailing newlines and check the producer even when the table is empty.
+	rendered=$(cron_render "$1" && printf .) || exit 1
+	printf '%s' "${rendered%.}" | cmp -s - "${2:-$TABLE}"
+)
+# New GL firmware leaves the enabled timer idle on an empty boot.
+# Only start the stock service for the sole restored job. Never restart
+# a running scheduler or let the init script regenerate unrelated jobs.
+cron_wake() (
+	timer=$ROOT/etc/init.d/gl_timer
+	exists "$timer" || exit 0
+	for f in "$PARTS"/*; do
+		! exists "$f" || [ "$f" = "$LIVE_AW" ] || exit 0
+	done
+	enabled=$(uc get gl_timer.global.enable) || exit 1
+	case "$enabled" in 0) exit 0 ;; 1) ;; *) exit 1 ;; esac
+	boot=
+	for f in "$ROOT"/etc/rc.d/S[0-9][0-9]gl_timer; do
+		exists "$f" || continue
+		[ -z "$boot" ] && [ "$(readlink "$f")" = ../init.d/gl_timer ] || exit 1
+		boot=$f
+	done
+	[ -n "$boot" ] || exit 0
+	procd_state gl_timer && exit 0
+	[ "$?" = 1 ] || exit 1
+	cron_uid=$(id -u) || exit 1
+	src=$ROOT${AW%/*}
+	single_file "$timer" && single_file "$IMAGE/etc/init.d/gl_timer" &&
+		same "$timer" "$IMAGE/etc/init.d/gl_timer" && cron_owned "$src" &&
+		cron_owned "${src%/*}" || exit 1
+	for f in "$src"/*; do
+		! exists "$f" || [ "$f" = "$ROOT$AW" ] || exit 1
+	done
+	if [ "$DRY" = 0 ]; then
+		[ "$(cron_state)" = active ] && single_file "$ROOT$AW" &&
+			same "$ROOT$AW" "$IMAGE$AW" || exit 1
+		# Stock OP25 ships a group-writable init script. Execute the image copy.
+		# gl_timer recopies the stock fragment and rebuilds its table. Give
+		# only that child the normal init umask so 0755 stays 0755.
+		(umask 022 && "$IMAGE/etc/init.d/gl_timer" start 9<&-) >/dev/null 2>&1 || exit 1
+		for attempt in 1 2 3; do
+			if procd_state gl_timer; then [ "$(cron_state)" = active ]; exit $?; fi
+			[ "$attempt" = 3 ] || sleep 1
+		done
+		exit 1
+	fi
+	action 'start gl_timer'
+)
+cron_change() (
+	case "$1:$2" in
+	remove:active|remove:pending) label=removed; layout=without ;;
+	restore:rebuild|restore:parked|restore:pending) label=restored; layout=with ;;
+	*) exit 0 ;;
+	esac
+	if [ "$DRY" = 0 ]; then
+		if [ "$2" = rebuild ]; then
+			single_file "$ROOT$AW" && same "$ROOT$AW" "$IMAGE$AW" || exit 1
+			stage=$(mktemp "$GLTAB/.fygc.XXXXXX") || exit 1
+			trap 'rm -f "$stage"' EXIT
+			cp -p "$IMAGE$AW" "$stage" && same "$stage" "$IMAGE$AW" &&
+				[ "$(cron_state restore)" = rebuild ] && mv "$stage" "$HELD_AW" || exit 1
+			trap - EXIT
+			set -- restore parked
+		fi
+		[ "$(cron_state)" = "$2" ] || exit 1
+		stage=$(mktemp "$GLTAB/.fygc.XXXXXX") || exit 1
+		trap 'rm -f "$stage"' EXIT
+		mode=$(mode_of "$TABLE") && cron_render "$layout" >"$stage" &&
+			chmod "$mode" "$stage" || exit 1
+		[ "$(cron_state)" = "$2" ] && cron_matches "$layout" "$stage" &&
+			[ "$(mode_of "$TABLE")" = "$mode" ] || exit 1
+		if [ "$2" = active ]; then mv "$LIVE_AW" "$HELD_AW" || exit 1; fi
+		# Publish by rename so crond sees the directory mtime change.
+		# A held fragment with the old table is resumable in either direction.
+		mv "$stage" "$TABLE" || exit 1
+		trap - EXIT
+		if [ "$1" = restore ]; then mv "$HELD_AW" "$LIVE_AW" || exit 1; fi
+		after=$(cron_state) || exit 1
+		case "$1:$after" in remove:parked|restore:active) ;; *) exit 1 ;; esac
+	fi
+	action "cron aw_arp_scan $label"
+)
+# Reapply can record two generations of the same start or stop link.
+# Only retire an absent old name when the image and the journal agree
+# on a single replacement. Never invent a link for a disabled service.
+boot_plan() (
+	name=$1
+	svc=${name#???}
+	direction=${name%"${name#?}"}
+	safe_dir "$IMAGE/etc/rc.d" || exit 1
+	replacement=
+	for link in "$IMAGE/etc/rc.d/$direction"[0-9][0-9]"$svc"; do
+		exists "$link" || continue
+		[ -L "$link" ] && target=$(readlink "$link") &&
+			valid_boot "${link##*/}" "$target" && [ -z "$replacement" ] || exit 1
+		replacement=${link##*/}
+	done
+	if [ -z "$replacement" ]; then
+		# Without image evidence, preserve a single custom priority but
+		# never replay two competing generations.
+		awk -F "$TAB" -v d="$direction" -v svc="$svc" '
+			$1=="B" && substr($2,1,1)==d && substr($2,4)==svc {n++}
+			END {exit n!=1}' "$MAN" || exit 1
+	fi
+	if [ -n "$replacement" ] && [ "$replacement" != "$name" ]; then
+		! exists "$ROOT/etc/rc.d/$name" &&
+			grep -qxF "B$TAB$replacement$TAB$target" "$MAN" || exit 1
+		printf 'retired\n'
+	else
+		printf 'restore\n'
+	fi
+)
+restore() {
+	safe_parent || die 'unsafe configuration directory permissions'
+	[ "$PHASE" != none ] || die 'restore needs a state file'
+	check_recovery
+	if [ "$KEEP_DUPLICATES" = 1 ]; then
+		case "$PHASE" in removed|restoring) ;; *) die 'completed removal required' ;; esac
+		[ -n "$OLD_DIGEST" ] && grep -q "^D$TAB" "$MAN" &&
+			safe_parent && ! exists "$CONFLICTS" || die 'sealed duplicates and unused recovery directory required'
+		check_archive retry
+		if [ "$DRY" = 0 ] && [ "$MISSING_SOURCE" = 1 ]; then
+			printf 'check recovery review\n'
+			exit 13
+		fi
+		action 'keep entire recovery journal in /etc/gl-fygc-conflicts'
+	fi
+	# Only the CLI can deliberately perform a partial recovery. Recheck while locked,
+	# even when an earlier dashboard status reported all sources available.
+	if [ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$DRY" = 0 ] &&
+		{ [ "$PHASE" != removed ] || [ "$RECOVERY_REVIEW" = 1 ]; }; then
+		printf 'check recovery review\n'
+		exit 13
+	fi
+	retired_links=$NL
+	while IFS="$TAB" read -r k name target; do
+		[ "$k" = B ] || continue
+		plan=$(boot_plan "$name") || die 'ambiguous boot priority'
+		if [ "$plan" = retired ]; then retired_links="$retired_links$name$NL"; fi
+	done <"$MAN"
+	restore_cron=absent
+	if grep -qxF "F$TAB$AW" "$MAN"; then
+		restore_cron=$(cron_state restore) || die 'inconsistent GL schedule'
+		if [ "$restore_cron" != absent ]; then
+			DRY=1 cron_wake >/dev/null || die 'cannot validate GL timer'
+		fi
+	fi
+	FW=$OLD_FW
+	OPTIONS=$OLD_OPTIONS
+	bytes=0
+	while IFS="$TAB" read -r k p _; do
+		case "$k" in F|U)
+			if ! exists "$ROOT$p" && regular "$IMAGE$p"; then
+				size=$(wc -c <"$IMAGE$p") || die 'cannot measure image file'
+				bytes=$((bytes + size))
+			fi ;;
+		esac
+	done <"$MAN"
+	need=$(((bytes + 1023) / 1024 + 1024))
+	if [ "$MODE" = fixture ] && [ "${FYGC_TEST_FREE_KB+x}" = x ]; then
+		free=$FYGC_TEST_FREE_KB
+	else
+		disk=$(df -k "$ROOT/overlay" 2>/dev/null) || disk=$(df -k "${ROOT:-/}") || die 'cannot measure space'
+		free=$(printf '%s\n' "$disk" | awk 'END{print $(NF-2)}') || die 'cannot read space'
+	fi
+	case "$free" in ''|*[!0-9]*) die 'invalid free space' ;; esac
+	if [ "$need" -gt "$free" ]; then printf 'check space refuse need=%s free=%s\n' "$need" "$free"; exit 4; fi
+	errors=0
+	ready=$NL
+	if ! recover_temps check || ! inspect_pending; then printf 'restore incomplete 1\n'; exit 1; fi
+	if [ "$DRY" = 0 ]; then
+		recover_temps clean || die 'cannot recover journal temporaries'
+		if [ -n "$pending_stage" ]; then rm -f "$pending_stage" || die 'cannot clear staged reservation'; fi
+		if [ -n "$pending_copy" ]; then
+			rm -f "$pending_copy" "$STATE/pending" || die 'cannot clear interrupted copy'
+		fi
+	fi
+	[ "$DRY" = 1 ] || write_state restoring
+	# Restore regular files before links; remove records the links before the init scripts.
+	while IFS="$TAB" read -r k p _; do
+		case "$k" in
+		F|U) label=put; src=$IMAGE$p ;;
+		X|C) label=config; src=$SAVED$p ;;
+		D) action "config $p additional-copy"
+			if [ "$KEEP_DUPLICATES" = 0 ]; then errors=$((errors+1)); fi
+			continue ;;
+		*) continue ;;
+		esac
+		dst=$ROOT$p
+		if exists "$dst"; then
+			if [ "$DRY" = 0 ] && [ -f "$STATE/pending" ] && grep -qxF "$p" "$STATE/pending"; then
+				rm -f "$STATE/pending" || die 'cannot clear completed copy'
+			fi
+			action "$label $p present"
+			if ! regular "$src" || ! same "$src" "$dst"; then errors=$((errors+1)); fi
+			continue
+		fi
+		if [ "$RETIRE_GOODPAS" = 1 ] && [ "$k" = F ] && [ "$p" = /etc/gl-switch.d/GoodPAS.sh ]; then
+			action "retired $p"
+			continue
+		fi
+		if [ "$RETIRE_LUA53" = 1 ] && [ "$k" = F ] && lua53_file "$p"; then
+			action "retired $p"
+			continue
+		fi
+		if ! regular "$src"; then action "$label $p missing-in-image"; errors=$((errors+1)); continue; fi
+		if [ "$DRY" = 0 ]; then
+			temp=$dst.fygc-tmp
+			if ! mkdir -p "${dst%/*}" || ! reserve_temp "$p" "$temp"; then
+				action "$label $p failed"; errors=$((errors+1)); continue
+			fi
+			if cp -p "$src" "$temp" && cmp -s "$src" "$temp" &&
+				{ [ "$label" = put ] || chmod "$(saved_mode "$p")" "$temp"; } &&
+				same_mode "$src" "$temp" && sync && mv "$temp" "$dst" && rm -f "$STATE/pending"; then :
+			else
+				rm -f "$temp" "$STATE/pending"; action "$label $p failed"; errors=$((errors+1)); continue
+			fi
+		fi
+		action "$label $p ok"
+		ready="$ready$p$NL"
+	done <"$MAN"
+	while IFS="$TAB" read -r k name target; do
+		[ "$k" = B ] || continue
+		case "$retired_links" in *"$NL$name$NL"*) action "bootlink $name retired"; continue ;; esac
+		dst=$ROOT/etc/rc.d/$name
+		init=/etc/init.d/${name#???}
+		if exists "$dst"; then
+			[ -L "$dst" ] && [ "$(readlink "$dst")" = "$target" ] || errors=$((errors+1))
+			action "bootlink $name skipped"
+		elif regular "$ROOT$init" || { [ "$DRY" = 1 ] && case "$ready" in *"$NL$init$NL"*) true ;; *) false ;; esac; }; then
+			if [ "$DRY" = 1 ] || ln -s "$target" "$dst"; then action "bootlink $name restored"
+			else action "bootlink $name failed"; errors=$((errors+1)); fi
+		else action "bootlink $name skipped"; errors=$((errors+1))
+		fi
+	done <"$MAN"
+	if [ "$errors" = 0 ]; then
+		cron_change restore "$restore_cron" || die 'cannot restore GL schedule'
+		if [ "$restore_cron" != absent ]; then
+			cron_wake || die 'cannot verify GL timer'
+		fi
+	fi
+	[ "$DRY" = 0 ] || exit 0
+	if [ "$errors" = 0 ] && [ "$RETIRE_LUA53" = 1 ] && ! lua54_transition complete; then
+		die 'firmware layout changed during restore'
+	fi
+	if [ "$errors" = 0 ] && [ "$RETIRE_GOODPAS" = 1 ] && ! goodpas_transition complete; then
+		die 'GoodPAS layout changed during restore'
+	fi
+	if [ "$errors" = 0 ] && [ "$KEEP_DUPLICATES" = 0 ] && ! known_backups "$SAVED"; then errors=1; fi
+	for item in "$STATE"/* "$STATE"/.[!.]* "$STATE"/..?*; do
+		exists "$item" || continue
+		case "$item" in "$SAVED"|"$STATE/state"|"$STATE/modes"|"$MAN") ;;
+		*) errors=$((errors+1)) ;;
+		esac
+	done
+	if [ "$errors" = 0 ]; then
+		if [ "$KEEP_DUPLICATES" = 1 ]; then
+			# Keep every copy and its modes. The active boot record disappears
+			# in the same rename that publishes the private conflict archive.
+			check_archive
+			OLD_DIGEST=
+			state_input
+			[ "$PHASE" = restoring ] && [ -n "$OLD_DIGEST" ] || die 'missing restore seal'
+			check_digest
+			safe_parent && ! exists "$CONFLICTS" && sync &&
+				mv "$STATE" "$CONFLICTS" && sync || die 'cannot preserve recovery journal'
+		else
+			remove_state "$STATE" && sync || die 'cannot finish restore'
+		fi
+		printf 'restore done\n'; exit 0
+	fi
+	printf 'restore incomplete %s\n' "$errors"; exit 1
+}
+# An archive of files and links may recreate their parents as 0755. Before tightening any
+# directory, check ownership, links, file modes, the exact journal structure and all saved paths.
+# The separate second pass touches only directories that passed every check.
+archive_tree() (
+	for item in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+		exists "$item" || continue
+		if [ "$1" = "$STATE" ]; then
+			case "$item" in
+			"$MAN"|"$STATE/state"|"$STATE/modes"|"$SAVED") ;;
+			"$STATE"/pending|"$STATE"/pending.tmp.*|"$STATE"/promote.tmp.*)
+				# Retry checks metadata here and content before cleanup.
+				# The final check before archiving permits no temporaries.
+				[ "$archive_pass" = retry ] || exit 1 ;;
+			"$STATE"/state.tmp.*)
+				[ "$archive_pass" = retry ] ||
+					{ [ "$CMD" = reapply ] && [ "$REPAIR_PARENT" = 0 ]; } || exit 1 ;;
+			"$STATE"/switch.*)
+				[ "$CMD" = reapply ] && [ "$REPAIR_PARENT" = 0 ] || exit 1 ;;
+			*) exit 1 ;;
+			esac
+		fi
+		if [ -d "$item" ]; then
+			case "$item" in "$SAVED"|"$SAVED"/*) ;; *) exit 1 ;; esac
+			archive_dir "$item" "$2" || exit 1
+		elif [ "$2" = check ]; then
+			regular "$item" || exit 1
+			attrs=$(ls -ldn "$item") || exit 1
+			printf '%s\n' "$attrs" | awk -v uid="$journal_uid" '
+				$1=="-rw-------" && $2==1 && $3==uid {ok=1} END{exit !ok}' || exit 1
+			case "$item" in "$SAVED"/*)
+				saved_mode "${item#"$SAVED"}" >/dev/null && wc -c <"$item" >/dev/null || exit 1 ;;
+			esac
+		fi
+	done
+)
+archive_dir() (
+	safe_dir "$1" && [ -d "$1" ] || exit 1
+	attrs=$(ls -ldn "$1") || exit 1
+	printf '%s\n' "$attrs" | awk -v uid="$journal_uid" '
+		($1=="drwx------" || $1=="drwxr-xr-x") && $3==uid {ok=1} END{exit !ok}' || exit 1
+	[ "$2" != parent ] || exit 0
+	if [ "$2" = tighten ]; then
+		case "$attrs" in drwxr-xr-x*) chmod 700 "$1" || exit 1 ;; esac
+	elif [ "$1" != "$STATE" ] && [ "$1" != "$SAVED" ]; then
+		# Only saved-file ancestors belong to this journal.
+		PREFIX="${1#"$SAVED"}/" awk -F "$TAB" '
+			index($2,ENVIRON["PREFIX"])==1 {ok=1} END{exit !ok}' "$STATE/modes" || exit 1
+	fi
+	archive_tree "$1" "$2"
+)
+# Record the previous mode only when root alone could write /etc.
+# Never infer that mode from the replacement firmware.
+exact_dir() (
+	safe_dir "$1" && [ -d "$1" ] || exit 1
+	attrs=$(ls -ldn "$1") || exit 1
+	uid=0; gid=0
+	if [ "$MODE" = fixture ]; then uid=$(id -u) && gid=$(id -g) || exit 1; fi
+	printf '%s\n' "$attrs" | awk -v mode="$2" -v uid="$uid" -v gid="$gid" '
+		$1==mode && $3==uid && $4==gid {ok=1} END{exit !ok}'
+)
+# Preparation is an explicit, standalone operation on an unmodified parent. A matching
+# vendor directory alone never authorizes changes to an existing installation or archive.
+preparable_parent() (
+	! exists "$STATE" && stock_parent
+)
+stock_parent() (
+	[ "$MODE" != image ] && ! exists "$ROOT/sysupgrade.tgz" || exit 1
+	if [ "$MODE" = live ]; then
+		awk '
+			$2=="/rom" {n++; if ($3=="squashfs" && $4 ~ /^ro(,|$)/) ro++}
+			$2=="/rom/etc" {exit 1}
+			END {if (n!=1 || ro!=1) exit 1}
+		' /proc/mounts || exit 1
+	fi
+	exact_dir "${ROOT:-/}" drwxr-xr-x && exact_dir "$IMAGE/etc" drwxrwxr-x &&
+		exact_dir "$ROOT/etc" drwxrwxr-x
+)
+safe_parent() (
+	safe_dir "$ROOT/etc" && [ -d "$ROOT/etc" ] || exit 1
+	uid=0
+	if [ "$MODE" = fixture ]; then uid=$(id -u) || exit 1; fi
+	attrs=$(ls -ldn "$ROOT/etc") || exit 1
+	printf '%s\n' "$attrs" | awk -v uid="$uid" '
+		$3==uid && substr($1,6,1)!="w" && substr($1,9,1)!="w" {ok=1} END{exit !ok}'
+)
+first_boot_archive() (
+	exact_dir "${ROOT:-/}" drwxr-xr-x && exact_dir "$IMAGE/etc" drwxrwxr-x || exit 1
+	archive=$ROOT/sysupgrade.tgz
+	regular "$archive" && archive_dir "$STATE" parent && single_file "$STATE/state" || exit 1
+	attrs=$(ls -ldn "$archive") || exit 1
+	printf '%s\n' "$attrs" | awk -v uid="$journal_uid" '
+		$1~/^-rw-(r--|---)(r--|---)$/ && $2==1 && $3==uid {ok=1} END{exit !ok}' || exit 1
+	# Match the actual retained state, without extracting any files. Check
+	# tar separately so a truncated or duplicate member cannot authorize repair.
+	members=$(tar -tzf "$archive" 2>/dev/null) || exit 1
+	[ "$(printf '%s\n' "$members" | grep -xcF etc/gl-fygc-helper/state)" = 1 ] || exit 1
+	tar -xzOf "$archive" etc/gl-fygc-helper/state 2>/dev/null | cmp -s "$STATE/state" -
+)
+check_archive() {
+	archive_pass=${1:-strict}
+	journal_uid=$(id -u) || die 'cannot check journal owner'
+	attrs=$(ls -ldn "$ROOT/etc") || die 'cannot inspect configuration directory'
+	if ! printf '%s\n' "$attrs" | awk -v uid="$journal_uid" '
+		$3==uid && substr($1,6,1)!="w" && substr($1,9,1)!="w" {ok=1} END{exit !ok}'; then
+		# Still refuse the write. Only the observed root:root 0775 boot
+		# condition permits a later, independent attempt by the init script.
+		expected_gid=0
+		if [ "$MODE" = fixture ]; then expected_gid=$(id -g) || die 'cannot check fixture group'; fi
+		if { [ "$journal_uid" = 0 ] || [ "$MODE" = fixture ]; } &&
+			printf '%s\n' "$attrs" | awk -v uid="$journal_uid" -v gid="$expected_gid" '
+				$1=="drwxrwxr-x" && $3==uid && $4==gid {ok=1} END{exit !ok}'; then
+			# Read-only preflight. No journal, payload or control writes
+			# are permitted until a fresh invocation sees a safe parent.
+			REPAIR_PARENT=1
+		else
+			die 'unsafe configuration directory permissions'
+		fi
+	fi
+	archive_dir "$STATE" parent || die 'unsafe retained directory'
+	# Validate metadata before opening it, even indirectly from the recursive saved-file walk.
+	for item in "$MAN" "$STATE/modes" "$STATE/state"; do
+		single_file "$item" && attrs=$(ls -ldn "$item") &&
+			printf '%s\n' "$attrs" | awk -v uid="$journal_uid" '
+				$1=="-rw-------" && $3==uid {ok=1} END{exit !ok}' || die 'missing or unsafe recovery metadata'
+		# Require text records and a complete final line. An empty manifest or modes file is
+		# legitimate when removal had no applicable files or no saved copies.
+		# Both sides read the file independently.
+		# shellcheck disable=SC2094
+		tr -d '\000' <"$item" | cmp -s "$item" - || die 'invalid recovery metadata'
+		awk '{print}' "$item" | cmp -s "$item" - || die 'incomplete recovery metadata'
+	done
+	archive_dir "$STATE" check || die 'unsafe retained journal'
+	# Each saved file has one manifest record and one original mode. Reject extra mode
+	# records and duplicate-copy records without a corresponding original backup.
+	awk -F "$TAB" 'FILENAME==ARGV[1] {
+		if ($1=="C" || $1=="X") {copies[$2]++; primary[$2]=1}
+		if ($1=="D") {copies[$3]++; original[$2]=1}
+		next
+	}
+	NF!=2 || $1 !~ /^[0-7][0-7][0-7][0-7]$/ || !length($2) || modes[$2]++ {exit 1}
+	END {
+		for(p in original) if(!(p in primary)) exit 1
+		for(p in copies) if(copies[p]!=1 || !(p in modes)) exit 1
+		for(p in modes) if(!(p in copies)) exit 1
+	}' "$MAN" "$STATE/modes" || die 'inconsistent backup metadata'
+	if [ "$REPAIR_PARENT" = 1 ] && [ "$RECOVER_PARENT" = 0 ]; then first_boot_archive || exit 6; fi
+}
+# The package build pins the contents of the companion files. Raw development
+# checkouts have no ownership evidence and cannot offer self-removal.
+PACKAGE_DIGEST=''
+plugin_files='/etc/nginx/gl-conf.d/fygc.conf
+/etc/init.d/gl-fygc-helper
+/lib/upgrade/keep.d/gl-fygc-helper
+/lib/upgrade/keep.d/gl-fygc-ui
+/usr/lib/oui-httpd/rpc/fygc
+/usr/share/gl-ngx/fygc-shell.lua
+/usr/bin/fygc-verify
+/www/fygc.js'
+plugin_link=/etc/rc.d/S11gl-fygc-helper
+plugin_engine=/usr/bin/gl-fygc-helper
+
+# Check the exact link bytes, including any trailing newlines that shell substitution drops.
+package_link_ok() {
+	safe_dir "$ROOT/etc/rc.d" && [ -L "$ROOT$plugin_link" ] &&
+		link=$(readlink "$ROOT$plugin_link" && printf .) &&
+		[ "$link" = "../init.d/gl-fygc-helper${NL}." ]
+}
+package_file_ok() (
+	single_file "$1" || exit 1
+	case "$2" in
+	/usr/bin/gl-fygc-helper|/usr/bin/fygc-verify|/etc/init.d/gl-fygc-helper) mode=-rwxr-xr-x ;;
+	/etc/nginx/gl-conf.d/fygc.conf) mode=-rw------- ;;
+	*) mode=-rw-r--r-- ;;
+	esac
+	uid=0; gid=0
+	if [ "$MODE" != live ]; then uid=$(id -u) && gid=$(id -g) || exit 1; fi
+	attrs=$(ls -ldn "$1") || exit 1
+	printf '%s\n' "$attrs" | awk -v mode="$mode" -v uid="$uid" -v gid="$gid" '
+		$1==mode && $3==uid && $4==gid {ok=1} END {exit !ok}'
+)
+# The installing engine holds the lock. Check the replacement against its own manifest.
+package_ok() (
+	[ -n "$PACKAGE_DIGEST" ] && package_link_ok &&
+		package_file_ok "$ROOT$plugin_engine" "$plugin_engine" || exit 1
+	# shellcheck disable=SC2086
+	set -- $PACKAGE_DIGEST
+	for file in $plugin_files; do
+		[ "$#" -gt 0 ] && package_file_ok "$ROOT$file" "$file" &&
+			value=$(sha256sum <"$ROOT$file") && [ "${value%% *}" = "$1" ] || exit 1
+		shift
+	done
+	[ "$#" = 0 ]
+)
+if [ "$CMD" = verify-package ]; then
+	package_ok || exit 3
+	exit 0
+fi
+# Only a private, canonical opt-in can start a check. Never interpret file
+# contents as shell code, command arguments, URLs or dashboard text.
+PREF=$ROOT/etc/gl-fygc-updates
+CACHE=$ROOT/etc/gl-fygc-cache
+# Only fixed, private files. Unknown entries block replacement and deletion.
+cache_safe() (
+	exists "$CACHE" || exit 0
+	# Keep Settings can recreate the containing directory with mode 0755.
+	exact_dir "$CACHE" drwx------ || exact_dir "$CACHE" drwxr-xr-x || exit 1
+	for path in "$CACHE"/* "$CACHE"/.[!.]* "$CACHE"/..?*; do
+		exists "$path" || continue
+		case "${path##*/}" in release|release.sig|payload.apk|payload.ipk) ;; *) exit 1 ;; esac
+		single_file "$path" && [ "$(mode_of "$path")" = 0600 ] || exit 1
+		# shellcheck disable=SC2012
+		ls -ldn "$path" | awk -v u="$(id -u)" -v g="$(id -g)" '
+			$3==u && $4==g && $5<=1048576 {ok=1} END{exit !ok}' || exit 1
+	done
+)
+clear_cache() (
+	exists "$CACHE" || exit 0
+	cache_safe && rm -f "$CACHE/release.sig" "$CACHE/release" "$CACHE/payload.apk" "$CACHE/payload.ipk" &&
+		rmdir "$CACHE"
+)
+# Leave at least 1 MiB for the router. A failed measurement disables caching.
+cache_space() {
+	df -Pk "$ROOT/etc" | awk -v bytes="$1" '
+		END{exit !(NF>=6 && $4~/^[0-9]+$/ && $4>1024+bytes/1024)}'
+}
+verify_pair() (
+	for kind in ipk apk; do "$verifier" "$1" "$kind" exact >/dev/null || exit 1; done
+)
+# The signature is the commit marker. Partial copies can never authorize an install.
+cache_pair() (
+	cache_safe && update_idle || exit 1
+	verify_pair "$1" || exit 1
+	need=$(wc -c <payload.apk) && more=$(wc -c <payload.ipk) || exit 1
+	cache_space "$((need + more))" || exit 1
+	[ "$(pwd -P)" != "$CACHE" ] || exit 1
+	clear_cache && mkdir -m 700 "$CACHE" || exit 1
+	for name in payload.ipk payload.apk release release.sig; do
+		(set -C; cat "$name" >"$CACHE/$name") || exit 1
+	done
+	sync && cache_safe
+)
+# Return a nonnumeric sentinel for a broken registration so neither the registered nor
+# the absent path can authorize a transaction. APK's uppercase S is a checksum flag.
+registration_count() {
+	awk -v pm="$PM" '
+		pm=="opkg" && /^Package:/ {ours=($0=="Package: gl-fygc-helper"); if (ours) n++}
+		pm=="opkg" && ours && /^Status:/ {
+			statuses++
+			if ($0 !~ /^Status: install (ok|user|hold) installed$/) broken=1
+		}
+		pm=="apk" && /^P:/ {ours=($0=="P:gl-fygc-helper"); if (ours) n++}
+		/^$/ {ours=0}
+		pm=="apk" && ours && /^f:.*[fsx]/ {broken=1}
+		END {
+			if (pm=="opkg" && statuses+0 != n+0) broken=1
+			print (broken ? "broken" : n+0)
+		}' "$DB"
+}
+# Read the candidate only to select the exact version to verify. A stale verdict also requires
+# an authentic release and both matching payloads. No metadata from the cache reaches stdout.
+cache_status() (
+	if ! exists "$CACHE"; then printf 'cache missing\n'; exit 0; fi
+	verifier=$ROOT/usr/bin/fygc-verify
+	package_file_ok "$verifier" /usr/bin/fygc-verify && checksum=$(sha256sum <"$verifier") &&
+		[ "${checksum%% *}" = "$UPDATE_DIGEST" ] || exit 1
+	# Pin the private directory before reading relative names.
+	# shellcheck disable=SC3013
+	cd -P "$CACHE" && [ "$(pwd -P)" = "$CACHE" ] && cache_safe && [ . -ef "$CACHE" ] &&
+		regular release && [ "$(wc -c <release)" -le 512 ] || exit 1
+	candidate=$(awk 'NR==2 && length($2)<=20 && $2~/^[0-9.]+$/ {print $2}' release) || exit 1
+	[ -n "$candidate" ] && verify_pair "$candidate" || exit 1
+	if [ "$candidate" = "$VERSION" ]; then printf 'cache ready\n'; else printf 'cache stale\n'; fi
+)
+offline_status() (
+	[ "$MODE" != image ] && [ -n "$PACKAGE_DIGEST" ] || exit 0
+	# Dashboard reads already hold the lock. Keep CLI status available during a transaction,
+	# including the installer's own state check, without inspecting a cache being replaced.
+	if [ "${FYGC_CORE_ONLY:-0}" != 1 ]; then
+		exec 9<"$ROOT/etc"
+		flock -n 9 || exit 0
+	fi
+	if [ -n "$UPDATE_DIGEST" ]; then cache_status 2>/dev/null || printf 'cache invalid\n'; fi
+	count=$(registration_count) || exit 1
+	case "$count" in
+	0) printf 'registration absent\n' ;;
+	1) printf 'registration present\n' ;;
+	*) printf 'registration broken\n' ;;
+	esac
+)
+preference_file() {
+	single_file "$PREF" && [ "$(wc -c <"$PREF")" -le 100 ] || return 1
+	owner=0; group=0
+	if [ "$MODE" = fixture ]; then owner=$(id -u) && group=$(id -g) || return 1; fi
+	attrs=$(ls -ldn "$PREF") || return 1
+	printf '%s\n' "$attrs" | awk -v uid="$owner" -v gid="$group" '
+		$1=="-rw-------" && $3==uid && $4==gid {ok=1} END{exit !ok}' || return 1
+}
+read_preferences() {
+	update_mode=manual; latest=-; published=-; advisory=-; checked=-
+	exists "$PREF" || return 0
+	preference_file || return 1
+	read -r tag update_mode latest published advisory checked <"$PREF" || return 1
+	[ "$tag" = FYGC1 ] && printf 'FYGC1 %s %s %s %s %s\n' "$update_mode" "$latest" "$published" "$advisory" "$checked" |
+		cmp -s - "$PREF" || return 1
+	awk '
+		function epoch(x) {return length(x)==10 && x ~ /^[1-9][0-9]*$/}
+		NF!=6 || ($2!="notify" && $2!="automatic" && !($2=="manual" && $5=="repair")) {exit 1}
+		$3=="-" && $4=="-" && $5=="-" && $6=="-" {next}
+		!epoch($4) || !epoch($6) || ($5!="-" && $5!="firmware" && $5!="repair") {exit 1}
+		{if(split($3,a,"[.]")!=3)exit 1
+		for(i=1;i<=3;i++)if(length(a[i])>6 || a[i]!~/^(0|[1-9][0-9]*)$/)exit 1}' "$PREF"
+}
+save_preferences() (
+	tmp=$(mktemp "$PREF.XXXXXX") || exit 1
+	trap 'rm -f "$tmp"' EXIT
+	printf 'FYGC1 %s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$5" >"$tmp" &&
+		chmod 600 "$tmp" && mv -f "$tmp" "$PREF" && sync
+)
+preferences_status() (
+	read_preferences || exit 1
+	available=-; notice=-
+	if [ "$latest" != - ] && awk -v a="$latest" -v b="$VERSION" 'BEGIN{
+		split(a,x,"[.]");split(b,y,"[.]")
+		for(i=1;i<=3;i++)if(x[i]!=y[i])exit !(x[i]+0>y[i]+0)
+		exit 1}'; then available=$latest; fi
+	case "$advisory" in firmware) notice=$published ;; repair) notice=repair; available=- ;; esac
+	printf 'updates %s %s %s %s %s %s\n' "$update_mode" "$VERSION" "$available" "$advisory" "$notice" "$checked"
+)
+# procd owns one named worker. No shared cron file, shell interpolation
+# of preferences or per-device identifier. The worker never owns the lock.
+start_updates() {
+	ubus -S -t 3 call service set '{"name":"fygc-updates","instances":{"daily":{"command":["/usr/bin/gl-fygc-helper","watch-updates"]}}}' 9<&- >/dev/null || return 1
+	# A successful ubus call alone does not prove that procd started a worker.
+	for attempt in 1 2 3; do
+		procd_state fygc-updates && return 0
+		[ "$attempt" = 3 ] || sleep 1
+	done
+	return 1
+}
+stop_updates() {
+	exists "$PREF" || return 0
+	reply=$(ubus -S -t 3 call service list '{"name":"fygc-updates"}' 9<&-) || return 1
+	case "$reply" in
+	'{}'|'{ }') ;;
+	*)
+		ubus -S -t 3 call service delete '{"name":"fygc-updates"}' 9<&- >/dev/null || return 1
+		for attempt in 1 2 3; do
+			reply=$(ubus -S -t 3 call service list '{"name":"fygc-updates"}' 9<&-) || return 1
+			case "$reply" in '{}'|'{ }') break ;; esac
+			[ "$attempt" != 3 ] || return 1
+			sleep 1
+		done ;;
+	esac
+	preference_file && rm "$PREF" && ! exists "$PREF" && sync
+}
+set_preferences() (
+	# The explicit CLI opt-out may revoke malformed consent, never unsafe files.
+	if [ "$requested" = manual ]; then
+		if ! read_preferences; then
+			[ "${FYGC_CORE_ONLY:-0}" != 1 ] && preference_file && package_ok && update_idle || exit 4
+		elif [ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$advisory" = repair ]; then
+			# A failed transaction may have started after the dashboard's status read.
+			exit 4
+		fi
+		stop_updates || exit 4
+		exit 0
+	fi
+	read_preferences || exit 4
+	[ "$advisory" != repair ] && ! exists "$CLEAN" && ! exists "$ROOT$plugin_engine.purging" &&
+		package_ok && update_idle || exit 4
+	# Validate the same two stable states as the installer without mutating either.
+	DRY=1 purge >/dev/null || exit 4
+	start_updates || exit 4
+	save_preferences "$requested" "$latest" "$published" "$advisory" "$checked" || exit 4
+)
+# The desktop UI consumes only this signed metadata summary. Cache writes
+# happen under the same lock as opt-out, update, restore and uninstall.
+record_check() {
+	if [ "$update_mode" = manual ] && [ "$3" != repair ]; then return 0; fi
+	now=$(date +%s) || return 1
+	case "$now" in *[!0-9]*|0*) return 1 ;; esac
+	[ "${#now}" = 10 ] || return 1
+	# A replay cannot silently clear a previously observed warning.
+	if [ "$published" != - ]; then
+		awk -v old="$published" -v new="$2" 'BEGIN{exit !(new+0>=old+0)}' || return 1
+	fi
+	save_preferences "$update_mode" "$1" "$2" "$3" "$now"
+}
+
+finish_check() {
+	if [ "$update_mode" = manual ]; then
+		rm "$PREF" && sync
+	else
+		record_check "$@"
+	fi
+}
+
+UPDATE_DIGEST=''
+APK_KEY=''
+case "$CMD" in
+status)
+	if [ "$MODE" = live ] && [ -n "$PACKAGE_DIGEST" ]; then export PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi ;;
+cache-release|register-local|watch-updates|resume-updates|scheduled|preferences|update|check-update)
+	[ "$MODE" = live ] || die 'online check requires a live installation'
+	export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+	[ -n "$UPDATE_DIGEST" ] || die 'update key not configured' ;;
+esac
+case "$CMD" in
+watch-updates)
+	# Keep sleep out of the installer and let procd stop this process promptly.
+	worker_sleep() {
+		sleep "$1" & sleeper=$!
+		trap 'kill "$sleeper" 2>/dev/null || :; exit 0' TERM INT
+		wait "$sleeper" || return 1
+		trap - TERM INT
+	}
+	worker_sleep 120 || exit 1
+	while [ -f "$PREF" ] && [ -x "$plugin_engine" ]; do
+		rc=0
+		"$plugin_engine" scheduled >/dev/null 2>&1 || rc=$?
+		# Busy and not-yet-due checks are local. Back off a day on a
+		# download failure. A possible partial install needs human review.
+		case "$rc" in
+		14) worker_sleep 86400 || exit 1 ;;
+		15|16) exit "$rc" ;;
+		*) worker_sleep 3600 || exit 1 ;;
+		esac
+	done
+	exit 0 ;;
+esac
+offline=0
+case "$CMD" in
+register-local) offline=1; CMD=update; export FYGC_CORE_ONLY=1 ;;
+cache-release) offline=2; CMD=update ;;
+esac
+scheduled=0
+if [ "$CMD" = scheduled ]; then
+	scheduled=1
+	CMD=update
+	export FYGC_CORE_ONLY=1
+fi
+if [ "$CMD" = update ] || [ "$CMD" = check-update ]; then
+	verifier=/usr/bin/fygc-verify
+	if ! single_file "$verifier" || ! checksum=$(sha256sum <"$verifier") ||
+		[ "${checksum%% *}" != "$UPDATE_DIGEST" ]; then
+		[ "$CMD" = check-update ] || exit 15
+		die 'update verifier changed'
+	fi
+	if exists /sysupgrade.tgz || exists "$CLEAN"; then
+		[ "$CMD" = update ] || die 'upgrade or cleanup pending'
+		! exists /sysupgrade.tgz || exit 9
+		exit 13
+	fi
+	if [ -d /usr/lib/opkg/info ] && [ ! -d /lib/apk/packages ]; then fmt=ipk
+	elif [ -d /lib/apk/packages ] && [ ! -d /usr/lib/opkg/info ]; then fmt=apk
+	else die 'package manager not determined'; fi
+	if [ "$CMD" = check-update ]; then
+		exec 9</etc
+		flock -n 9 || die 'another operation is running'
+		"$verifier" "$VERSION" "$fmt" latest || die 'update check failed'
+		exit 0
+	fi
+fi
+# A firmware upgrade runs outside our writer lock. Check again immediately before committing.
+update_idle() {
+	for marker in /sysupgrade.tgz /tmp/sysupgrade /tmp/sysupgrade.tgz /tmp/sysupgrade.img /tmp/firmware.img; do
+		! exists "$marker" || return 1
+	done
+	for proc in /proc/[0-9]*/comm; do
+		[ -r "$proc" ] || continue
+		IFS= read -r name 2>/dev/null <"$proc" || continue
+		case "$name" in sysupgrade|upgraded) return 1 ;; esac
+	done
+}
+# A machine with no journal has no boot action, even if a manual writer owns the lock. Repeat
+# the presence test after taking the lock before trusting any journal contents.
+if [ "$CMD" = reapply ]; then
+	safe_dir "$ROOT/etc" && [ -d "$ROOT/etc" ] && [ -x "$ROOT/etc" ] || die 'unsafe configuration directory'
+	exists "$STATE" || exists "$CLEAN" || exit 0
+fi
+# The directory inode outlives state cleanup. Every mutator holds the same advisory lock
+# from the first journal read until exit. Child init scripts do not inherit its descriptor.
+# Dashboard reads must not observe a half-written transaction.
+case "$CMD/$DRY/${FYGC_CORE_ONLY:-0}" in
+guard-ui/*/*|resume-updates/*/*|preferences/*/*|update/*/*|purge/*/*|prepare/*/*|remove/0/*|restore/0/*|reapply/0/*|status/0/1|verify/0/1)
+	safe_dir "$ROOT/etc" && [ -d "$ROOT/etc" ] || die 'unsafe configuration directory'
+	command -v flock >/dev/null 2>&1 || die 'flock unavailable'
+	# The installer can hand its lock to guard-ui or cache-release. Verify the descriptor's
+	# identity and always take the lock, including when these commands run independently.
+	# shellcheck disable=SC3013
+	if { [ "$CMD" != guard-ui ] && [ "$offline" != 2 ]; } || ! [ /proc/$$/fd/9 -ef "$ROOT/etc" ]; then
+		exec 9<"$ROOT/etc"
+	fi
+	if ! flock -n 9; then
+		case "$CMD" in guard-ui|resume-updates|reapply) exit 9 ;; esac
+		printf 'check busy refuse writer-lock\n'
+		[ "${FYGC_CORE_ONLY:-0}" != 1 ] || exit 9
+		exit 4
+	fi ;;
+esac
+# Only install the dashboard where guard-ui can safely quarantine an invalid configuration.
+dashboard_dirs() {
+	exact_dir "$ROOT/etc/nginx" drwxr-xr-x && exact_dir "$ROOT/etc/nginx/gl-conf.d" drwxr-xr-x
+}
+# Check the fixed vendor entry points and actual merged configuration.
+# Keep the original file when the same error also affects stock nginx.
+guard_ui() (
+	[ "$MODE" = live ] && [ -n "$PACKAGE_DIGEST" ] || exit 3
+	export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+	dir=$ROOT/etc/nginx/gl-conf.d
+	conf=$dir/fygc.conf
+	disabled=$conf.fygc-disabled
+	! exists "$conf.fygc-off" && ! exists "$ROOT$plugin_engine.purging" &&
+		dashboard_dirs &&
+		package_file_ok "$conf" /etc/nginx/gl-conf.d/fygc.conf &&
+		sum=$(sha256sum <"$conf") && [ "${sum%% *}" = "${PACKAGE_DIGEST%%"$NL"*}" ] || exit 3
+	# Pin the containing directory before either rename. Never bypass GL access checks.
+	# shellcheck disable=SC3013
+	cd -P "$dir" && [ "$(pwd -P)" = "$dir" ] && [ . -ef "$dir" ] || exit 3
+	# An unconfirmed install may legitimately change companion files. In that case only a
+	# failed nginx check warrants quarantine, and only for the running engine's pinned config.
+	if [ "$1" = receipt ]; then
+		nginx -t 9<&- >/dev/null 2>&1 && exit 0
+	fi
+	# A manual reinstall can recreate the active file. Discard a stale
+	# duplicate only after checking its ownership and exact pinned bytes.
+	if exists fygc.conf.fygc-disabled; then
+		package_file_ok "$disabled" /etc/nginx/gl-conf.d/fygc.conf &&
+			cmp -s fygc.conf fygc.conf.fygc-disabled && rm fygc.conf.fygc-disabled || exit 3
+	fi
+	if [ "$1" = package ] && [ -s "$ROOT/www/gl_home.html" ] && regular "$ROOT/www/gl_home.html" &&
+		[ -s "$ROOT/usr/share/gl-ngx/oui-access.lua" ] && regular "$ROOT/usr/share/gl-ngx/oui-access.lua" &&
+		package_ok && nginx -t 9<&- >/dev/null 2>&1; then exit 0; fi
+	! exists fygc.conf.fygc-disabled && mv fygc.conf fygc.conf.fygc-disabled || exit 3
+	if nginx -t 9<&- >/dev/null 2>&1; then
+		printf 'FYGC dashboard disabled. Check firmware compatibility before reinstalling.\n'
+		exit 10
+	fi
+	! exists fygc.conf && mv fygc.conf.fygc-disabled fygc.conf || die 'cannot recover dashboard configuration'
+	exit 3
+)
+if [ "$CMD" = guard-ui ]; then
+	guard_ui package
+	exit $?
+fi
+if [ "$CMD" = resume-updates ]; then
+	read_preferences && [ "$update_mode" != manual ] && [ "$advisory" != repair ] &&
+		! exists "$ROOT$plugin_engine.purging" && package_ok || exit 4
+	start_updates; exit $?
+fi
+# Check consent and cadence only inside the writer lock. A concurrent
+# opt-out must finish before a delayed worker can initiate a request.
+if [ "$CMD" = update ]; then
+	read_preferences || exit 15
+	[ "$advisory" != repair ] || exit 15
+	if [ "$scheduled" = 1 ]; then
+		[ "$update_mode" != manual ] || exit 0
+		now=$(date +%s) || exit 14
+		case "$now" in *[!0-9]*|0*) exit 14 ;; esac
+		[ "${#now}" = 10 ] || exit 14
+		if [ "$checked" != - ]; then
+			awk -v now="$now" -v last="$checked" 'BEGIN{exit !(now<last || now-last>=86400)}' || exit 0
+		fi
+	fi
+fi
+# The RPC status read and action are separate processes. Recheck under the writer lock
+# before any dashboard action can clean up files or erase an intervening repair warning.
+case "$CMD/$DRY/${FYGC_CORE_ONLY:-0}" in
+prepare/0/1|remove/0/1|restore/0/1|purge/0/1)
+	read_preferences || exit 17
+	[ "$advisory" != repair ] || exit 15 ;;
+remove/0/*|restore/0/*)
+	# CLI recovery remains available after a failed update only with intact package files.
+	read_preferences || exit 17
+	if [ "$advisory" = repair ]; then package_ok || exit 15; fi ;;
+esac
+case "$CMD/$DRY" in
+reapply/0|remove/0|restore/0|purge/0)
+	# A restore cleanup may still be pending. Leave it to the CLI or next boot.
+	if [ "${FYGC_CORE_ONLY:-0}" = 1 ] && exists "$CLEAN"; then exit 13; fi
+	# A validated receipt without an active journal means restore already
+	# committed. Report only the cleanup we completed on this invocation.
+	committed=0
+	if [ "$CMD" = restore ] && [ "$KEEP_DUPLICATES" = 0 ] &&
+		! exists "$STATE" && exists "$CLEAN/receipt"; then committed=1; fi
+	finish_cleanup || die 'unfinished restore cleanup'
+	if [ "$committed" = 1 ]; then
+		sync || die 'cannot flush restore cleanup'
+		printf 'restore cleanup completed\n'
+		exit 0
+	fi ;;
+esac
+if [ "$CMD" = reapply ]; then
+	safe_dir "$STATE" || die 'unsafe state directory'
+	exists "$STATE" || exit 0
+	check_archive
+fi
+# Separate, explicit CLI authority for a missed first boot. Never infer consent
+# from a retained checksum. Only tighten the locked parent, then exit.
+if [ "$RECOVER_PARENT" = 1 ]; then
+	stock_parent && ! exists "$CLEAN" && update_idle || die 'parent recovery unavailable'
+	check_archive
+	state_input
+	# shellcheck disable=SC2031
+	[ "$PARENT_MODE" = 0755 ] && { [ "$PHASE" = removed ] || [ "$PHASE" = removing ]; } &&
+		[ -n "$OLD_DIGEST" ] && [ "$REPAIR_PARENT" = 1 ] || die 'sealed removal with previous 0755 required'
+	validate_manifest
+	check_digest
+	(
+		# shellcheck disable=SC3013
+		cd -P "$ROOT/etc" && [ "$(pwd -P)" = "$ROOT/etc" ] && stock_parent &&
+			[ . -ef /proc/$$/fd/9 ] && [ . -ef "$ROOT/etc" ] &&
+			chmod g-w . && exact_dir "$ROOT/etc" drwxr-xr-x && [ . -ef "$ROOT/etc" ]
+	) || die 'cannot recover configuration directory'
+	printf 'Recovered /etc 0755. Run gl-fygc-helper reapply and check status.\n'
+	exit 0
+fi
+if [ "$CMD" = remove ] && exists "$STATE" && ! safe_parent; then
+	die 'unsafe configuration directory permissions. Review prepare --recover-0755'
+fi
+if [ "$CMD" = prepare ]; then
+	preparable_parent || die 'configuration directory not eligible for preparation'
+fi
+state_input
+if [ "$CMD" = remove ] && [ "$PHASE" = none ] && exact_dir "$ROOT/etc" drwxr-xr-x &&
+	exact_dir "$IMAGE/etc" drwxrwxr-x; then
+	PARENT_MODE=0755
+fi
+LIVE_FW=
+if safe_file "$ROOT/etc/glversion" && regular "$ROOT/etc/glversion"; then
+	IFS= read -r LIVE_FW <"$ROOT/etc/glversion" || :
+fi
+if [ "$CMD" = reapply ]; then
+	case "$PHASE" in
+	removed) ;;
+	removing) [ -n "$OLD_DIGEST" ] || die 'incomplete removal' ;;
+	*) die 'incomplete removal' ;;
+	esac
+	validate_manifest
+	check_digest
+	if [ "$REPAIR_PARENT" = 1 ]; then
+		[ "$PARENT_MODE" = 0755 ] || exit 6
+	else
+		# A temporary is never boot intent. Only discard a complete next
+		# checkpoint derived from the independently verified published state.
+		boot_temps check || die 'unrecognized boot temporary'
+		archive_dir "$STATE" tighten || die 'cannot secure journal'
+		if ! exists "$SAVED"; then mkdir "$SAVED" || die 'cannot create saved directory'; fi
+	fi
+fi
+if [ "$CMD" = restore ]; then
+	[ "$DRY" = 1 ] || [ "$HAS_UCI" = 1 ] || die 'uci unavailable'
+	restore
+fi
+FW=$LIVE_FW
+[ -n "$FW" ] || die 'firmware version unavailable'
+if [ -d "$ROOT/usr/lib/opkg/info" ] && [ ! -d "$ROOT/lib/apk/packages" ]; then
+	PM=opkg; LISTDIR=$ROOT/usr/lib/opkg/info; DB=$ROOT/usr/lib/opkg/status
+elif [ -d "$ROOT/lib/apk/packages" ] && [ ! -d "$ROOT/usr/lib/opkg/info" ]; then
+	PM=apk; LISTDIR=$ROOT/lib/apk/packages; DB=$ROOT/lib/apk/db/installed
+else die 'package manager not determined'
+fi
+regular "$DB" || die 'package database unavailable'
+PKGS=$CORE_PKGS
+SVCS=$CORE_SERVICES
+SWITCHES=$CORE_SWITCHES
+OPTIONS=core
+for cond in $COND_PKGS; do
+	file=$LISTDIR/${cond%:*}.list
+	if exists "$file"; then
+		regular "$file" || die 'conditional list unavailable'
+		grep -qxF "${cond#*:}" "$file"
+		case $? in 0) PKGS="$PKGS ${cond%:*}" ;; 1) ;; *) die 'cannot read conditional list' ;; esac
+	fi
+done
+DEPREC=$(awk -v act="$PKGS" -v fmt="$PM" '
+BEGIN {
+	n = split(act, a, " ")
+	for (i = 1; i <= n; i++) L[a[i]] = 1
+}
+function flush(   m, i, it, key, items) {
+	if (pkg != "" && !(pkg in L)) {
+		if (fmt == "opkg") {
+			m = split(dep, items, ",")
+			for (i = 1; i <= m; i++) {
+				it = items[i]
+				sub(/^[ \t]+/, "", it)
+				sub(/[ \t(].*$/, "", it)
+				emit(it)
+			}
+		} else {
+			m = split(dep, items, " ")
+			for (i = 1; i <= m; i++) {
+				it = items[i]
+				if (substr(it, 1, 1) == "!" || index(it, ":") > 0) continue
+				sub(/[<>=~].*$/, "", it)
+				emit(it)
+			}
+		}
+	}
+	pkg = ""
+	dep = ""
+}
+function emit(it,   key) {
+	if (it in L) {
+		key = pkg "\t" it
+		if (!(key in S)) {
+			S[key] = 1
+			print "dependent " pkg " needs " it
+		}
+	}
+}
+/^[ \t]*$/ { flush(); next }
+fmt == "opkg" && /^Package:/ { pkg = $2; next }
+fmt == "opkg" && /^Depends:/ { dep = substr($0, 9); next }
+fmt == "apk" && /^P:/ { pkg = substr($0, 3); next }
+fmt == "apk" && /^D:/ { dep = substr($0, 3); next }
+END { flush() }
+' "$DB") || die "package database could not be parsed: $DB"
+
+# Compare only the executable and argv[0:2]. Translate embedded newlines to a non-path byte in
+# the same pass as the argument separators, so an argument cannot masquerade as two arguments.
+match_pid() {
+	arg0=; arg1=
+	[ -r "/proc/$1/cmdline" ] || return 1
+	exe=$(readlink "/proc/$1/exe" 2>/dev/null) || exe=
+	args=$(tr '\000\n' '\n\001' 2>/dev/null <"/proc/$1/cmdline" | awk 'NR <= 2 {print} NR==2 {exit}')
+	arg0=${args%%"$NL"*}
+	arg1=
+	case "$args" in *"$NL"*) arg1=${args#*"$NL"} ;; esac
+	for program in $CORE_PROGRAMS; do
+		if [ "$exe" = "$ROOT$program" ] || [ "$arg0" = "$ROOT$program" ]; then return 0; fi
+		if [ "$arg1" = "$ROOT$program" ]; then
+			for interp in $INTERPRETERS; do [ "${arg0##*/}" != "$interp" ] || return 0; done
+		fi
+	done
+	return 1
+}
+scan_procs() {
+	PROCS=
+	[ "$MODE" != image ] || return 0
+	for procdir in /proc/[0-9]*; do
+		pid=${procdir##*/}
+		case "$pid" in 1|"$$"|"$PPID") continue ;; esac
+		if match_pid "$pid"; then PROCS="$PROCS$program $pid$NL"
+		fi
+	done
+}
+collect() {
+	PKGREC=; FILES=; FIRST=; BOOT=; SVCREC=; FIRST_PRESENT=0; FIRST_LISTED=0
+	N_PACKAGES=0; N_PRESENT=0; N_REMAIN=0
+	for pkg in $PKGS; do
+		list=$LISTDIR/$pkg.list
+		state=absent; listed=0; existing=0
+		if exists "$list"; then
+			regular "$list" || die "list unreadable: $list"
+			line=0
+			# Shell read discards NUL. Check the byte stream as well as each parsed pathname.
+			invalid_line=$({ tr '\000' '\001' <"$list" || printf '\001\n'; } |
+				awk '/[[:cntrl:]]/ && !bad {print NR; bad=1}') || die 'cannot check package list'
+			if [ -n "$invalid_line" ]; then bad "invalid $list line $invalid_line"; fi
+			while IFS= read -r p || [ -n "$p" ]; do
+				line=$((line+1))
+				if ! valid_path "$p"; then bad "invalid $list line $line"; continue; fi
+				FILES="$FILES$p$NL"
+				case "$p" in /etc/uci-defaults/*)
+					FIRST_LISTED=$((FIRST_LISTED+1))
+					if exists "$ROOT$p"; then FIRST="$FIRST$p$NL"; FIRST_PRESENT=$((FIRST_PRESENT+1)); fi
+					continue ;;
+				esac
+				listed=$((listed+1))
+				if exists "$ROOT$p"; then existing=$((existing+1)); fi
+			done <"$list"
+			N_PACKAGES=$((N_PACKAGES+1))
+			if [ "$existing" = 0 ]; then state=removed
+			elif [ "$existing" = "$listed" ]; then state=present; N_PRESENT=$((N_PRESENT+1))
+			else state=partial
+			fi
+			N_REMAIN=$((N_REMAIN+existing))
+		fi
+		PKGREC="$PKGREC$pkg $state $existing/$listed$NL"
+	done
+	for svc in $SVCS; do
+		init=no; boot=no
+		if exists "$ROOT/etc/init.d/$svc"; then init=yes; fi
+		for entry in "$ROOT"/etc/rc.d/[SK][0-9][0-9]"$svc"; do
+			exists "$entry" || continue
+			name=${entry##*/}
+			BOOT="$BOOT$name$NL"
+			case "$name" in S*) boot=yes ;; esac
+		done
+		SVCREC="${SVCREC}svc $svc init=$init boot=$boot$NL"
+	done
+	scan_procs
+}
+# A boot link says nothing about current activity. Query only the named service.
+service_state() (
+	[ "$MODE" != image ] || exit 0
+	rc=0
+	procd_state "$1" || rc=$?
+	[ "$rc" = 1 ] || exit "$rc"
+	# Some scripts start workers outside procd. Recheck their identity before
+	# trusting an earlier scan. Auxiliary programs do not imply a parent stop.
+	while read -r path number; do
+		case "$1:$path" in
+		gl-cloud:/usr/bin/gl-cloud|gl-alarm:/usr/bin/alarm_event_report|rtty:/usr/sbin/rtty|mptun:/usr/bin/mptun)
+			if match_pid "$number" && [ "$program" = "$path" ]; then exit 0; fi ;;
+		esac
+	done <<END
+$PROCS
+END
+	exit 1
+)
+
+# Allow asynchronous procd shutdown to settle. Core processes outside
+# procd still have the exact-match fallback.
+stopped() (
+	for attempt in 1 2 3; do
+		rc=0
+		procd_state "$1" || rc=$?
+		case "$rc" in 1) exit 0 ;; 0|3) ;; *) exit 1 ;; esac
+		[ "$attempt" = 3 ] || sleep 1 || exit 1
+	done
+	exit 1
+)
+verify() {
+	runtime_only=0
+	count=0
+	while read -r pkg st fraction; do
+		case "$st" in present|partial) printf 'FOUND pkg %s %s %s\n' "$pkg" "$st" "$fraction"; count=$((count+1));; esac
+	done <<END
+$PKGREC
+END
+	for p in $CORE_PROGRAMS; do
+		if exists "$ROOT$p"; then printf 'FOUND file %s\n' "$p"; count=$((count+1)); fi
+	done
+	while IFS= read -r p; do
+		[ -n "$p" ] || continue
+		printf 'FOUND firstboot %s\n' "$p"; count=$((count+1))
+	done <<END
+$FIRST
+END
+	for p in $EXTRA_PATHS; do
+		if exists "$ROOT$p"; then printf 'FOUND extra %s\n' "$p"; count=$((count+1)); fi
+	done
+	while IFS= read -r name; do
+		case "$name" in S*|K*) printf 'FOUND boot %s %s\n' "${name#???}" "$name"; count=$((count+1));; esac
+	done <<END
+$BOOT
+END
+	while read -r prog pid; do
+		[ -n "$prog" ] || continue
+		printf 'FOUND proc %s pid=%s\n' "$prog" "$pid"; count=$((count+1))
+	done <<END
+$PROCS
+END
+	if [ "$count" = 0 ] && [ "$MODE" != image ]; then
+		# With nothing left to remove, a failed query must never start a
+		# new transaction. Inspect every service so a conflict wins over a retry.
+		boot_result=8
+		for service in $SVCS; do
+			runtime=0
+			procd_state "$service" || runtime=$?
+			[ "$runtime" != 1 ] || continue
+			[ "$runtime" = 3 ] || boot_result=4
+			printf 'FOUND runtime %s\n' "$service"
+			count=$((count+1))
+		done
+		if [ "$count" != 0 ]; then
+			case "${1:-}" in
+			boot|base) return "$boot_result" ;;
+			dashboard) [ "$boot_result" != 8 ] || runtime_only=1 ;;
+			esac
+		fi
+	fi
+	if [ "${1:-}" != base ]; then
+		case "$(cron_state)" in
+		absent|parked) ;;
+		*) runtime_only=0; printf 'FOUND cron aw_arp_scan\n'; count=$((count+1)) ;;
+		esac
+	fi
+	[ "$runtime_only" = 0 ] || return 8
+	if [ "$count" != 0 ]; then printf 'verify failed %s\n' "$count"; return 1; fi
+	if [ "$N_PACKAGES" = 0 ]; then printf 'verify clean none-applicable\n'; else printf 'verify clean\n'; fi
+}
+# Dashboard verification repeats a complete read only on transient runtime evidence.
+# Keep the writer lock through the second snapshot. Never retry a mutation.
+verify_final() {
+	if [ "${FYGC_CORE_ONLY:-0}" != 1 ]; then verify; return $?; fi
+	verification_rc=0
+	verification=$(verify dashboard) || verification_rc=$?
+	if [ "$verification_rc" = 8 ]; then
+		sleep 1 || return 3
+		collect
+		[ "$INVALID" = 0 ] || return 3
+		verify dashboard
+		return $?
+	fi
+	printf '%s\n' "$verification"
+	return "$verification_rc"
+}
+# A stopped server will read the validated configuration at its next start.
+# Keep a failed reload distinct from pidof's no-process result.
+reload_if_running() {
+	if purge_tool pidof nginx >/dev/null 2>&1; then
+		purge_tool nginx -s reload
+	else
+		[ "$?" = 1 ]
+	fi
+}
+purge_tool() {
+	[ "$MODE" = live ] || return 1
+	"$@" 9<&-
+}
+purge_refuse() { printf 'check purge refuse %s\n' "$1"; exit 4; }
+purge() (
+	[ -n "$PACKAGE_DIGEST" ] && [ "$INVALID" = 0 ] || purge_refuse package
+	! exists "$ROOT/sysupgrade.tgz" || purge_refuse upgrade
+	safe_parent || preparable_parent || purge_refuse permissions
+	case "$PHASE" in
+	none)
+		[ "$N_PACKAGES" -gt 0 ] && [ "$N_PACKAGES" = "$N_PRESENT" ] || purge_refuse partial
+		current=stock ;;
+	removed)
+		check_recovery
+		[ "$OLD_OPTIONS" = core ] || purge_refuse recovery
+		if [ "$RECOVERY_REVIEW" = 1 ]; then
+			# Only registration from the signed same-version cache can leave
+			# a sealed duplicate unresolved. No restore, upgrade or deletion.
+			[ "$CMD" = update ] && [ "$offline" = 1 ] && [ "$MISSING_SOURCE" = 0 ] &&
+				[ -n "$OLD_DIGEST" ] && grep -q "^D$TAB" "$MAN" || purge_refuse recovery
+			check_archive
+		fi
+		verify_final >/dev/null || purge_refuse verify
+		current=removed ;;
+	*) purge_refuse transaction ;;
+	esac
+	[ "$DRY" = 1 ] || [ "$current" = "${purge_state:-}" ] || purge_refuse state
+	# Keep Settings may retain the exact payload without retaining its registration.
+	registration=$(registration_count) || purge_refuse database
+	if [ "$CMD" = update ] && [ "$offline" = 1 ] && [ "$registration" != 0 ]; then exit 4; fi
+	# Without an owner APK can preserve the old config and write the replacement to
+	# .apk-new. Recover the exact installed version before authorizing a newer one.
+	if [ "$PM" = apk ] && [ "$registration" = 0 ] && [ "$offline" = 0 ]; then
+		case "$CMD" in
+		update|preferences) update_failure 4 'APK registration missing. Run gl-fygc-helper register-local and check status before updating.' ;;
+		esac
+	fi
+	case "$registration" in
+	0) ! exists "$LISTDIR/gl-fygc-helper.list" || purge_refuse stale-registration ;;
+	1)
+		if [ "$PM" = opkg ]; then
+			list=$LISTDIR/gl-fygc-helper.list
+			safe_file "$list" && regular "$list" || purge_refuse ownership
+			owned=$(cat "$list") || purge_refuse ownership
+			purge_tool opkg --noaction remove gl-fygc-helper >/dev/null || purge_refuse package
+		else
+			listing=$(purge_tool apk --no-network info -L gl-fygc-helper) || purge_refuse ownership
+			owned=$(printf '%s\n' "$listing" | awk 'NR>1 && NF {print "/" $0}')
+			plan=$(purge_tool apk --no-network --simulate del gl-fygc-helper) || purge_refuse package
+			printf '%s\n' "$plan" | awk '
+				/^\(1\/1\) Purging gl-fygc-helper \([^()]+\)$/ {n++;next}
+				/^OK: / {next} {exit 1} END {if(n!=1)exit 1}' || purge_refuse transaction
+		fi
+		printf '%s\n' "$owned" | awk -v paths="$plugin_files$NL$plugin_link$NL$plugin_engine" '
+			BEGIN{n=split(paths,p,"\n");for(i=1;i<=n;i++)wanted[p[i]]=1}
+			!($0 in wanted) || seen[$0]++ {exit 1} END{if(NR!=n)exit 1}' || purge_refuse ownership ;;
+	*) purge_refuse database ;;
+	esac
+	# A partial installation alone is never authority to delete. Require the
+	# receipt from this exact engine, package registration and confirmation.
+	engine=$ROOT$plugin_engine
+	ticket=$engine.purging
+	conf=$ROOT/etc/nginx/gl-conf.d/fygc.conf
+	off=$conf.fygc-off
+	disabled=$conf.fygc-disabled
+	quarantined=0
+	if exists "$disabled"; then
+		[ "$CMD" = purge ] && ! exists "$conf" && ! exists "$off" &&
+			! exists "$IMAGE/etc/nginx/gl-conf.d/fygc.conf.fygc-disabled" &&
+			package_file_ok "$disabled" /etc/nginx/gl-conf.d/fygc.conf || purge_refuse conflict
+		quarantined=1
+	fi
+	single_file "$engine" && ! exists "$IMAGE$plugin_engine" &&
+		! exists "$IMAGE$plugin_link" && ! exists "$IMAGE$plugin_engine.purging" ||
+		purge_refuse files
+	sum=$(sha256sum <"$engine") || purge_refuse hashes
+	intent="FYGC $PM $registration $current ${sum%% *}"
+	resume=0
+	if exists "$ticket"; then
+		single_file "$ticket" && [ "$(mode_of "$ticket")" = 0600 ] &&
+			printf '%s\n' "$intent" | cmp -s "$ticket" - || purge_refuse receipt
+		resume=1
+	fi
+	safe_dir "$ROOT/etc/rc.d" || purge_refuse startup
+	if exists "$ROOT$plugin_link"; then
+		package_link_ok || purge_refuse startup
+	else
+		[ "$resume" = 1 ] || purge_refuse startup
+	fi
+	if exists "$off"; then
+		[ "$resume" = 1 ] && [ "$registration" = 0 ] && ! exists "$conf" || purge_refuse conflict
+	fi
+	# The list and each corresponding hash are fixed at package build time.
+	# No path from a receipt or package database is passed to rm.
+	# shellcheck disable=SC2086
+	set -- $PACKAGE_DIGEST
+	for file in $plugin_files; do
+		[ "$#" -gt 0 ] && ! exists "$IMAGE$file" && safe_file "$ROOT$file" || purge_refuse files
+		path=$ROOT$file
+		if [ "$path" = "$conf" ] && exists "$off"; then path=$off; fi
+		if [ "$path" = "$conf" ] && [ "$quarantined" = 1 ]; then path=$disabled; fi
+		if exists "$path"; then
+			single_file "$path" && value=$(sha256sum <"$path") &&
+				[ "${value%% *}" = "$1" ] || purge_refuse changed
+		else
+			[ "$resume" = 1 ] || purge_refuse files
+		fi
+		shift
+	done
+	[ "$#" = 0 ] || purge_refuse hashes
+	purge_tool nginx -t >/dev/null 2>&1 || purge_refuse nginx
+	if [ "$CMD" = update ]; then
+		[ "$resume" = 0 ] && ! exists "$CLEAN" || purge_refuse recovery
+		exit 0
+	fi
+	read_preferences && [ "$advisory" != repair ] || purge_refuse preferences
+	cache_safe || purge_refuse cache
+	action "purge FYGC only, cloud state $current"
+	if exists "$CACHE"; then action 'remove offline installer cache'; fi
+	if [ "$update_mode" != manual ]; then action 'stop FYGC update checks and remove preferences'; fi
+	if [ "$current" = removed ]; then
+		action 'keep private recovery data. A firmware upgrade or reinstall may bring GoodCloud back.'
+	fi
+	if [ "$quarantined" = 1 ]; then action 'remove disabled FYGC dashboard configuration'; fi
+	for file in $plugin_files "$plugin_link" "$plugin_engine"; do action "uninstall $file"; done
+	[ "$DRY" = 0 ] || exit 0
+	if [ "$resume" = 0 ]; then
+		(set -C; printf '%s\n' "$intent" >"$ticket") && sync || die 'cannot record uninstall'
+	fi
+	# Keep the worker, consent and recovery cache intact if detach fails.
+	moved=0
+	if [ "$registration" = 0 ]; then
+		# Stop injecting the dashboard script before removing its handler.
+		if exists "$conf"; then
+			mv "$conf" "$off" || die 'cannot detach dashboard'
+			moved=1
+		fi
+		if ! purge_tool nginx -t || ! reload_if_running; then
+			if [ "$moved" = 1 ]; then mv "$off" "$conf" || die 'cannot recover dashboard'; fi
+			if [ "$resume" = 0 ]; then rm "$ticket" || die 'cannot clear uninstall receipt'; fi
+			die 'dashboard reload failed'
+		fi
+	fi
+	if ! stop_updates; then
+		# A new uninstall still has a complete payload. Restore its dashboard
+		# for retry, never re-enable a quarantined or partial installation.
+		if [ "$moved" = 1 ] && [ "$resume" = 0 ]; then
+			mv "$off" "$conf" && purge_tool nginx -t && reload_if_running ||
+				die 'cannot recover dashboard after update worker failure'
+			rm "$ticket" || die 'cannot clear uninstall receipt'
+		fi
+		die 'cannot disable scheduled checks'
+	fi
+	clear_cache || die 'cannot clear offline installer cache'
+	if [ "$registration" = 1 ] && [ "$quarantined" = 1 ]; then
+		rm "$disabled" || die 'cannot remove disabled dashboard'
+	fi
+	manager_rc=0
+	if [ "$registration" = 1 ]; then
+		# The RPC reader can disappear during removal. Keep the manager and its hooks off that pipe.
+		case "$PM" in
+		opkg) purge_tool opkg remove gl-fygc-helper ;;
+		apk) purge_tool apk --no-network del gl-fygc-helper ;;
+		esac >/dev/null 2>&1 || manager_rc=$?
+	else
+		# Preserve the verified quarantine for retry if reloading fails.
+		if [ "$quarantined" = 1 ]; then rm "$disabled" || die 'cannot remove disabled dashboard'; fi
+		rm -f "$off" "$ROOT$plugin_link" || die 'cannot remove startup link'
+		for file in $plugin_files; do
+			[ "$ROOT$file" = "$conf" ] || rm -f "$ROOT$file" || die 'cannot remove helper file'
+		done
+		rm "$engine" || die 'cannot remove helper'
+	fi
+	# A script can fail after native removal, or a manager can report success with files left.
+	# Require a readable, populated database even when the original package was unregistered.
+	safe_file "$DB" && regular "$DB" &&
+		awk -v pm="$PM" '(pm=="opkg" && /^Package: [^ ]/) || (pm=="apk" && /^P:[^ ]/) {seen=1}
+			END{exit !seen}' "$DB" &&
+		remaining=$(registration_count) && [ "$remaining" = 0 ] || die 'package removal unconfirmed'
+	for file in $plugin_files "$plugin_link" "$plugin_engine"; do
+		safe_dir "${ROOT}${file%/*}" && ! exists "$ROOT$file" || die 'incomplete plugin removal'
+	done
+	for path in "$LISTDIR/gl-fygc-helper.list" "$disabled" "$off" "$PREF" "$CACHE"; do
+		safe_dir "${path%/*}" && ! exists "$path" || die 'incomplete plugin cleanup'
+	done
+	purge_tool nginx -t >/dev/null 2>&1 || die 'dashboard validation failed'
+	if [ "$manager_rc" != 0 ]; then
+		# Retry an uncertain post-remove reload without starting a stopped dashboard.
+		reload_if_running >/dev/null 2>&1 || die 'dashboard reload failed'
+	fi
+	rm "$ticket" || die 'cannot clear uninstall receipt'
+	if [ "$manager_rc" != 0 ]; then
+		printf 'package manager returned %s, verified FYGC removal independently\n' "$manager_rc" >&2
+	fi
+	printf 'purge done\n'
+)
+update_failure() {
+	printf 'gl-fygc-helper: %s\n' "$2" >&2
+	exit "$1"
+}
+finish_install() {
+	if [ "$offline" = 0 ]; then finish_check "$next" "$stamp" "$warning"
+	elif [ "$update_mode" = manual ]; then rm "$PREF" && sync
+	else save_preferences "$update_mode" "$latest" "$published" "$advisory" "$checked"
+	fi
+}
+install_update() (
+	# Reuse the same state, ownership, file digest and recovery checks as deletion.
+	update_idle || exit 9
+	package_ok || exit 15
+	if [ "$scheduled" = 1 ] && [ "$update_mode" = notify ]; then
+		# Metadata needs no uninstall simulation. Keep the package integrity,
+		# stable phase, directory safety and concurrent operation guards.
+		! exists "$ROOT$plugin_engine.purging" || exit 4
+		safe_parent || preparable_parent || exit 4
+		summary=$("$verifier" "$VERSION" "$fmt" inspect) || exit 14
+		read -r outcome candidate stamp warning <<END
+$summary
+END
+		case "$outcome" in current|available) ;; *) exit 14 ;; esac
+		record_check "$candidate" "$stamp" "$warning" || exit 14
+		exit 0
+	fi
+	if [ "$offline" != 2 ]; then dashboard_dirs || update_failure 4 'unsafe dashboard directory'; fi
+	purge >/dev/null || exit 4
+	if [ "$offline" = 2 ]; then
+		# Initial installer passes its private staging directory as cwd.
+		exact_dir "$(pwd -P)" drwx------ && cache_pair "$VERSION" || exit 14
+		exit 0
+	fi
+	grep -q 'FLOCK.*WRITE' /proc/$$/fdinfo/9 || update_failure 14 'cannot verify installer lock'
+	stage=$(mktemp -d /tmp/fygc-update.XXXXXX) || update_failure 14 'cannot stage update'
+	trap 'if [ -d "$stage/keys" ]; then rm -f "$stage/keys/fygc.pub"; rmdir "$stage/keys"; fi
+		rm -f "$stage/engine.sha256" "$stage/release" "$stage/release.sig" "$stage/payload.ipk" "$stage/payload.apk"; rmdir "$stage"' EXIT
+	trap 'exit 14' HUP INT TERM
+	cd "$stage" || exit 14
+	if [ "$offline" = 1 ]; then
+		cache_safe && cache_space 0 || exit 14
+		previous=$(sha256sum <"$ROOT$plugin_engine") || exit 14
+		for name in release release.sig "payload.$fmt"; do
+			cat "$CACHE/$name" >"$name" || exit 14
+		done
+		next=$VERSION
+		check=exact
+		result=$("$verifier" "$VERSION" "$fmt" exact) || exit 14
+		stamp=$(awk 'NR==3 {print $2}' release) || exit 14
+	else
+		check=package
+		result=$("$verifier" "$VERSION" "$fmt" fetch) || update_failure 14 'cannot verify release'
+		# fetch validated the signature and canonical serialization. Publish
+		# only typed fields, never release-supplied text or links.
+		stamp=$(awk 'NR==3 {print $2}' release) || exit 14
+		warning=$(awk 'END{print NR==6 ? "firmware" : "-"}' release) || exit 14
+		record_check "${result#* }" "$stamp" "$warning" || exit 14
+		case "$result" in
+		"current $VERSION") printf '%s\n' "$result"; exit 0 ;;
+		"verified "*) next=${result#verified } ;;
+		*) update_failure 14 'invalid release response' ;;
+		esac
+	fi
+	file=$stage/payload.$fmt
+	case "$PM" in
+	opkg) set -- opkg install "$file"
+		opkg --noaction install "$file" 9<&- >/dev/null || update_failure 14 'IPK preflight failed' ;;
+	apk)
+		set -- apk --no-network
+		if [ -n "$APK_KEY" ]; then
+			mkdir "$stage/keys" && printf '%s\n' "$APK_KEY" >"$stage/keys/fygc.pub" || exit 14
+			set -- "$@" --keys-dir "$stage/keys"
+		fi
+		plan=$("$@" --simulate add "$file" 9<&-) || update_failure 14 'APK preflight failed'
+		printf '%s\n' "$plan" | awk -v v="$next-r1" '
+			/^\(1\/1\) (Installing|Upgrading) gl-fygc-helper \(/ {
+				if ($NF==v ")" || $NF=="(" v ")") {n++;next}
+			}
+			/^OK: / {next} {exit 1} END {if(n!=1)exit 1}' || update_failure 14 'unexpected APK transaction'
+		set -- "$@" add "$file" ;;
+	esac
+	[ "$("$verifier" "$VERSION" "$fmt" "$check")" = "$result" ] || exit 14
+	update_idle || exit 9
+	if [ "$fmt" = apk ] && [ "$offline" = 0 ]; then
+		[ "$(registration_count)" = 1 ] || update_failure 4 'APK registration changed'
+	fi
+	dashboard_dirs || update_failure 4 'unsafe dashboard directory'
+	# An interrupted installer must not be retried silently on the next tick.
+	if [ "$offline" = 1 ]; then
+		now=$(date +%s) || exit 15
+		case "$now" in *[!0-9]*|0*) exit 15 ;; esac
+		[ "${#now}" = 10 ] && save_preferences "$update_mode" "$next" "$stamp" repair "$now" || exit 15
+	else
+		record_check "$next" "$stamp" repair && sync || exit 15
+	fi
+	if ! update_idle; then
+		finish_install || exit 15
+		exit 9
+	fi
+	if ! dashboard_dirs; then
+		finish_install || exit 15
+		update_failure 4 'unsafe dashboard directory'
+	fi
+	trap 'exit 16' HUP INT TERM
+	# Keep the writer lock here. The packaged hook returns its engine hash through the private
+	# staging directory. Do not execute an unidentified or partially installed replacement.
+	exec 8>engine.sha256
+	rc=0
+	(exec "$@" 8>&- 9<&- >/dev/null) || rc=$?
+	exec 8>&-
+	package_file_ok "$ROOT$plugin_engine" "$plugin_engine" &&
+		sum=$(sha256sum <"$ROOT$plugin_engine") &&
+		single_file "$stage/engine.sha256" &&
+		printf '%s\n' "${sum%% *}" | cmp -s - "$stage/engine.sha256" || {
+		guard_ui receipt >/dev/null || :
+		update_failure 16 'installed engine mismatch'
+	}
+	# Quarantine may rename files only on safe parents. A valid configuration needs no such write.
+	if ! "$plugin_engine" verify-package; then
+		"$plugin_engine" guard-ui >/dev/null || :
+		update_failure 16 'package files do not match'
+	fi
+	if ! [ -s "$ROOT/www/gl_home.html" ] || ! regular "$ROOT/www/gl_home.html" ||
+		! [ -s "$ROOT/usr/share/gl-ngx/oui-access.lua" ] || ! regular "$ROOT/usr/share/gl-ngx/oui-access.lua" ||
+		! purge_tool nginx -t >/dev/null 2>&1; then
+		"$plugin_engine" guard-ui >/dev/null || :
+		update_failure 16 'dashboard validation failed'
+	fi
+	[ "$rc" = 0 ] || update_failure 16 'package installation failed'
+	# The replacement reads state without taking the dashboard lock held by this process.
+	after=$(FYGC_CORE_ONLY=0 "$plugin_engine" status) || update_failure 16 'update status unavailable'
+	[ "${after%%"$NL"*}" = "gl-fygc-helper $next" ] &&
+		[ "${after##*"$NL"}" = "state $purge_state" ] || update_failure 16 'update verification failed'
+	if [ "$purge_state" = removed ]; then
+		FYGC_CORE_ONLY=0 "$plugin_engine" verify >/dev/null || update_failure 16 'removal verification failed'
+	fi
+	if [ "$offline" = 1 ]; then
+		case "$PM" in
+		opkg) installed=$(opkg list-installed gl-fygc-helper 9<&-) || exit 16
+			[ "$installed" = "gl-fygc-helper - $VERSION-1" ] || exit 16 ;;
+		apk) installed=$(apk --no-network list --installed gl-fygc-helper 9<&-) || exit 16
+			case "$installed" in "gl-fygc-helper-$VERSION-r1 "*) ;; *) exit 16 ;; esac ;;
+		esac
+	fi
+	if [ "$offline" != 1 ] || [ "$previous" != "$sum" ]; then
+		reload_if_running >/dev/null 2>&1 || update_failure 16 'dashboard reload failed'
+	fi
+	finish_install || exit 16
+	if [ "$offline" = 0 ]; then
+		case "$fmt" in ipk) other=apk ;; apk) other=ipk ;; esac
+		if ! "$verifier" "$next" "$other" companion >/dev/null || ! cache_pair "$next"; then
+			logger -t gl-fygc-helper 'Offline installer cache unavailable' || :
+		fi
+	fi
+	printf 'installed %s\n' "$next"
+)
+
+collect
+if [ "$CMD" = preferences ]; then set_preferences; exit $?; fi
+if [ "$CMD" = update ]; then
+	if [ "$offline" = 1 ]; then
+		# No package manager or dashboard operation on an ordinary registered boot.
+		count=$(registration_count) || exit 4
+		case "$count" in 0) ;; 1) exit 0 ;; *) exit 4 ;; esac
+		exists "$CACHE/release.sig" || exit 0
+		# Wait for GL's normal startup. Never validate or launch nginx at S11.
+		pidof nginx >/dev/null || exit 9
+		if pidof opkg >/dev/null || pidof apk >/dev/null; then exit 9; fi
+	fi
+	if [ "$scheduled" = 1 ] || [ "$offline" != 0 ]; then
+		case "$PHASE" in none) purge_state=stock ;; removed) purge_state=removed ;; *) exit 4 ;; esac
+	fi
+	install_update; exit $?
+fi
+if [ "$CMD" = purge ]; then purge; exit $?; fi
+BOUND=no
+MESH=unknown
+HW=unknown
+if exists "$ROOT/etc/config/gl-cloud"; then
+	safe_file "$ROOT/etc/config/gl-cloud" || die 'unsafe cloud config'
+	grep -q 'option[[:space:]][[:space:]]*bindtime' "$ROOT/etc/config/gl-cloud"
+	case $? in 0) BOUND=yes ;; 1) ;; *) die 'cloud config unreadable' ;; esac
+fi
+# A switch with an empty main section has no assignment. Consume the section privately. Append a
+# status record so a failed show cannot pass by emitting a valid header before it fails.
+empty_switch_section() {
+	{ if uc show 'switch-button.@main[0]'; then printf 'ok\n'; else printf 'error\n'; fi; } |
+		tr '\000' '!' | awk '
+			NR == 1 && /^switch-button\.([A-Za-z0-9_]+|@main\[0\])=main$/ { header=1 }
+			NR == 2 && $0 == "ok" { success=1 }
+			END { exit !(NR == 2 && header && success) }
+		'
+}
+read_control() {
+	CVAL=
+	if CVAL=$(uc get "$1"); then return 0; fi
+	pkgname=${1%%.*}
+	if exists "$ROOT/etc/config/$pkgname"; then
+		if [ "$1" = 'switch-button.@main[0].func' ] && empty_switch_section; then
+			CVAL=
+			return 0
+		fi
+		case "$CMD" in prepare|remove|reapply) bad "cannot read control $1" ;; esac
+		return 1
+	fi
+	return 0
+}
+if [ "$HAS_UCI" = 1 ]; then
+	for cfg in gl-mesh switch-button; do safe_file "$ROOT/etc/config/$cfg" || die 'unsafe control config'; done
+	if read_control 'gl-mesh.@base[0].enabled'; then
+		if [ "$CVAL" = 1 ]; then MESH=on; else MESH=off; fi
+	fi
+	if read_control 'switch-button.@main[0].func'; then
+		if [ "$CVAL" = GoodPAS ]; then HW=goodpas; else HW=other; fi
+	fi
+fi
+case "$CMD" in
+verify) [ "$INVALID" = 0 ] || exit 3; verify_final; exit $? ;;
+status)
+	[ "$INVALID" = 0 ] || exit 3
+	printf 'gl-fygc-helper %s\nroot %s %s\nfirmware %s\npackage-manager %s\n' "$VERSION" "${ROOT:-/}" "$MODE" "$FW" "$PM"
+	while read -r line; do [ -z "$line" ] || printf 'pkg %s\n' "$line"; done <<END
+$PKGREC
+END
+	printf 'firstboot %s/%s\n%s' "$FIRST_PRESENT" "$FIRST_LISTED" "$SVCREC"
+	if [ "$MODE" = image ]; then printf 'proc skipped image-mode\n'
+	elif [ -z "$PROCS" ]; then printf 'proc none\n'
+	else
+		while read -r prog pid; do [ -z "$prog" ] || printf 'proc %s pid=%s\n' "$prog" "$pid"; done <<END
+$PROCS
+END
+	fi
+	if [ "$MODE" = image ]; then printf 'switch skipped image-mode\n'
+	elif [ "$HAS_UCI" = 0 ]; then printf 'switch skipped no-uci\n'
+	else
+		for sw in $SWITCHES; do
+			val=$(uc get "$sw") || val=
+			case "$val" in 0) res=0 ;; 1) res=1 ;; '') res='unset' ;; *) res=other ;; esac
+			printf 'switch %s %s\n' "$sw" "$res"
+		done
+	fi
+	printf 'bound %s\nmesh %s\nhwswitch %s\nfygc %s\n' "$BOUND" "$MESH" "$HW" "$PHASE"
+	[ -z "$DEPREC" ] || printf '%s\n' "$DEPREC"
+	if [ "$N_PACKAGES" = 0 ]; then aggregate=none
+	elif [ "$N_REMAIN" = 0 ] && [ -z "$PROCS" ]; then
+		if [ -n "$BOOT" ]; then aggregate=partial; else aggregate=removed; fi
+	elif [ "$N_PRESENT" = "$N_PACKAGES" ]; then aggregate=stock
+	else aggregate=partial; fi
+	if [ "$aggregate" = removed ]; then
+		case "$(cron_state)" in absent|parked) ;; *) printf 'cron aw_arp_scan unresolved\n'; aggregate=partial ;; esac
+	fi
+	if [ "$aggregate" = stock ] && preparable_parent; then printf 'preparation required\n'; fi
+	if [ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$PHASE" = removed ] && [ "$aggregate" = removed ]; then
+		check_recovery
+		[ "$RECOVERY_REVIEW" = 0 ] || printf 'recovery review\n'
+	fi
+	if [ -n "$PACKAGE_DIGEST" ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ]; then
+		printf 'purge supported\n'
+		if [ -n "$UPDATE_DIGEST" ]; then
+			printf 'update supported\n'
+			preferences_status || exit 17
+		fi
+	fi
+	offline_status || die 'cannot check native registration'
+	printf 'state %s\n' "$aggregate"; exit 0 ;;
+esac
+
+if [ "$CMD" = reapply ]; then
+	[ "$INVALID" = 0 ] || exit 3
+	# Even a clean payload needs the one-time repair before the journal can be secured.
+	if [ "$REPAIR_PARENT" = 0 ]; then
+		result=0
+		verify boot >/dev/null || result=$?
+		if [ "$result" = 0 ]; then boot_temps clean || die 'cannot clear boot temporary'; fi
+		# Only actual payload, links or processes warrant a removal pass.
+		if [ "$result" = 0 ] && [ "$PHASE" = removing ]; then
+			# All payload changes completed before the interruption.
+			OPTIONS=$OLD_OPTIONS
+			write_state removed >/dev/null
+			printf 'reapplied\n'
+			exit 0
+		fi
+		[ "$result" = 1 ] || exit "$result"
+	fi
+fi
+
+remove() {
+REFUSALS=0
+CONFIRMS=0
+refuse() { printf 'check %s refuse %s\n' "$1" "$2"; REFUSALS=1; }
+confirm() {
+	# Preparation exits before removal. A later removal must obtain its own consent.
+	if [ "$CMD" = prepare ]; then
+		printf 'check %s removal-confirmation-required\n' "$1"
+	elif [ "$YES" = 0 ]; then
+		printf 'check %s confirm\n' "$1"
+		printf 'Cloud access will be lost. An active mesh or binding can block automatic removal after a firmware upgrade. Preview only with gl-fygc-helper remove --yes --dry-run.\n'
+		CONFIRMS=1
+	fi
+}
+if [ "$PHASE" = restoring ]; then bad 'restore in progress'; fi
+if [ "$PHASE" != none ] && [ "$CMD" != reapply ]; then validate_manifest; check_digest; fi
+imfw=
+safe_file "$IMAGE/etc/glversion" && regular "$IMAGE/etc/glversion" &&
+	{ IFS= read -r imfw <"$IMAGE/etc/glversion" || :; }
+[ -n "$imfw" ] || bad 'image firmware version unavailable'
+if [ "$DRY" = 0 ] || [ "$CMD" = prepare ]; then
+	[ "$HAS_UCI" = 1 ] || bad 'uci unavailable'
+	command -v sha256sum >/dev/null || bad 'sha256sum unavailable'
+fi
+while read -r tag dep needs base; do
+	[ -z "$tag" ] || refuse dependent "$dep $needs $base"
+done <<END
+$DEPREC
+END
+control_check() {
+	if [ "$MODE" = image ]; then printf 'check %s skipped image-mode\n' "$1"
+	elif [ "$HAS_UCI" = 1 ] && read_control "$2" && [ "$CVAL" = 1 ]; then refuse "$1" enabled; fi
+}
+for sw in $SWITCHES; do
+	file=$ROOT/etc/config/${sw%%.*}
+	safe_file "$file" && { ! exists "$file" || single_file "$file"; } || bad 'unsafe switch config'
+done
+control_check goodpas mptun.global.enable
+control_check s2s gl_s2s.global.enable
+if [ "$MODE" = image ]; then printf 'check hwswitch skipped image-mode\ncheck mesh skipped image-mode\n'
+elif [ "$HW" = goodpas ]; then refuse hwswitch assigned; fi
+[ "$BOUND" != yes ] || confirm bound
+[ "$MESH" != on ] || confirm mesh
+for svc in $SVCS; do
+	safe_file "$ROOT/etc/init.d/$svc" || bad "unsafe init script $svc"
+done
+safe_dir "$ROOT/etc/rc.d" || bad 'unsafe boot directory'
+while IFS= read -r name; do
+	[ -n "$name" ] || continue
+	target=$(readlink "$ROOT/etc/rc.d/$name") && valid_boot "$name" "$target" || bad "unsafe boot link $name"
+done <<END
+$BOOT
+END
+
+# Derive the source again after stopping services; a writer may have changed a file since preflight.
+classify() {
+	k=F
+	case "$1" in /etc/config/*) k=C; return ;; /etc/uci-defaults/*) k=U ;; esac
+	if [ "$2" = extra ]; then k=X; return; fi
+	if ! regular "$IMAGE$1" || ! same "$ROOT$1" "$IMAGE$1"; then
+		case "$1" in /etc/*) k=C ;; *) k=changed ;; esac
+	fi
+}
+# A private backup must remain owned by the journal writer, including after
+# Keep Settings. Never silently change another owner's data on restore.
+owned_source() (
+	[ "$MODE" != image ] || exit 0
+	attrs=$(ls -ldn "$1") && uid=$(id -u) || exit 1
+	printf '%s\n' "$attrs" | awk -v uid="$uid" 'NR==1 && $3==uid {ok=1} END{exit !ok}'
+)
+pre_file() {
+	if ! safe_file "$ROOT$1" || ! safe_file "$SAVED$1"; then bad "unsafe file $1"; return; fi
+	if exists "$SAVED$1" && ! validate_saved "$1"; then bad "invalid backup $1"; return; fi
+	if [ "$2" != extra ] && ! safe_file "$IMAGE$1"; then bad "unsafe image file $1"; return; fi
+	regular "$ROOT$1" || return 0
+	classify "$1" "$2"
+	[ "$k" != changed ] || refuse changed "$1"
+	case "$k" in C|X) owned_source "$ROOT$1" || refuse owner "$1" ;; esac
+}
+while IFS= read -r p; do [ -z "$p" ] || pre_file "$p" listed; done <<END
+$FILES
+END
+for p in $EXTRA_PATHS; do pre_file "$p" extra; done
+[ "$INVALID" = 0 ] || exit 3
+[ "$REFUSALS" = 0 ] || exit 4
+[ "$CONFIRMS" = 0 ] || exit 5
+# Resolve the entire stop plan before permission repair or journal writes.
+transient=0
+for svc in $SVCS; do
+	[ "$MODE" != image ] || break
+	runtime=0
+	service_state "$svc" || runtime=$?
+	case "$runtime" in
+	0) regular "$ROOT/etc/init.d/$svc" || refuse runtime "$svc" ;;
+	1) ;;
+	3) transient=1; printf 'check runtime unavailable %s\n' "$svc" ;;
+	*) refuse runtime "$svc" ;;
+	esac
+done
+[ "$REFUSALS" = 0 ] || exit 4
+# A dashboard preflight failure precedes journal writes. Keep it distinct from
+# exhausted final verification (8) and ordinary policy refusals (4).
+preflight_unavailable() {
+	[ "$CMD" != reapply ] || exit 8
+	[ "${FYGC_CORE_ONLY:-0}" != 1 ] || exit 11
+	exit 4
+}
+[ "$transient" != 1 ] || preflight_unavailable
+cron_before=$(cron_state) || die 'inconsistent GL schedule'
+case "$cron_before" in
+active|pending)
+	if exists "$ROOT$AW"; then
+		case "$NL$FILES" in *"$NL$AW$NL"*) ;; *) die 'unlisted GL job' ;; esac
+		single_file "$ROOT$AW" && same "$ROOT$AW" "$IMAGE$AW" || die 'modified GL job'
+	else
+		regular "$MAN" && grep -qxF "F$TAB$AW" "$MAN" || die 'unrecorded GL job'
+	fi ;;
+esac
+recover_temps check || die 'unresolved journal temporary'
+if [ "$CMD" = prepare ]; then
+	[ "$N_PACKAGES" -gt 0 ] && [ "$N_PRESENT" = "$N_PACKAGES" ] || die 'stock installation required'
+	(
+		# Pin the original directory, including during a preview. Never follow a replacement.
+		# shellcheck disable=SC3013
+		cd -P "$ROOT/etc" && [ "$(pwd -P)" = "$ROOT/etc" ] && preparable_parent &&
+			[ . -ef /proc/$$/fd/9 ] && [ . -ef "$ROOT/etc" ] || exit 1
+		if [ "$DRY" = 0 ]; then
+			# shellcheck disable=SC3013
+			chmod g-w . && exact_dir "$ROOT/etc" drwxr-xr-x && [ . -ef "$ROOT/etc" ] || exit 1
+		fi
+	) || die 'cannot prepare configuration directory'
+	action 'prepare /etc 0775 -> 0755 (persists after restore)'
+	printf 'While GoodCloud is removed, FYGC may reapply 0755 after a Keep Settings upgrade.\n'
+	exit 0
+fi
+if [ "$CMD" = remove ] && [ "$PHASE" = none ] && [ "$MODE" != image ] && ! safe_parent; then
+	if [ "$N_PACKAGES" -gt 0 ] && [ "$N_PRESENT" = "$N_PACKAGES" ] && preparable_parent; then
+		printf 'check preparation required: review gl-fygc-helper prepare --dry-run\n'
+		exit 12
+	fi
+	die 'unsafe configuration directory permissions'
+fi
+if [ "$REPAIR_PARENT" = 1 ]; then
+	# All refusal and confirmation checks passed. Pin the locked directory,
+	# remove group write only, then return for full revalidation under lock.
+	first_boot_archive || exit 6
+	(
+		# BusyBox ash and dash provide -ef. A missing identity test fails closed.
+		# shellcheck disable=SC3013
+		cd -P "$ROOT/etc" && [ "$(pwd -P)" = "$ROOT/etc" ] &&
+			[ . -ef /proc/$$/fd/9 ] && exact_dir "$ROOT/etc" drwxrwxr-x &&
+			chmod g-w . && exact_dir "$ROOT/etc" drwxr-xr-x
+	) || exit 6
+	exit 7
+fi
+# Upgrade an already completed removal without rewriting the sealed journal.
+if [ "$PHASE" = removed ] && [ "$OPTIONS" = "$OLD_OPTIONS" ] && [ "$cron_before" != absent ]; then
+	result=0
+	verify base >/dev/null || result=$?
+	case "$result" in
+	0)
+		if [ "$CMD" = reapply ]; then boot_temps clean || die 'cannot clear boot temporary'; fi
+		cron_change remove "$cron_before" || die 'cannot clean GL schedule'
+		[ "$DRY" = 1 ] || verify
+		return $? ;;
+	1) ;; # Other payload still needs removal.
+	8) preflight_unavailable ;;
+	*) exit 4 ;;
+	esac
+fi
+if [ "$DRY" = 0 ]; then recover_temps clean || die 'cannot recover journal temporaries'; fi
+
+# Write the original mode before publishing a protected copy. After a crash before publication,
+# the source remains in place. Create new files under the private journal with exclusive names.
+save_copy() {
+	owned_source "$ROOT$1" || die "unsupported backup owner $1"
+	begin_edit
+	dest=$SAVED$2
+	mkdir -p "${dest%/*}" || die 'cannot create saved directory'
+	tmp=$STATE/copy.tmp.$$
+	orig=$(payload_mode "$ROOT$1") || die 'cannot read original mode'
+	size=$(wc -c <"$ROOT$1") || die 'cannot measure original'
+	save_kind=$k; [ "$1" = "$2" ] || save_kind=D
+	(set -C; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$$" "$1" "$2" "$save_kind" "$orig" "$size" >"$STATE/saving.tmp.$$") &&
+		sync && mv "$STATE/saving.tmp.$$" "$STATE/saving" || die 'cannot reserve saved copy'
+	(set -C; : >"$tmp") && cp -p "$ROOT$1" "$tmp" && chmod 600 "$tmp" &&
+		cmp -s "$ROOT$1" "$tmp" || die 'cannot verify saved copy'
+	if old=$(saved_mode "$2"); then [ "$orig" = "$old" ] || die 'conflicting original mode'
+	else printf '%s\t%s\n' "$orig" "$2" >>"$STATE/modes" || die 'cannot save original mode'; fi
+	! exists "$dest" && sync && mv "$tmp" "$dest" && validate_saved "$2" &&
+		cmp -s "$ROOT$1" "$dest" || die 'cannot verify published saved copy'
+	if [ "$save_kind" = D ]; then record "D$TAB$1$TAB$2"; else journal_file "$k" "$1"; fi
+	rm -f "$STATE/saving" || die 'cannot finish saved copy'
+	checkpoint
+}
+hide_file() {
+	p=$1
+	exists "$ROOT$p" || return 0
+	safe_file "$ROOT$p" && safe_file "$SAVED$p" || die 'file changed during removal'
+	if [ "$2" != extra ]; then safe_file "$IMAGE$p" || die 'unsafe recovery source'; fi
+	classify "$p" "$2"
+	[ "$k" != changed ] || die "file changed during removal: $p"
+	if exists "$SAVED$p"; then
+		validate_saved "$p" || die 'invalid existing backup'
+		case "$2" in extra) k=X ;; *) k=C ;; esac
+	fi
+	case "$k" in
+	C|X)
+		owned_source "$ROOT$p" || die "unsupported backup owner $p"
+		label=save
+		if [ "$DRY" = 0 ]; then
+			if ! exists "$SAVED$p"; then save_copy "$p" "$p"
+			elif same "$ROOT$p" "$SAVED$p"; then :
+			elif [ "$2" != extra ] && regular "$IMAGE$p" && same "$ROOT$p" "$IMAGE$p"; then :
+			else
+				case "$DEFAULTS" in *"$NL$p$NL"*) ;; *)
+					i=1
+					while exists "$SAVED$p.fygc-$i"; do
+						validate_saved "$p.fygc-$i" || die 'invalid existing duplicate'
+						same "$ROOT$p" "$SAVED$p.fygc-$i" && break
+						i=$((i+1))
+					done
+					dup=$p.fygc-$i
+					if ! exists "$SAVED$dup"; then save_copy "$p" "$dup"; fi
+					record "D$TAB$p$TAB$dup" ;;
+				esac
+			fi
+		fi ;;
+	U) label=firstboot ;;
+	F) label=hide ;;
+	esac
+	case "$p" in /etc/uci-defaults/*) label=firstboot ;; esac
+	if [ "$DRY" = 0 ]; then journal_file "$k" "$p"; fi
+	# Flush the journal and published backup before unlinking the source.
+	# Staged extras can disappear inside the vendor stop script.
+	case "$DRY/$k" in 0/C|0/X) sync || die 'cannot flush saved copy' ;; esac
+	if [ "$2" != extra ] || [ "${3:-}" = stage ]; then action "$label $p"; fi
+	[ "${3:-}" != stage ] || return 0
+	[ "$DRY" = 1 ] || rm -f "$ROOT$p" || die "cannot hide $p"
+}
+write_state removing
+DEFAULTS=$NL
+# The cloud stop script can unlink generated configurations. Journal these copies before it runs.
+for p in $EXTRA_PATHS; do hide_file "$p" extra stage; done
+for svc in $SVCS; do
+	init=$ROOT/etc/init.d/$svc
+	# Recheck even if a partial removal already hid the script.
+	runtime=0
+	service_state "$svc" || runtime=$?
+	case "$runtime" in 0|1) ;; *) refuse runtime "$svc"; exit 4 ;; esac
+	if ! regular "$init"; then
+		if [ "$MODE" != image ] && [ "$runtime" = 0 ]; then refuse runtime "$svc"; exit 4; fi
+		action "stop $svc no-script"
+	elif [ "$runtime" = 1 ]; then action "stop $svc inactive"
+	elif [ "$DRY" = 1 ]; then action "stop $svc"
+	else
+		rc=0
+		"$init" stop 9<&- >/dev/null 2>&1 || rc=$?
+		action "stop $svc rc=$rc"
+		if [ "$rc" != 0 ] || ! stopped "$svc"; then refuse runtime "$svc"; exit 4; fi
+	fi
+done
+# A later stop can reactivate an earlier service or recreate its interface.
+# Recheck the whole set before changing switches, links or payload files.
+if [ "$DRY" = 0 ]; then
+	for svc in $SVCS; do
+		if ! stopped "$svc"; then refuse runtime "$svc"; exit 4; fi
+	done
+fi
+case "$cron_before" in
+active|pending)
+	if [ "$DRY" = 0 ]; then journal_file F "$AW"; fi
+	cron_change remove "$cron_before" || die 'cannot clean GL schedule' ;;
+esac
+last_cfg=
+for sw in $SWITCHES; do
+	cfg=${sw%%.*}; p=/etc/config/$cfg
+	if regular "$ROOT$p"; then
+		if [ "$DRY" = 0 ]; then
+			single_file "$ROOT$p" && orig=$(mode_of "$ROOT$p") || die 'cannot read config permissions'
+			if [ "$cfg" != "$last_cfg" ] && regular "$SAVED$p" && regular "$IMAGE$p" &&
+				same "$ROOT$p" "$IMAGE$p"; then DEFAULTS="$DEFAULTS$p$NL"; fi
+			last_cfg=$cfg
+			marker=$STATE/switch.$cfg.$orig
+			(set -C; switch_proof "${marker##*/}" >"$marker") || die 'cannot reserve switch permissions'
+			uc set "$sw=0" >/dev/null && uc commit "$cfg" >/dev/null &&
+				[ "$(uc get "$sw")" = 0 ] || die "cannot disable $sw"
+			finish_switch "$ROOT$p" "$orig" "$marker" || die 'cannot restore switch permissions'
+		fi
+		action "switch $sw 0"
+	else action "switch $sw no-config"; fi
+done
+for svc in $SVCS; do
+	for entry in "$ROOT"/etc/rc.d/[SK][0-9][0-9]"$svc"; do
+		exists "$entry" || continue
+		name=${entry##*/}; target=$(readlink "$entry") && valid_boot "$name" "$target" || die 'unsafe boot link'
+		# Both accepted spellings identify this same init script. Keep the original spelling.
+		if [ "$DRY" = 1 ] || ! { grep -qxF "B$TAB$name$TAB../init.d/$svc" "$MAN" ||
+			grep -qxF "B$TAB$name$TAB/etc/init.d/$svc" "$MAN"; }; then
+			record "B$TAB$name$TAB$target"
+		fi
+		[ "$DRY" = 1 ] || rm -f "$entry" || die 'cannot remove boot link'
+		action "bootlink $name removed"
+	done
+done
+scan_procs
+while read -r prog pid; do
+	[ -n "$prog" ] || continue
+	how=term
+	if [ "$DRY" = 0 ]; then
+		match_pid "$pid" && [ "$program" = "$prog" ] || continue
+		kill -TERM "$pid" 2>/dev/null || continue
+		n=0
+		while [ -d "/proc/$pid" ] && [ "$n" -lt 5 ]; do sleep 1; n=$((n+1)); done
+		if match_pid "$pid" && [ "$program" = "$prog" ]; then
+			kill -KILL "$pid" 2>/dev/null || continue; how='kill'
+		fi
+	fi
+	action "proc $prog pid=$pid $how"
+done <<END
+$PROCS
+END
+while IFS= read -r p; do [ -z "$p" ] || hide_file "$p" listed; done <<END
+$FILES
+END
+for p in $EXTRA_PATHS; do hide_file "$p" extra; done
+[ "$DRY" = 1 ] || sync || die 'sync failed'
+action sync
+if [ "$DRY" = 1 ]; then write_state removed; exit 0; fi
+collect
+[ "$INVALID" = 0 ] || exit 3
+if result=$(verify_final); then
+	write_state removed
+	printf '%s\n' "$result"
+else
+	verify_rc=$?
+	printf '%s\n' "$result"
+	[ "$verify_rc" != 8 ] || return 8
+	return 1
+fi
+}
+if [ "$CMD" = reapply ]; then
+	remove >&2 && printf 'reapplied\n'
+else
+	remove
+fi

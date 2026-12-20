@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FYGC Helper • Applications test</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;font:14px sans-serif}
+  ul {margin:0;padding:0;list-style:none}
+  .menu-container {width:225px;background:#141528;--text-menu:#ced2e6;--background-submenu:#090a14}
+  .el-submenu.is-active {color:#00d5c4}
+  .el-menu-item {color:var(--text-menu);background:var(--background-submenu)}
+  .el-submenu__title {height:56px;padding:20px;text-transform:uppercase}
+  .el-menu-item {display:flex;align-items:center;height:40px;padding-left:40px;font:13px Arial,sans-serif}
+</style>
+<div id="app"></div>
+<template id="fixture">
+  <div class="home-wrapper">
+    <div class="header-container"><div class="hd-wrapper"><div class="hd-right">EN</div></div></div>
+    <nav class="menu-container"><div class="aside-wrapper">
+      <ul class="el-menu">
+        <li>VPN</li>
+        <li class="el-submenu is-active" data-testid="navbar.applications.button">
+          <div class="el-submenu__title"><span class="menu-title">Anwendungen</span></div>
+          <ul class="el-menu el-menu--inline" hidden>
+            <li class="el-menu-item-group"><ul>
+              <li class="el-menu-item" data-testid="navbar.applications.plugins.button">Plug-ins</li>
+              <li class="el-menu-item" data-testid="navbar.applications.dynamicdns.button">Dynamisches DNS</li>
+              <li class="el-menu-item" data-testid="navbar.applications.cloud.button">GoodCloud</li>
+              <li class="el-menu-item" data-testid="navbar.applications.nasview.button">Netzwerkspeicher</li>
+              <li class="el-menu-item" data-testid="navbar.applications.tailscaleview.button">Tailscale</li>
+            </ul></li>
+          </ul>
+        </li>
+        <li>Network</li>
+      </ul>
+    </div></nav>
+  </div>
+</template>
+<script data-layout="applications" src="../src/www/fygc.js"></script>
+<script>
+(async () => {
+  const app=document.querySelector('#app');
+  const dialog=document.querySelector('#fygc-helper').shadowRoot.querySelector('dialog');
+  const assert=(v,msg)=>{ if (!v) throw Error(msg); };
+  const settle=async()=>{ await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
+  const group=()=>app.querySelector('.el-menu-item-group > ul');
+  const native=id=>app.querySelector('[data-testid="navbar.applications.'+id+'.button"]');
+  function row(label) {
+    const buttons=app.querySelectorAll('button');
+    assert(buttons.length===1 && group().contains(buttons[0]),'single Applications button only');
+    assert(buttons[0].textContent.includes(label),'expected '+label+' got '+buttons[0].textContent);
+    const item=buttons[0].closest('li');
+    assert(item.parentElement===group(),'wrong menu level');
+    return item;
+  }
+  function click(label) {
+    const b=[...dialog.querySelectorAll('button')].find(b=>b.textContent===label);
+    assert(b,'missing '+label);
+    b.click();
+  }
+  function legacyOnly() {
+    assert(dialog.open && !/GoodPAS|AstroWarp|Account|bogus/.test(dialog.textContent),'phantom component');
+    assert(/remote terminal/i.test(dialog.textContent) && dialog.textContent.includes('Site-to-Site'),
+      'legacy components missing');
+  }
+  function list(action) {
+    legacyOnly();
+    const rows=[...dialog.querySelectorAll('li')].map(el=>el.textContent);
+    assert(rows.length===2 && rows.includes('GoodCloud & remote terminal'+action) &&
+      rows.includes('Site-to-Site'+action),'legacy list '+rows.join(','));
+    assert(dialog.textContent.includes('Dynamic DNS stays unchanged'),'DDNS notice');
+  }
+  let state='stock', components={cloud:true,terminal:true,s2s:true,bogus:true};
+  const actions=[];
+  let preparation=!['#/internet','#delete'].includes(location.hash), prepMode='timeout';
+  window.$rpcRequest=async (op,[sid,obj,method,args])=>{
+    assert(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
+    if (method==='delete') {
+      assert(args.confirm==='delete_stock','legacy delete scope');
+      actions.push(method);
+      return {ok:true,state:'deleted'};
+    }
+    if (method!=='status') {
+      assert(args.confirm===method,'confirmation');
+      actions.push(method);
+      if (method==='prepare') {
+        assert(Object.keys(args).length===1 && preparation,'prepare scope');
+        if (prepMode==='timeout') throw Error('private');
+        if (prepMode==='success') preparation=false;
+      }
+      state=method==='remove'?'removed':'stock';
+    }
+    if (state==='error') return {ok:false,code:'unavailable'};
+    return {ok:true,state,components,preparation:preparation || undefined,packaged:location.hash==='#delete'};
+  };
+  const fixture=()=>document.querySelector('#fixture').content.cloneNode(true);
+  const reloaded=location.hash==='#/internet';
+  if (reloaded) state='removed';
+  const initial=fixture();
+  if (reloaded) initial.querySelector('[data-testid="navbar.applications.cloud.button"]').remove();
+  app.replaceChildren(initial);
+  await settle();
+  app.querySelector('.el-menu--inline').hidden=false;
+  await settle();
+  if (reloaded) {
+    row('GoodCloud').querySelector('button').click(); await settle(); list('Removed');
+    assert(!actions.length,'replayed write');
+    document.body.dataset.result='pass';
+    return;
+  }
+  const cloud=native('cloud'), dns=native('dynamicdns'), nas=native('nasview');
+  const helper=row('FYGC Helper');
+  assert(cloud.previousElementSibling===dns && cloud.nextElementSibling===helper &&
+    helper.nextElementSibling===nas,'stock order');
+  assert(app.querySelector('.hd-right').textContent==='EN','header changed');
+  const button=helper.querySelector('button');
+  const css=getComputedStyle(button);
+  const inactive=getComputedStyle(dns);
+  assert(getComputedStyle(group()).color!==inactive.color,'active parent fixture');
+  assert(css.color===inactive.color,'helper inherited active parent text color');
+  assert(getComputedStyle(helper).backgroundColor===inactive.backgroundColor,'inactive submenu background');
+  assert(css.fontSize==='13px' && css.fontWeight==='400' && css.textTransform!=='uppercase' &&
+    helper.getBoundingClientRect().height===40,'submenu typography and height');
+  const left=el=>{const r=document.createRange();r.selectNodeContents(el);return r.getBoundingClientRect().left;};
+  assert(Math.abs(left(button)-left(cloud))<1,'submenu indentation');
+  button.click(); await settle(); list('Installed');
+  if (location.hash==='#delete') {
+    click('Delete plugin');
+    assert(dialog.textContent.includes('GoodCloud stays installed'),'legacy deletion notice');
+    click('Delete FYGC Helper'); await settle();
+    assert(actions.join(',')==='delete' && !helper.isConnected && !dialog.open,'legacy cleanup');
+    assert(cloud.previousElementSibling===dns && cloud.nextElementSibling===nas,'vendor entries changed');
+    app.replaceChildren(fixture()); await settle();
+    assert(!app.querySelector('button'),'legacy remount');
+    document.body.dataset.result='pass';
+    return;
+  }
+  assert(!dialog.textContent.includes('Delete plugin'),'unpackaged deletion offered');
+  assert(!dialog.textContent.includes('Remove GoodCloud'),'removal offered before preparation');
+  click('Prepare permissions');
+  for (const text of ['/etc only','0775 to 0755','after you restore GoodCloud','separate confirmation',
+    'Keep Settings','0775 again','command line'])
+    assert(dialog.textContent.includes(text),'permission notice '+text);
+  click('Cancel');
+  assert(!actions.length,'cancelled preparation');
+  for (prepMode of ['timeout','still-required']) {
+    click('Prepare permissions'); click('Confirm permissions'); await settle();
+    assert(dialog.textContent.includes('Check the last change') &&
+      !dialog.textContent.includes('Remove GoodCloud'),'unverified preparation');
+    const count=actions.length;
+    click('Check status'); await settle();
+    assert(actions.length===count && dialog.textContent.includes('Prepare permissions'),'replayed prepare');
+  }
+  prepMode='success';
+  click('Prepare permissions'); click('Confirm permissions'); await settle(); list('Installed');
+  assert(actions.join(',')==='prepare,prepare,prepare' && dialog.textContent.includes('Permissions prepared') &&
+    !dialog.textContent.includes('Reload admin page'),'preparation did not end independently');
+  actions.length=0;
+  click('Remove GoodCloud'); legacyOnly();
+  assert(dialog.textContent.includes('0755'),'upgrade permissions');
+  click('Confirm removal'); await settle(); list('Removed');
+  assert(cloud.nextElementSibling===row('FYGC Helper'),'stale native row collision');
+  if (location.hash==='#/cloud') {
+    click('Reload admin page');
+    return;
+  }
+  dialog.close();
+  cloud.remove(); await settle();
+  const removed=row('GoodCloud');
+  assert(removed.previousElementSibling===dns && removed.nextElementSibling===nas &&
+    removed.querySelector('svg') && !native('cloud'),'removed position or identity');
+  dns.remove(); await settle();
+  assert(nas.previousElementSibling===row('GoodCloud'),'NAS fallback');
+  nas.remove(); await settle();
+  assert(group().lastElementChild===row('FYGC Helper'),'missing anchors');
+  group().prepend(dns,cloud,nas); await settle();
+  assert(cloud.nextElementSibling===row('FYGC Helper'),'late vendor entry');
+  cloud.remove(); await settle();
+  row('GoodCloud').querySelector('button').click(); await settle(); list('Removed');
+  click('Restore GoodCloud'); click('Confirm restore'); await settle(); list('Installed');
+  row('FYGC Helper'); dialog.close();
+  assert(actions.join(',')==='remove,restore','writes');
+  app.replaceChildren(); await settle();
+  assert(!dialog.open && !app.querySelector('button'),'logout');
+  const rebuilt=fixture();
+  rebuilt.querySelector('.header-container').remove();
+  rebuilt.querySelector('.el-menu--inline').hidden=false;
+  const parent=rebuilt.querySelector('.el-submenu');
+  parent.remove();
+  app.replaceChildren(rebuilt); await settle();
+  assert(!app.querySelector('button'),'unrelated top level entry');
+  app.querySelector('.el-menu').append(parent); await settle();
+  assert(native('cloud').nextElementSibling===row('FYGC Helper'),'late Applications without header');
+  native('cloud').remove();
+  components={cloud:true};
+  row('FYGC Helper').querySelector('button').click(); await settle();
+  assert(dialog.querySelectorAll('li').length===1 && !/terminal|Site-to-Site|GoodPAS|Account/i.test(dialog.textContent),
+    'only cloud installed');
+  click('Remove GoodCloud');
+  assert(!/terminal|Site-to-Site|GoodPAS|Account/i.test(dialog.textContent),'unavailable components in confirmation');
+  click('Cancel');
+  for (state of ['partial','error']) {
+    dialog.close();
+    row('FYGC Helper').querySelector('button').click(); await settle();
+    assert(dialog.textContent.includes('Check status') && !dialog.querySelector('li') &&
+      !/Restore GoodCloud|Remove GoodCloud/.test(dialog.textContent),'unsafe '+state);
+    row('FYGC Helper');
+  }
+  app.replaceChildren(); await settle();
+  assert(!dialog.open && actions.length===2,'logout closes dialog without replay');
+  document.body.dataset.result='pass';
+})().catch(e=>{document.body.dataset.result='failed '+e.message;});
+</script>
+</html>

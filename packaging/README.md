@@ -1,0 +1,371 @@
+# Local development packages
+
+From the repository root, run `python3 packaging/build.py` for an unsigned IPK. To also
+build an unsigned APK, pass `--apk /path/to/apk` with native apk-tools v3. Output goes
+under `build/`. Do not publish these test artifacts. Set SOURCE_DATE_EPOCH for a release.
+The build only reads the listed project files. It embeds a separate SHA-256 digest for
+each of eight companion files in the engine. The startup symlink is checked separately.
+
+Run `python3 tests/packages.py /path/to/apk` for two independent builds, package content
+and owner checks, isolated offline APK installation and removal, and stubbed reload tests.
+The APK lifecycle uses a temporary root with scripts disabled. The synthetic hook tests redirect
+the device paths and stub nginx and ubus. Never run these hooks directly on the
+development machine.
+
+Run `tests/purge.py` with Python in the same private PID namespace and disposable tests/tmp
+as the other engine tests. Pass `dash` or `busybox sh`. The fixture replaces only the
+external package manager and nginx boundary. The package engine itself refuses to dispatch
+host services when using a fixture.
+
+On supported packages, preview with `gl-fygc-helper purge --dry-run`. The confirmation
+must match the current state, either `purge --confirm-stock` or `purge --confirm-removed`.
+The latter leaves the private removal record in place for local recovery. The keep lists
+and boot hook are removed. Future upgrades may restore cloud components and drop that
+record. Restore first if the goal is to return to stock and remove saved settings.
+Raw source installs lack the generated package fingerprint and do not offer self-removal.
+
+A registered installation uses its native package manager after checking the owning file
+list. After a Keep Settings upgrade, the package record can be absent. Only the fixed FYGC
+paths are then removed after checking the packaged companion files and startup link. Do
+not claim live deletion support until both paths have been tested on the target.
+
+Purge checks the package database, fixed paths and nginx configuration after deletion.
+If the native manager reports failure despite complete removal, FYGC also retries the reload
+when nginx is running. Check the package manager separately after such a warning. If removal
+cannot be verified, preserve any `/usr/bin/gl-fygc-helper.purging` receipt. If the engine is
+gone, request help before reinstalling or attempting manual cleanup.
+
+## Interrupted operations
+
+* If the dashboard fails after an upgrade, use SSH. The early removal hook
+  leaves nginx startup to GL. Run the following check manually once boot finishes.
+  `gl-fygc-helper guard-ui` checks the GL page, access handler, FYGC payload
+  and nginx configuration. Exit 10 means FYGC set aside its own configuration
+  as `fygc.conf.fygc-disabled` and nginx passed its configuration test without it.
+  The check does not reload nginx or prove the GL page works. Check `nginx -t`
+  before reloading. If that test passes after exit 10, reload a running
+  server with `nginx -s reload`. If it is stopped, use `/etc/init.d/nginx start`.
+  Check that you can open the GL admin page before closing SSH.
+  Use the purge preview above to remove a disabled installation
+  before installing a compatible build. Preserve your recovery files.
+* If a manual reinstall left both the active and disabled configurations,
+  run `gl-fygc-helper guard-ui` before opting back in or updating. It can clear
+  a verified identical duplicate. If the files differ, stop before reloading
+  nginx or rebooting. Keep SSH connected. Have the administrator verify the
+  active package and both files against their original builds, preserve the
+  earlier disabled file outside the nginx include directory, then rerun the
+  guard and check `nginx -t`. Never overwrite an unidentified file.
+* If a completed removal or sealed checkpoint recorded 0755 but startup missed the first-boot
+  repair, verify your backup and the retained installation before using
+  `gl-fygc-helper prepare --recover-0755` locally. This separately authorized
+  step requires the exact stock 0775 condition, a verified, sealed removal record
+  and no active upgrade. It tightens only the locked /etc directory. Then run
+  `gl-fygc-helper reapply` to revalidate the journal and secure its directories.
+  If it stops for a binding or active mesh (exit 5), review the plan with
+  `gl-fygc-helper remove --yes --dry-run`. Proceed with
+  `gl-fygc-helper remove --yes` only after accepting the plan. Check status
+  and run `gl-fygc-helper verify` after removal.
+* If power failed during reapplication and another upgrade reset /etc to
+  0775, a leftover switch marker or temporary checkpoint can block both
+  repair paths. Cloud services may be active. Preserve the complete journal
+  and the last good backup. Stop further upgrades and request help verifying
+  the checkpoint against that backup before recovery. Do not delete markers
+  or change permissions to bypass a refusal.
+* If the update settings are unreadable, first check for an interrupted update
+  using the package recovery steps below. Once the package is verified, run
+  `gl-fygc-helper preferences manual` locally to stop checks and remove a malformed
+  private record. Verify status before opting back in. If ownership, permissions,
+  link count or size checks fail, preserve the file for manual inspection.
+* On an interrupted removal, keep the original file and the entire private
+  journal together. If the source disappeared or the staged bytes differ,
+  preserve both for manual inspection. Do not delete temporary files.
+* Boot can discard one complete temporary checkpoint that exactly matches the
+  verified record and running firmware. It can also recover one interrupted switch
+  update when the marker matches the checkpoint and original mode. An empty legacy
+  marker never authorizes a permission change at boot. Initial manual removal
+  and incomplete edits to the manifest or saved data have no such authorization.
+  Do not bypass an integrity refusal. Preserve the journal and review the CLI preview.
+* The helper refuses to save files owned by a different user. Investigate the reported
+  path before changing anything. The saved copies must stay private to the journal owner.
+* Restore checks the owner and permissions of `/etc` before changing files. If an
+  upgrade changed a service's startup priority, FYGC can retire the old link when
+  the new firmware and recovery record agree on its replacement. If priorities
+  conflict, inspect the links and keep the recovery record intact.
+* If cleanup stops before the journal moves, retry restore. FYGC checks an
+  incomplete receipt against the original journal and refuses unexpected bytes.
+  After restore, the helper moves its journal to `/etc/.gl-fygc-restored/journal`
+  before cleanup. The next boot or write can finish removing matching files.
+  Cleanup checks the receipt checksum even when only the receipt remains.
+  If a retry finishes that cleanup, the CLI reports `restore cleanup completed`.
+  A separate restore request with no journal or receipt still fails.
+  An unexpected or changed file stops cleanup. Keep this directory private.
+* FYGC calls `sync` after publishing the state record, before removing a
+  backed-up source and before renaming a restored copy into place. These
+  steps reduce the window for data loss. Keep a separate backup.
+* A CLI restore with `--keep-duplicates` requires a sealed record with extra copies.
+  If interrupted during a copy, preview and retry with the same option. FYGC
+  validates the interrupted copy reservation before clearing it.
+  It archives the full journal separately instead of running the cleanup step.
+  The conflict archive is outside the upgrade keep lists and survives plugin deletion.
+* An interrupted uninstall can leave a receipt beside the engine. Repeat the preview
+  and confirm the same operation only after checking the cloud state. The helper
+  checks the engine, package registration, remaining files and startup link again.
+  If the dashboard is gone, use the CLI. If the engine or native package records are
+  missing or inconsistent, stop and inspect the package manager state. Recovery can
+  require reinstalling the same build. Never edit the package database by hand.
+
+## Preparing a signed release
+
+Build the candidate using only the FYGC public keys. Set `SOURCE_DATE_EPOCH`
+to the same value for both builds and the signing run. Start with two new
+output directories and use the same reviewed source and tools.
+
+```sh
+python3 packaging/build.py --apk "$APK" --update-key "$FYGC_PUBLIC" \
+    --apk-public-key "$FYGC_APK_PUBLIC" --out build/first &&
+python3 packaging/build.py --apk "$APK" --update-key "$FYGC_PUBLIC" \
+    --apk-public-key "$FYGC_APK_PUBLIC" --out build/second &&
+diff -r build/first build/second
+```
+
+Stop on any difference. These APKs are unsigned. Keep the private keys on
+the signing system. The operator rebuilds from the reviewed source using
+the manifest builder below with `--installer`. Compare the resulting IPK
+byte for byte with the candidate. Compare the APK metadata, file hashes,
+permissions and lifecycle scripts using `apk adbdump --format json` on both
+packages. Verify the final APK against the independently trusted FYGC APK
+public key. ECDSA signatures can differ between builds. Sign the manifest
+only after verifying the final package bytes.
+
+FYGC uses usign for the release manifest and first-install script. The APK
+also carries a native signature. A package feed signs its own indexes.
+Adding a feed does not authorize FYGC updates or change FYGC's pinned keys.
+
+The default local build has no release key. Its `check-update` command refuses to connect.
+The dashboard shows Update FYGC only for eligible keyed installations. Clicking it checks
+the latest release and installs a verified newer version in one operation. Run this before
+starting a router firmware upgrade. The engine checks
+for common upgrade markers and processes but cannot lock a separate vendor firmware writer.
+
+The manifest builder takes `--apk` (native apk-tools), `--out` (a new directory) and
+`--update-key` (the public usign key to embed). Every release also requires `--apk-sign-key`
+to sign the native APK before hashing. The builder checks the APK against the public key
+embedded in the IPK. FYGC uses that key only for its APK transactions.
+The optional `--published` timestamp defaults to build time in Unix seconds. It is signed
+and has no expiry. Use a strictly increasing timestamp for each publication. Opted-in
+routers reject a publication older than the one they have cached. An old, valid release
+can conceal a newer one, but cannot install over an equal or newer version.
+
+Sign the exact `release` file separately with usign, creating `release.sig`.
+Keep private keys out of the output. Publish both files alongside the matching versioned
+IPK and APK only after release review. The check uses fixed GitHub release asset URLs over
+HTTPS, with a generic FYGC user agent. The destination can see the source IP.
+Use `vMAJOR.MINOR.PATCH` tags for the dashboard release notes link.
+
+The usual manifest has five lines. `--firmware-warning` adds a sixth line,
+`warning firmware`. The dashboard renders fixed local wording. No remote text,
+URLs or code are displayed. This warning applies to all opted-in routers and
+is independent of release availability. Publish a five-line release containing
+the new verifier first. Earlier verifiers reject six-line manifests, so clients
+that skipped that transition would need a compatible release or manual upgrade.
+To clear the warning, publish without that flag and with a newer timestamp.
+
+`check-update` downloads only the two metadata files. The dashboard or CLI update operation
+downloads the appropriate package into a private temporary directory, verifies its length
+and SHA-256, simulates the transaction, verifies it again and invokes the package manager.
+It checks the resulting helper version and cloud state. There is no automatic reboot or
+automatic rollback. Retain a private off-device settings backup before testing a new build.
+
+### Universal first installation
+
+For router installation, follow [First installation](../README.md#first-installation).
+The following steps cover release preparation and verification by maintainers.
+
+Pass `--installer` to `packaging/manifest.py` with the required arguments above. The output
+includes `install-gl-fygc-helper.sh` for both package managers and a matching `.sha256` file.
+The installer embeds the verifier, public keys, version and engine hash from that build.
+The release manifest covers only the packages.
+
+On the offline signing machine, first check the five files before detached signing.
+Use the independently trusted public keys, the approved source epoch and publication
+time, and the same warning selection as the build. For a release without a warning, run
+
+```sh
+python3 -B packaging/verify-release.py "$OUT" --apk "$APK" --usign "$USIGN" \
+    --update-key "$FYGC_PUBLIC" --apk-public-key "$FYGC_APK_PUBLIC" \
+    --epoch "$SOURCE_DATE_EPOCH" --published "$PUBLISHED" --before-usign
+```
+
+This step prints the digests of the manifest and installer. It does not verify detached
+signatures. Stop on any mismatch. Keep the default usign signature comments. The final
+check rejects custom comments because the signature does not protect their contents.
+
+Review the installer and sign its exact bytes separately
+from the release manifest. From the output directory, with `FYGC_SECRET` set to the path
+of the usign secret key outside that directory, run
+
+```sh
+"$USIGN" -S -s "$FYGC_SECRET" -m release &&
+"$USIGN" -S -s "$FYGC_SECRET" -m install-gl-fygc-helper.sh
+```
+
+From the reviewed checkout, verify the completed directory against both original
+public keys and the approved timestamps. Use the same source epoch and pass
+`--firmware-warning` only if the warning was approved for this publication.
+
+```sh
+python3 -B packaging/verify-release.py "$OUT" --apk "$APK" --usign "$USIGN" \
+    --update-key "$FYGC_PUBLIC" --apk-public-key "$FYGC_APK_PUBLIC" \
+    --epoch "$SOURCE_DATE_EPOCH" --published "$PUBLISHED"
+```
+
+This checks both detached signatures, rebuilds the IPK with the supplied public
+keys, verifies the native APK signature and compares the APK metadata and
+file hashes. It reconstructs the manifest, installer and checksum. Stop if
+verification fails. Verify the downloaded bytes again before announcing a release.
+
+Stage all seven files together in a draft release. Include the installer,
+`install-gl-fygc-helper.sh.sig` and the checksum file with the four package
+and metadata files. The updater expects a complete stable release at the
+latest-release URL. If a key is suspected compromised, suspend releases,
+warn users through an independent channel and establish fresh trust outside
+the updater before resuming signing.
+
+Provide the trusted FYGC usign public key, intended version and installer checksum through an
+independently authenticated channel. A checksum obtained with a substituted script could
+also have been replaced. A valid signature alone does not establish freshness.
+
+Before first installation, create a private directory on the router with
+`mkdir -m 700 /tmp/fygc-install`. If it already exists, stop and inspect it.
+Transfer the script and signature over SSH into that directory and run
+`cd /tmp/fygc-install` on the router.
+Obtain `fygc.pub` independently as above. Stop if the key or intended version cannot be confirmed.
+Check the script against the independent checksum and use the router's trusted usign binary
+to verify the signature before executing any part of the script. With all three files and the
+independent checksum file in that directory, first confirm that the checksum
+file contains only the trusted SHA-256, two spaces and the filename
+`install-gl-fygc-helper.sh`. Then run
+
+```sh
+sha256sum -c install-gl-fygc-helper.sh.sha256 &&
+usign -V -p fygc.pub -m install-gl-fygc-helper.sh &&
+sh install-gl-fygc-helper.sh
+```
+
+Never pipe a download into a shell. On a stock GL dashboard the script uses the current stable release
+endpoint and requires a matching version. It checks both packages before
+installing one, then checks native registration and the installed files.
+It leaves GoodCloud installed and does not change the update preference.
+Existing installations and recovery records require separate review.
+If caching fails after installation, check the installed state before
+attempting recovery. Repeating a first install will refuse existing files.
+See [Check recovery readiness](../docs/offline-registration.md#check-recovery-readiness)
+for a local retry using the signed package pair.
+
+For managed transactions, the package script returns the expected helper digest to
+the installer holding the writer lock. The installer verifies the replacement and
+checks nginx before requesting a reload. If validation fails, the installer invokes
+the verified helper's dashboard guard under that same lock. The guard can set aside
+only the known FYGC configuration on safe directory paths. A missing or untrusted
+engine requires manual review. Direct package installs handle validation in the hook.
+A direct installation can succeed with the dashboard disabled when the guard returns 10.
+The package hooks, installer, updater and deletion command validate the configuration
+and skip reload if nginx is stopped. They leave startup to GL. During unregistered
+deletion, FYGC validates the dashboard change and reloads a running nginx before
+stopping update checks or clearing the offline cache. If either check fails, FYGC
+keeps the update preferences and cache, restores an active include it moved during
+that attempt and leaves any quarantined include in place for retry.
+The startup hook never starts nginx.
+
+Run `python3 tests/managed-hook.py APK USIGN` with native tools to test the signed
+APK hooks with scripts enabled in networkless namespaces. The nginx boundary is
+simulated. Run `tests/router-lint.sh` on the target to check the lock handoff primitives.
+
+Run `tests/installer.py APK USIGN OPKG` with absolute paths to native tools in
+a networkless bwrap PID namespace with a private /tmp. The test redirects
+downloads and device paths, exercises both native package managers with
+offline roots and checks the input pair at the cache handoff. The updater
+integration suite exercises the actual cache writer and registration logic.
+
+### Offline package registration
+
+After installing a newer version, FYGC tries to download the companion package
+format for local recovery. The four retained files allow a same-version install
+after Keep Settings drops the package record. See the [installer contract and
+boot behavior](../docs/offline-registration.md). Local registration recovery
+is independent of daily update checks. Verify on hardware before release.
+
+### Optional daily checks
+
+Use `gl-fygc-helper preferences notify`, `gl-fygc-helper preferences automatic` or
+`gl-fygc-helper preferences manual`. The administrator RPC accepts only these fixed
+choices. The dashboard reads the cached result. Manual normally has no preference file and never schedules online checks.
+
+The opt-in and last successful signed check share a private, atomically replaced
+`/etc/gl-fygc-updates` file outside the recovery journal. Keep Settings includes it
+when present. Once the boot removal check and any bounded retries finish, the S11
+hook starts a background registration attempt for the dedicated `fygc-updates`
+procd service. If procd is unavailable or another writer owns the lock,
+registration retries after 2, 5, 10, 20 and 30 seconds. Each attempt checks
+the opt-in under the writer lock. After a two-minute delay, the worker checks locally each hour whether a day
+has passed. A download failure backs off for a day. A busy writer or pending upgrade
+defers the check. Notify downloads metadata only and skips the uninstall simulation. Package
+integrity, writer locking, stable removal phase and upgrade checks still apply. Automatic uses the same signed
+package, native package manager simulation and post-install checks as the button.
+Neither mode edits shared cron files. Switching to Manual or deleting through
+FYGC checks that procd has dropped the service and clears the preference. Direct
+package removal has a separate post-removal hook that clears a recognized private
+opt-in preference and requests worker shutdown if the engine is gone. A repair marker
+in any mode is retained as evidence of an interrupted update and blocks a fresh install.
+If the engine is already gone, preserve the marker and request help before reinstalling. This fallback
+depends on the package manager running its scripts. Use the dashboard or CLI purge
+for verified cleanup.
+
+All modes record a repair flag before invoking the package manager. Manual
+uses the preference file only for the transaction and removes it after a
+verified install. The flag cannot authorize a background check. If completion
+is uncertain, retries and dashboard writes stop across browser sessions. Verify the installation using the procedure
+below before clearing the flag with `gl-fygc-helper preferences manual` and opting
+back in. Changing modes does not repair a damaged installation.
+
+## Recovering an interrupted FYGC update
+
+If the update stopped before installation, check release access, temporary space and package
+manager availability. Wait for any firmware upgrade to finish. If restore cleanup is pending,
+preserve the recovery data and review the interrupted operations section above.
+
+For a package integrity warning, a lost reply or an unconfirmed installation:
+
+1. Keep the backup and recovery journal. Do not repeat **Update FYGC**, use **Delete plugin**
+   or start a firmware upgrade. Wait for any active operation to finish.
+2. Check the engine version and cloud state with `gl-fygc-helper status`. Compare with the
+   package manager's installed version and run `gl-fygc-helper verify-package`. A version
+   number alone cannot confirm a complete install. If the version is missing or ambiguous,
+   stop and ask the maintainer for help. Report the versions, state and error only. Keep
+   configuration files, journals and backups private.
+3. If files need repair, obtain the exact same build's package, `release` and `release.sig`
+   from the project's official release for that version. Verify the manifest signature with
+   the independently trusted FYGC usign public key. Match the signed version, package type,
+   byte count and SHA-256 against the downloaded file. Stop if any check fails.
+4. For a registered IPK, have the administrator check the local opkg reinstall option and
+   preview the transaction before a manual same-version reinstall with `--force-reinstall`.
+   For APK or missing registration, request a target-specific procedure from the maintainer.
+   Never bypass signature checks, add a global trust key or edit the package database.
+5. Recheck the package files, registration, version and original cloud state. For removed
+   systems also run `gl-fygc-helper verify`. Check `nginx -t` before reloading the dashboard.
+   If any result is unexpected, stop and report it.
+
+### OP25 recovery after a failed APK script
+
+On the MT3000 running 4.11.2-op25 beta1 with APK 3.0.5, a failed post-upgrade
+script left FYGC marked broken. Even after the files and nginx configuration
+passed verification, APK printed a plausible transaction and returned an error
+for both simulated removal and simulated upgrade. FYGC refused the update.
+Clearing the FYGC update preference does not repair APK registration.
+
+In this controlled test, the administrator verified the cause of the failed
+script and installed a newer signed FYGC APK from a local file with networking
+disabled and a temporary key directory. The replacement passed its post-upgrade
+script. APK then returned success for simulated removal and FYGC could update
+again. This covers a known script failure on that build. For other failures,
+preserve the evidence and request help before attempting a repair.

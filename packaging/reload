@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Offline image builds must never touch the host's running nginx.
+[ -z "${IPKG_INSTROOT:-}" ] || exit 0
+[ "${1:-}" != upgrade ] || exit 0
+digest='@ENGINE_HASH@'
+
+# Package managers can clear the script environment. Only defer to a live ancestor holding
+# both our locked /etc descriptor and the receipt open inside its private staging directory.
+# Return the engine hash from this signed package before the parent runs any replacement code.
+pid=$PPID
+for _ in 1 2 3 4 5; do
+	[ "$pid" -gt 1 ] || break
+	fd=/proc/$pid/fd
+	# shellcheck disable=SC3013
+	if [ "$fd/9" -ef /etc ] && grep -q 'FLOCK.*WRITE' "/proc/$pid/fdinfo/9"; then
+		receipt=$(readlink "$fd/8") || break
+		case "$receipt" in /tmp/fygc-update.??????/engine.sha256) ;; *) break ;; esac
+		# shellcheck disable=SC3013
+		# shellcheck disable=SC2012
+		if [ "${receipt%/*}" -ef "/proc/$pid/cwd" ] && [ "$receipt" -ef "$fd/8" ] &&
+			ls -ldn "${receipt%/*}" | awk '$1=="drwx------" && $3==0 && $4==0 {ok=1} END{exit !ok}'; then
+			printf '%s\n' "$digest" >"$fd/8" || exit 1
+			exit 0
+		fi
+		break
+	fi
+	pid=$(awk '/^PPid:/{print $2}' "/proc/$pid/status") || break
+done
+
+# Direct installs and legacy updaters have no parent waiting for a receipt.
+engine=/usr/bin/gl-fygc-helper
+[ -f "$engine" ] && [ ! -L "$engine" ] && sum=$(sha256sum <"$engine") &&
+	[ "${sum%% *}" = "$digest" ] || exit 1
+if [ -s /www/gl_home.html ] && [ -s /usr/share/gl-ngx/oui-access.lua ] && nginx -t; then
+	# A stopped server will read the validated configuration on its next start.
+	if pidof nginx >/dev/null; then nginx -s reload; else [ "$?" = 1 ]; fi
+else
+	# Never reload an invalid configuration. The helper checks ownership
+	# and tests the fallback before leaving the integration disabled.
+	FYGC_ROOT='' "$engine" guard-ui
+	[ "$?" = 10 ] || exit 1
+	printf '%s\n' 'FYGC installed with dashboard disabled. Check firmware compatibility.' >&2
+fi

@@ -1,0 +1,99 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+# rc.common invokes boot at startup, independently of a manual start.
+# shellcheck disable=SC2034
+START=11
+start() { :; }
+stop() { :; }
+shutdown() { :; }
+try_reapply() {
+	message='Removal check failed'
+	# A boot step can reset /etc after a repair. Revalidate twice before yielding to the
+	# bounded background worker, even if the last invocation also repaired the parent.
+	for attempt in 1 2 3; do
+		rc=0
+		outcome=$(FYGC_ROOT='' /usr/bin/gl-fygc-helper reapply 2>/dev/null) || rc=$?
+		[ "$rc" = 7 ] || break
+	done
+	if [ "$rc" = 0 ]; then
+		case "$outcome" in
+		'') return 0 ;;
+		reapplied) message='Removal reapplied' ;;
+		esac
+	elif [ "$rc" = 6 ] || [ "$rc" = 7 ]; then
+		return 6
+	elif [ "$rc" = 8 ] || [ "$rc" = 9 ]; then
+		return "$rc"
+	elif [ "$rc" = 5 ]; then
+		message='Removal paused for cloud binding or active mesh. Review gl-fygc-helper remove --yes --dry-run'
+	fi
+	logger -t gl-fygc-helper "$message" || :
+	return 0
+}
+
+# S11 must return so later init scripts can finish setting up /etc.
+# Each fresh invocation reacquires the lock and repeats every check.
+retry_reapply() {
+	remaining=45
+	while [ "$remaining" -gt 0 ]; do
+		sleep 2 || break
+		try_reapply && return 0
+		remaining=$((remaining - 1))
+	done
+	if [ "$rc" = 9 ]; then
+		logger -t gl-fygc-helper 'Removal lock still busy' || :
+	elif [ "$rc" = 8 ]; then
+		logger -t gl-fygc-helper 'Removal service query failed' || :
+	elif [ "$rc" = 6 ] || [ "$rc" = 7 ]; then
+		logger -t gl-fygc-helper 'Check retained permissions and eligibility for gl-fygc-helper prepare --recover-0755' || :
+	else
+		logger -t gl-fygc-helper 'Removal check failed' || :
+	fi
+}
+
+resume_updates() {
+	# Re-read consent under the writer lock on every attempt. Never block
+	# startup waiting for procd or overlap the boot removal retry loop.
+	for delay in 0 2 5 10 20 30; do
+		[ -f /etc/gl-fygc-updates ] || return 0
+		[ "$delay" = 0 ] || sleep "$delay" || break
+		code=0
+		FYGC_ROOT='' /usr/bin/gl-fygc-helper resume-updates || code=$?
+		case "$code" in
+		0) return 0 ;;
+		1|9) ;;
+		*) break ;;
+		esac
+	done
+	logger -t gl-fygc-helper 'Could not resume update checks' || :
+}
+
+# Independent of update consent. Only local same-version repair is allowed.
+recover_registration() {
+	for delay in 120 30 60; do
+		sleep "$delay" || return
+		[ -f /etc/gl-fygc-cache/release.sig ] || return 0
+		code=0
+		FYGC_ROOT='' /usr/bin/gl-fygc-helper register-local >/dev/null 2>&1 || code=$?
+		case "$code" in
+		0) return 0 ;;
+		9) ;;
+		*) break ;;
+		esac
+	done
+	logger -t gl-fygc-helper 'Could not restore local package registration' || :
+}
+
+boot() {
+	retry=0
+	try_reapply || retry=1
+	if [ -f /etc/gl-fygc-cache/release.sig ]; then
+		recover_registration </dev/null >/dev/null 2>&1 &
+	fi
+	if [ "$retry" = 1 ]; then
+		( retry_reapply; resume_updates ) </dev/null >/dev/null 2>&1 &
+	elif [ -f /etc/gl-fygc-updates ]; then
+		resume_updates </dev/null >/dev/null 2>&1 &
+	fi
+	return 0
+}

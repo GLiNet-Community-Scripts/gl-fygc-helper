@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Direct package deletion bypasses the dashboard's purge. Never clear
+# consent during an upgrade or while building an offline image.
+[ -z "${IPKG_INSTROOT:-}" ] || exit 0
+[ "${1:-}" != upgrade ] || exit 0
+result=0
+cache=/etc/gl-fygc-cache
+# Keep the cache through upgrades and remove only our four fixed files.
+if [ ! -e /usr/bin/gl-fygc-helper ] && [ -d "$cache" ] && [ ! -L "$cache" ] &&
+	[ "$(cd -P "$cache" && pwd -P)" = "$cache" ]; then
+	rm -f "$cache/release.sig" "$cache/release" "$cache/payload.ipk" "$cache/payload.apk" || result=1
+	rmdir "$cache" || result=1
+fi
+pref=/etc/gl-fygc-updates
+# Fixed path. Only the mode, link count and numeric owner fields are used.
+# shellcheck disable=SC2012
+if [ ! -e /usr/bin/gl-fygc-helper ] && [ -f "$pref" ] && [ ! -L "$pref" ] &&
+	ls -ldn "$pref" | awk '$1=="-rw-------" && $2==1 && $3==0 && $4==0 {ok=1} END{exit !ok}' &&
+	[ "$(wc -c <"$pref")" -le 100 ]; then
+	# Retain repair evidence in every mode. A repair marker already blocks background checks.
+	if grep -q ' repair ' "$pref"; then
+		printf '%s\n' 'FYGC repair marker retained. Verify the interrupted update before reinstalling.' >&2
+	elif grep -Eq '^FYGC1 (notify|automatic) ' "$pref"; then
+		# Revoke consent even if procd is down. A waking worker checks the file.
+		rm -f "$pref" || result=1
+		ubus -S -t 3 call service delete '{"name":"fygc-updates"}' >/dev/null 2>&1 || :
+	fi
+fi
+nginx -t || exit 1
+if pidof nginx >/dev/null; then nginx -s reload || exit 1; else [ "$?" = 1 ] || exit 1; fi
+exit "$result"

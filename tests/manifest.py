@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Offline release manifest checks. Pass a native apk-tools v3 executable."""
+import base64
+import hashlib
+import io
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "packaging/manifest.py"
+APK = sys.argv.pop(1)
+
+
+class ManifestTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.rsa = self.work / "rsa"
+        subprocess.run(["openssl", "genrsa", "-out", self.rsa, "2048"], check=True,
+                       stderr=subprocess.DEVNULL)
+        self.out = self.work / "release files"
+        self.published = "1000000000"
+        self.key = self.work / "fixture.pub"
+        self.key.write_bytes(b"untrusted comment: fixture\n" + base64.b64encode(b"Ed" + bytes(40)) + b"\n")
+
+    def invoke(self, apk=APK, published=None, keyed=True, firmware_warning=False, signed=True):
+        extra = ["--update-key", self.key] if keyed else []
+        if signed:
+            extra.extend(["--apk-sign-key", self.rsa])
+        if firmware_warning:
+            extra.append("--firmware-warning")
+        if published is not None:
+            extra.extend(["--published", published])
+        return subprocess.run([sys.executable, CLI, "--apk", apk, "--out", self.out, *extra],
+                              capture_output=True)
+
+    def test_missing_apk_key(self):
+        result = self.invoke(signed=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"--apk-sign-key", result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_public_candidate(self):
+        # Mirror the feed's key type without using any production credentials.
+        self.rsa = self.work / "test-ec.pem"
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey",
+                        "-noout", "-out", self.rsa], check=True)
+        pub = self.work / "apk.pub"
+        subprocess.run(["openssl", "pkey", "-in", self.rsa, "-pubout", "-out", pub], check=True)
+        build = [sys.executable, ROOT / "packaging/build.py", "--apk", APK, "--apk-public-key"]
+        for extra in ([pub], [self.rsa, "--update-key", self.key],
+                      [pub, "--update-key", self.key, "--apk-sign-key", self.rsa]):
+            rejected = subprocess.run([*build, *extra, "--out", self.work / "bad"], capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertFalse(list((self.work / "bad").glob("*")))
+        a, b = self.work / "a", self.work / "b"
+        for out in (a, b):
+            subprocess.run([*build, pub, "--update-key", self.key, "--out", out], check=True)
+        self.assertEqual(len(list(a.iterdir())), 2)
+        for asset in a.iterdir():
+            self.assertEqual(asset.read_bytes(), (b / asset.name).read_bytes())
+        result = self.invoke(published=self.published)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ipk = next(a.glob("*.ipk"))
+        self.assertEqual(ipk.read_bytes(), (self.out / ipk.name).read_bytes())
+        def metadata(folder):
+            return subprocess.check_output([APK, "adbdump", "--format", "json", next(folder.glob("*.apk"))])
+        self.assertEqual(metadata(a), metadata(self.out))
+        with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+            runpy.run_path(str(CLI))["verify_apk"](APK, next(a.glob("*.apk")), pub.read_bytes())
+
+    def test_mismatched_apk_key(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        other = self.work / "other"
+        subprocess.run(["openssl", "genrsa", "-out", other, "2048"], check=True,
+                       stderr=subprocess.DEVNULL)
+        public = subprocess.check_output(["openssl", "pkey", "-in", other, "-pubout"])
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            runpy.run_path(str(CLI))["verify_apk"](APK, next(self.out.glob("*.apk")), public)
+        self.assertIn(b"UNTRUSTED", failure.exception.stdout)
+
+    def test_real_build(self):
+        result = self.invoke(published=self.published)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        engine = (ROOT / "src/scripts/gl-fygc-helper").read_text()
+        version = re.search(r'^VERSION="([^"]+)"$', engine, re.M)[1]
+        ipk = self.out / f"gl-fygc-helper_{version}-1_all.ipk"
+        apk = self.out / f"gl-fygc-helper-{version}-r1.apk"
+        release = self.out / "release"
+        self.assertEqual(set(self.out.iterdir()), {ipk, apk, release})
+        expected = f"gl-fygc-helper stable 1\nversion {version}\npublished {self.published}\n"
+        for package in (ipk, apk):
+            digest = hashlib.sha256(package.read_bytes()).hexdigest()
+            expected += f"{package.suffix[1:]} {package.stat().st_size} {digest}\n"
+        self.assertEqual(release.read_bytes(), expected.encode("ascii"))
+        with tarfile.open(ipk, "r:gz") as archive:
+            data = archive.extractfile("./data.tar.gz").read()
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
+            verifier = payload.extractfile("./usr/bin/fygc-verify").read()
+        self.assertIn(b"UPDATE_KEY='" + self.key.read_bytes().splitlines()[1] + b"'", verifier)
+        release.write_bytes(b"keep")
+        self.assertNotEqual(self.invoke().returncode, 0)
+        self.assertEqual(release.read_bytes(), b"keep")
+
+    def test_firmware_warning(self):
+        result = self.invoke(firmware_warning=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = (self.out / "release").read_bytes().splitlines(keepends=True)
+        self.assertEqual(len(lines), 6)
+        self.assertEqual(lines[-1], b"warning firmware\n")
+
+    def test_build_failure(self):
+        for result in (self.invoke(apk=self.work / "missing"), self.invoke(keyed=False)):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.out.exists())
+        self.key.write_bytes(b"invalid\n")
+        self.assertNotEqual(self.invoke().returncode, 0)
+        self.assertFalse(self.out.exists())
+
+    def test_existing_directory_and_symlink(self):
+        self.out.mkdir()
+        self.assertNotEqual(self.invoke().returncode, 0)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.out.rmdir()
+        self.out.symlink_to(self.work)
+        self.assertNotEqual(self.invoke().returncode, 0)
+        self.assertEqual(set(self.work.iterdir()), {self.out, self.key, self.rsa})
+
+    def test_default_publication(self):
+        before = int(time.time())
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = (self.out / "release").read_bytes().splitlines()[2]
+        self.assertRegex(line, rb"^published [1-9][0-9]{9}$")
+        self.assertLessEqual(before, int(line.split()[1]))
+        self.assertLessEqual(int(line.split()[1]), int(time.time()))
+
+    def test_publication(self):
+        result = self.invoke(published="9999999999")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.out / "release").read_bytes().splitlines()[2], b"published 9999999999")
+
+    def test_invalid_publication(self):
+        for invalid in ("", "999999999", "0123456789", "10000000000", "+1800000001",
+                        "1800000001\n", "180000000１", "1800000001.0"):
+            with self.subTest(invalid=invalid):
+                result = self.invoke(published=invalid)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"ten-digit", result.stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_package_pair(self):
+        manifest = runpy.run_path(str(CLI))["manifest"]
+        for version in ("0.999999.0", "01.0.0", "0.00.0", "0.0.01", "1.2.1000000",
+                        "1.2.3rc1", "1.2", "1.2.３"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                stage = Path(tmp)
+                ipk = stage / f"gl-fygc-helper_{version}-1_all.ipk"
+                apk = stage / f"gl-fygc-helper-{version}-r1.apk"
+                ipk.write_bytes(b"x")
+                apk.write_bytes(bytes(1048576))
+                if version != "0.999999.0":
+                    with self.assertRaises(ValueError):
+                        manifest(stage, self.published)
+                    continue
+                self.assertIn(b"version 0.999999.0\n", manifest(stage, self.published))
+                for size in (0, 1048577):
+                    apk.write_bytes(bytes(size))
+                    with self.assertRaises(ValueError):
+                        manifest(stage, self.published)
+                apk.write_bytes(b"x")
+                other = stage / "gl-fygc-helper-1.2.3-r1.apk"
+                other.write_bytes(b"x")
+                with self.assertRaises(ValueError):
+                    manifest(stage, self.published)
+                apk.unlink()
+                with self.assertRaises(ValueError):
+                    manifest(stage, self.published)
+                other.unlink()
+                with self.assertRaises(ValueError):
+                    manifest(stage, self.published)
+                apk.symlink_to(ipk)
+                with self.assertRaises(ValueError):
+                    manifest(stage, self.published)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
