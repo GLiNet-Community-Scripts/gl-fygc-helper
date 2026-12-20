@@ -1,6 +1,6 @@
 <h1 align="center">Fix Your GoodCloud Helper (FYGC) for GL.iNet Routers</h1>
 
-<p align="center"><strong>Persistently remove or restore GoodCloud from your router’s admin panel.</strong></p>
+<p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
   <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.0"><img src="docs/images/badge-release.svg" alt="Release v1.0.0"></a>
@@ -8,10 +8,15 @@
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
 
-FYGC Helper is an independent security add-on for GL.iNet routers. Once you remove GoodCloud,
-it stays removed across reboots. After a supported firmware upgrade with **Keep Settings**
+FYGC Helper is an independent security add-on for GL.iNet routers. It removes GoodCloud
+and its [supporting software](#what-changes) from your router, including the remote terminal,
+Site-to-Site and GoodPAS (formerly AstroWarp) where present.
+
+GoodCloud stays removed across reboots. After a supported firmware upgrade with **Keep Settings**
 enabled, FYGC checks whether cloud services have returned and removes them again if safety
 checks pass. Check the dashboard after upgrading. A factory reset clears this protection.
+
+**Coming soon for GL.iNet KVM devices.**
 
 ## Why FYGC exists
 
