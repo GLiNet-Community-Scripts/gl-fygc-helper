@@ -32,7 +32,7 @@ If you received a router with a crossed-out cloud in the admin panel,
 a previous administrator may have used FYGC to remove cloud
 management. Open **Cloud Services** or **Applications → GoodCloud** to check the current status.
 
-![GL-MT3000 on firmware 4.11.4 after removal, with crossed-out clouds beside Cloud Services and in the header](docs/images/mt3000-4.11.4-dashboard.jpg)
+![GL-MT3000 on firmware 4.11.4 after removal, with crossed-out clouds beside Cloud Services and in the header](docs/images/mt3000-4.11.4-dashboard.svg)
 
 These screenshots show the GL-MT3000 on firmware 4.11.4. After removal, select
 **Cloud Services** in the sidebar to open the full panel. The crossed-out cloud in the
