@@ -29,7 +29,8 @@ through that connection. On the GL-MT3000 and GL-MT6000 firmware we reviewed (4.
 sender’s signature or checking whether the owner authorized the action.
 
 If you want to remove the cloud software from your router, FYGC gives you that choice.
-We’ll keep offering FYGC for routers that ship with these components by default.
+We believe GL.iNet should install these components only when you request them.
+We’ll keep offering FYGC for devices that ship with these components installed by default.
 
 ## Update FYGC before upgrading your firmware
 
