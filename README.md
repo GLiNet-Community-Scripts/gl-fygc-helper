@@ -1,4 +1,4 @@
-<h1 align="center">FYGC Helper for GL.iNet Routers</h1>
+<h1 align="center">Fix Your GoodCloud Helper (FYGC) for GL.iNet Routers</h1>
 
 <p align="center"><strong>Persistently remove or restore GoodCloud from your router’s admin panel.</strong></p>
 
