@@ -135,6 +135,222 @@ The helper manages GL.iNet Account, GoodCloud, the remote terminal, Site-to-Site
 - **Status unavailable** means FYGC could not verify the current state. Follow the message in the
   popup. If a change is interrupted, wait and select **Check status** before trying again.
 
+<details>
+<summary>Which files does FYGC remove?</summary>
+
+FYGC uses the package lists on your router. This list combines paths from multiple firmware
+versions, so your router may have different files or startup link numbers.
+FYGC includes files from `v2ray-core` only when that package lists `/usr/bin/mptun`.
+
+To preview your router’s list over SSH before removal, run
+`gl-fygc-helper remove --yes --dry-run`. **Keep `--dry-run` in the command.**
+
+**Programs and scripts**
+
+```text
+/lib/functions/mptun.sh
+/usr/bin/alarm_event_report
+/usr/bin/echo_server
+/usr/bin/get_mplinkip.sh
+/usr/bin/get_mpsrv_delay.sh
+/usr/bin/gl-cloud
+/usr/bin/gl-p2p-daemon
+/usr/bin/mptcp-proxy.nft
+/usr/bin/mptun
+/usr/bin/mptun_tools
+/usr/bin/proxy-route.sh
+/usr/sbin/rtty
+```
+
+**Configuration, startup links and system hooks**
+
+```text
+/etc/config/gl-cloud
+/etc/config/gl_s2s
+/etc/config/mptun
+/etc/config/rtty
+/etc/dnsmasq.conf.mptun
+/etc/gl-switch.d/GoodPAS.sh
+/etc/gl_crontabs/crontabs.d/aw_arp_scan
+/etc/hotplug.d/iface/19-gl-s2s-iface
+/etc/hotplug.d/iface/99-gl-cloud
+/etc/hotplug.d/wireguard/mptun_wg_if_event.sh
+/etc/init.d/gl-alarm
+/etc/init.d/gl-cloud
+/etc/init.d/gl_s2s
+/etc/init.d/mptun
+/etc/init.d/rtty
+/etc/mptun/basic.json
+/etc/mptun/config.json
+/etc/rc.d/S89mptun
+/etc/rc.d/S95gl_s2s
+/etc/rc.d/S99gl-alarm
+/etc/rc.d/S99gl-cloud
+/etc/rc.d/S99rtty
+/etc/uci-defaults/50_rtty
+/etc/uci-defaults/51-aw_upgrade_compat.sh
+/etc/uci-defaults/gl-cloud
+/etc/uci-defaults/gl-s2s.defaults
+```
+
+**Router API and web services**
+
+```text
+/usr/lib/oui-httpd/rpc/cloud
+/usr/lib/oui-httpd/rpc/mptun
+/usr/lib/oui-httpd/rpc/rtty
+/usr/lib/oui-httpd/rpc/s2s.so
+/usr/share/gl-ngx/websocket/cloud.lua
+/usr/share/gl-ngx/websocket/mptun.lua
+/usr/share/gl-validator.d/cloud.lua
+/usr/share/gl-validator.d/mptun.lua
+/usr/share/gl-validator.d/s2s.lua
+```
+
+**Lua 5.3 modules**
+
+```text
+/usr/local/lib/lua/5.3/cloud/astrowarp.lua
+/usr/local/lib/lua/5.3/cloud/base.lua
+/usr/local/lib/lua/5.3/cloud/bluetooth.lua
+/usr/local/lib/lua/5.3/cloud/brands.lua
+/usr/local/lib/lua/5.3/cloud/clients.lua
+/usr/local/lib/lua/5.3/cloud/ethernet1.lua
+/usr/local/lib/lua/5.3/cloud/ethernet2.lua
+/usr/local/lib/lua/5.3/cloud/firewall.lua
+/usr/local/lib/lua/5.3/cloud/goodcloud.lua
+/usr/local/lib/lua/5.3/cloud/iot.lua
+/usr/local/lib/lua/5.3/cloud/lan.lua
+/usr/local/lib/lua/5.3/cloud/light.lua
+/usr/local/lib/lua/5.3/cloud/mcu.lua
+/usr/local/lib/lua/5.3/cloud/modem.lua
+/usr/local/lib/lua/5.3/cloud/ota.lua
+/usr/local/lib/lua/5.3/cloud/ovpn_client.lua
+/usr/local/lib/lua/5.3/cloud/ovpn_server.lua
+/usr/local/lib/lua/5.3/cloud/port_forward.lua
+/usr/local/lib/lua/5.3/cloud/repeater.lua
+/usr/local/lib/lua/5.3/cloud/router.lua
+/usr/local/lib/lua/5.3/cloud/security.lua
+/usr/local/lib/lua/5.3/cloud/system.lua
+/usr/local/lib/lua/5.3/cloud/tethering.lua
+/usr/local/lib/lua/5.3/cloud/thread.lua
+/usr/local/lib/lua/5.3/cloud/thread_utils.lua
+/usr/local/lib/lua/5.3/cloud/utils.lua
+/usr/local/lib/lua/5.3/cloud/vpn_policy.lua
+/usr/local/lib/lua/5.3/cloud/wg_client.lua
+/usr/local/lib/lua/5.3/cloud/wg_server.lua
+/usr/local/lib/lua/5.3/cloud/wifi.lua
+/usr/local/lib/lua/5.3/eco/mqtt.lua
+/usr/local/lib/lua/5.3/gl/astrowarp.lua
+/usr/local/lib/lua/5.3/gl/cloud.so
+```
+
+**Lua 5.4 modules**
+
+```text
+/usr/local/lib/lua/5.4/cloud/astrowarp.lua
+/usr/local/lib/lua/5.4/cloud/base.lua
+/usr/local/lib/lua/5.4/cloud/bluetooth.lua
+/usr/local/lib/lua/5.4/cloud/brands.lua
+/usr/local/lib/lua/5.4/cloud/cable.lua
+/usr/local/lib/lua/5.4/cloud/cellular.lua
+/usr/local/lib/lua/5.4/cloud/clients.lua
+/usr/local/lib/lua/5.4/cloud/ddns.lua
+/usr/local/lib/lua/5.4/cloud/dpi.lua
+/usr/local/lib/lua/5.4/cloud/ethernet1.lua
+/usr/local/lib/lua/5.4/cloud/ethernet2.lua
+/usr/local/lib/lua/5.4/cloud/ethernet_usb.lua
+/usr/local/lib/lua/5.4/cloud/firewall.lua
+/usr/local/lib/lua/5.4/cloud/goodcloud.lua
+/usr/local/lib/lua/5.4/cloud/iot.lua
+/usr/local/lib/lua/5.4/cloud/ipv6.lua
+/usr/local/lib/lua/5.4/cloud/kmwan.lua
+/usr/local/lib/lua/5.4/cloud/lan.lua
+/usr/local/lib/lua/5.4/cloud/light.lua
+/usr/local/lib/lua/5.4/cloud/mcu.lua
+/usr/local/lib/lua/5.4/cloud/mesh.lua
+/usr/local/lib/lua/5.4/cloud/modem.lua
+/usr/local/lib/lua/5.4/cloud/netifyd.lua
+/usr/local/lib/lua/5.4/cloud/ota.lua
+/usr/local/lib/lua/5.4/cloud/ovpn_client.lua
+/usr/local/lib/lua/5.4/cloud/ovpn_server.lua
+/usr/local/lib/lua/5.4/cloud/port_forward.lua
+/usr/local/lib/lua/5.4/cloud/repeater.lua
+/usr/local/lib/lua/5.4/cloud/router.lua
+/usr/local/lib/lua/5.4/cloud/safe.lua
+/usr/local/lib/lua/5.4/cloud/security.lua
+/usr/local/lib/lua/5.4/cloud/system.lua
+/usr/local/lib/lua/5.4/cloud/tethering.lua
+/usr/local/lib/lua/5.4/cloud/thread.lua
+/usr/local/lib/lua/5.4/cloud/thread_utils.lua
+/usr/local/lib/lua/5.4/cloud/utils.lua
+/usr/local/lib/lua/5.4/cloud/vlan_subnet.lua
+/usr/local/lib/lua/5.4/cloud/vpn_policy.lua
+/usr/local/lib/lua/5.4/cloud/wg_client.lua
+/usr/local/lib/lua/5.4/cloud/wg_server.lua
+/usr/local/lib/lua/5.4/cloud/wifi.lua
+/usr/local/lib/lua/5.4/eco/mqtt.lua
+/usr/local/lib/lua/5.4/gl/cloud.so
+```
+
+**Dashboard menus, pages and translations**
+
+```text
+/usr/share/oui/menu.d/account.json
+/usr/share/oui/menu.d/astrowarp.json
+/usr/share/oui/menu.d/cloud.json
+/usr/share/oui/menu.d/goodpas.json
+/www/i18n/gl-sdk4-ui-astrowarp.de.json
+/www/i18n/gl-sdk4-ui-astrowarp.en.json
+/www/i18n/gl-sdk4-ui-astrowarp.es.json
+/www/i18n/gl-sdk4-ui-astrowarp.it.json
+/www/i18n/gl-sdk4-ui-astrowarp.ja.json
+/www/i18n/gl-sdk4-ui-astrowarp.zh-cn.json
+/www/i18n/gl-sdk4-ui-astrowarp.zh-tw.json
+/www/i18n/gl-sdk4-ui-cloud.de.json
+/www/i18n/gl-sdk4-ui-cloud.en.json
+/www/i18n/gl-sdk4-ui-cloud.es.json
+/www/i18n/gl-sdk4-ui-cloud.it.json
+/www/i18n/gl-sdk4-ui-cloud.ja.json
+/www/i18n/gl-sdk4-ui-cloud.zh-cn.json
+/www/i18n/gl-sdk4-ui-cloud.zh-tw.json
+/www/i18n/gl-sdk4-ui-goodpas.de.json
+/www/i18n/gl-sdk4-ui-goodpas.en.json
+/www/i18n/gl-sdk4-ui-goodpas.es.json
+/www/i18n/gl-sdk4-ui-goodpas.it.json
+/www/i18n/gl-sdk4-ui-goodpas.ja.json
+/www/i18n/gl-sdk4-ui-goodpas.zh-cn.json
+/www/i18n/gl-sdk4-ui-goodpas.zh-tw.json
+/www/views/gl-sdk4-ui-account.common.js.gz
+/www/views/gl-sdk4-ui-astrowarp.common.js.gz
+/www/views/gl-sdk4-ui-cloud.common.js.gz
+/www/views/gl-sdk4-ui-goodpas.common.js.gz
+```
+
+**Generated files, when present**
+
+```text
+/etc/mp_connection_info
+/etc/mp_ip_mapping_info
+/etc/mp_scan_ip_mac_info
+/etc/mpcon_hosts
+/etc/mphosts
+/etc/mptun/debugip
+/etc/mptun/mp_token
+/etc/mptun/mpnet.json
+/etc/mptun/mpnet_conf
+/etc/mptun/policy.json
+/etc/mptun/server_delay
+```
+
+**Scheduled job**
+
+FYGC moves the active `/tmp/gl_crontabs/crontabs.d/aw_arp_scan` file aside and removes
+its entry from `/tmp/gl_crontabs/root`. If the file was already moved during an interrupted
+removal, FYGC can finish updating the schedule.
+
+</details>
+
 ## Changing the setting
 
 Connect locally and keep a current backup. Removing cloud services can disconnect anyone using them.
