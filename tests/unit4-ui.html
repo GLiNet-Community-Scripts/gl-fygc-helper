@@ -114,7 +114,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     if (mode==='timeout') throw Error('private');
     if (method==='update') {
       if (mode && !['wrong','unknown','malformed'].includes(mode)) return {ok:false,code:mode};
-      const reply={ok:true,state,components,packaged,updatable,update:'current',version:'1.2.3'};
+      const reply={ok:true,state,components,packaged,updatable,update:'current',version:'1.2.3',cache:'ready'};
       if (mode==='wrong') reply.state='stock';
       if (mode==='unknown') reply.update='available';
       if (mode==='malformed') reply.version='<private>';
@@ -139,6 +139,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   marker().click(); await Promise.resolve(); check('GoodCloud removed');
   check('What is FYGC Helper?');
   const help = dialog.querySelector('details');
+  assert(help.textContent.includes('Fix Your GoodCloud Helper (FYGC)'), 'expanded FYGC name');
   const credit = help.querySelector('.credit a');
   assert(credit && !help.open && !credit.checkVisibility(),'credit hidden by default');
   const expanded = new Promise(resolve => help.addEventListener('toggle',resolve,{once:true}));
@@ -405,14 +406,23 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
       dialog.close(); menu().click(); await settle();
       assert(!updateButton(),'ineligible update');
     }
+    settings={cache:'invalid',registration:'present'};
+    state='removed'; dialog.close(); menu().click(); await settle();
+    check('Review package recovery');
+    assert(!dialog.textContent.includes('Select Update FYGC before'),'unsafe cache advice');
+    settings={cache:'missing',registration:'present'};
     state='stock';
     dialog.close(); marker().click(); await settle(); check('GoodCloud installed');
     assert(!updateButton(),'update in quick view');
     click('Manage GoodCloud');
     assert(actions.length===before,'automatic update');
     assert(updateButton(),'missing update for packaged stock');
+    check('Select Update FYGC before upgrading firmware');
     check('firmware');
     click('Update FYGC'); await settle(); check('1.2.3'); check('up to date'); check('Remove GoodCloud');
+    check('offline installer cache is ready');
+    assert(!dialog.textContent.includes('cache is missing'),'cache warning remained after repair');
+    settings={};
     state='removed'; dialog.close(); menu().click(); await settle();
     const refusals={busy:'firmware upgrade', refused:'stopped before', recovery_review:'recovery data',
       update_preflight:'download', update_repair:'package files'};

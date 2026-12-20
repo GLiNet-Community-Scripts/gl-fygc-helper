@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.0"><img src="docs/images/badge-release.svg" alt="Release v1.0.0"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.1"><img src="docs/images/badge-release.svg" alt="Release v1.0.1"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -63,13 +63,28 @@ header opens a shorter status view.
 **Installing FYGC leaves GoodCloud installed.** Connect locally and back up your settings first.
 If you already have FYGC, see [Updating FYGC](#updating-fygc).
 
+Unsure which package to use? [Install over SSH](#install-over-ssh-ipk-or-apk) to select it automatically.
+For either LuCI method, open **System → Advanced Settings → Go To LuCI** in the GL.iNet admin panel.
+
 ### Install through LuCI (pre-OP25 routers, IPK)
 
-On **OP25 (APK)** or unsure which package to use? Skip to [Install over SSH](#install-over-ssh-ipk-or-apk).
+1. [Download the v1.0.1 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/gl-fygc-helper_1.0.1-1_all.ipk) to your computer.
+2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
-1. [Download the v1.0.0 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.0/gl-fygc-helper_1.0.0-1_all.ipk) to your computer.
-2. In the GL.iNet admin panel, open **System → Advanced Settings → Go To LuCI**.
-3. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
+### Install through LuCI (OP25 routers, APK)
+
+1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
+   [v1.0.1 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/gl-fygc-helper-1.0.1-r1.apk).
+   Use **Download raw file** on the key page, or copy the entire key including the BEGIN and END lines.
+2. In LuCI, open **System → Administration → Repo Public Keys**.
+   Drop the PEM file into the box or paste its contents, then select **Add key**.
+3. Open **System → Software → Upload Package**, select the APK and confirm installation.
+
+Adding the key lets the router trust other packages signed with it. You can remove the key
+from **Repo Public Keys** after installation. To trust the key only for this installation,
+use the SSH installer below.
+If LuCI reports `UNTRUSTED signature`, check that you selected the APK and imported
+the APK key. The `fygc.pub` key used to verify the SSH installer serves a different purpose.
 
 ### Install over SSH (IPK or APK)
 
@@ -79,8 +94,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.0/install-gl-fygc-helper.sh -o "$f" &&
-  echo "9e2ad3c021b29f880787124ac3777e47d00f9cee150d482aa58636ff52f73556  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/install-gl-fygc-helper.sh -o "$f" &&
+  echo "d80abb6e37f07920dcde1f3cae027c66927af4325bb9776d965c3794adb1c8de  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -94,13 +109,17 @@ FYGC to keep both packages available after a firmware upgrade.
 
 Reload the GL.iNet admin panel and open **FYGC Helper** to review the removal plan.
 
+LuCI installs only the package you upload. On FYGC 1.0.1 or later, select **Update FYGC**
+to prepare the offline installer cache before upgrading firmware. On v1.0.0, see
+[offline recovery](docs/offline-registration.md#check-recovery-readiness).
+
 <details>
 <summary>Verify the IPK or installer manually</summary>
 
 For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
 
 ```text
-eec728d78f6d20a1f032dd92b9387041e0183b32f35dcee1b7643c455026de85
+cbfaa7517065f8554af764efa7d6c06dceed3a4fd31a010bd2702ec9b09fdf5a
 ```
 
 For the SSH installer, you can also verify its signature yourself.

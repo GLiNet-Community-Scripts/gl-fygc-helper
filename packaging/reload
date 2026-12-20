@@ -32,7 +32,7 @@ done
 engine=/usr/bin/gl-fygc-helper
 [ -f "$engine" ] && [ ! -L "$engine" ] && sum=$(sha256sum <"$engine") &&
 	[ "${sum%% *}" = "$digest" ] || exit 1
-if [ -s /www/gl_home.html ] && [ -s /usr/share/gl-ngx/oui-access.lua ] && nginx -t; then
+if [ -s /www/gl_home.html ] && [ -s /usr/share/gl-ngx/oui-access.lua ] && nginx -t -q; then
 	# A stopped server will read the validated configuration on its next start.
 	if pidof nginx >/dev/null; then nginx -s reload; else [ "$?" = 1 ]; fi
 else

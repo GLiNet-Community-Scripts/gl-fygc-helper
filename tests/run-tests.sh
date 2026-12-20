@@ -109,7 +109,7 @@ for pm in $PMS; do
 	check "1 $pm stock status scans processes" $?
 	has "$f" 'switch rtty.general.ssh_en 1'
 	check "1 $pm stock status reads switches" $?
-	has "$f" 'gl-fygc-helper 1.0.0'
+	has "$f" 'gl-fygc-helper 1.0.1'
 	check "1 $pm stock status version line" $?
 	has "$f" "package-manager $pm"
 	check "1 $pm stock status package-manager" $?

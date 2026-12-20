@@ -60,7 +60,7 @@ cat >/usr/sbin/nginx <<'EOF'
 if [ -e /tmp/managed ] && flock -n /etc /host/bin/true; then echo unlocked >>/tmp/events; fi
 echo "$*" >>/tmp/events
 case "$*" in
--t) if [ -f /etc/nginx/gl-conf.d/fygc.conf.fygc-disabled ] &&
+-t|'-t -q') if [ -f /etc/nginx/gl-conf.d/fygc.conf.fygc-disabled ] &&
         [ ! -e /etc/nginx/gl-conf.d/fygc.conf ]; then echo fallback >>/tmp/events; fi
     [ ! -f /tmp/written ] || [ ! -f /tmp/stock-invalid ] || exit 1
     [ ! -f /tmp/invalid ] || [ ! -f /tmp/written ] || [ ! -e /etc/nginx/gl-conf.d/fygc.conf ] ||
@@ -185,7 +185,7 @@ fi
             assert "active" in output and "disabled" not in output
         elif fault in ("invalid", "postfail", "deep", "bad-receipt", "invalid-tamper"):
             assert "disabled" in output and "active" not in output and "-s reload" not in output
-            assert output.count("-t") >= 2
+            assert output.count("-t") + output.count("-t -q") >= 2
         else:
             count = 0 if fault in ("tamper", "stopped", "unknown") or action == "register" else 1
             assert "active" in output and output.count("-s reload") == count

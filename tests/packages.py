@@ -101,7 +101,11 @@ def lifecycle(root, apk, payload, mode):
 def test_reload(work):
     log = work / "log"
     stub = work / "nginx"
-    stub.write_text('#!/bin/sh\necho "$*" >> "$LOG"\n[ "$FAIL" != "$1" ]\n')
+    stub.write_text("""#!/bin/sh
+echo "$*" >> "$LOG"
+if [ "$FAIL" = "$1" ]; then echo 'nginx failure' >&2; exit 1; fi
+if [ "$1" = -t ] && [ "${2:-}" != -q ]; then echo 'syntax is ok' >&2; fi
+""")
     stub.chmod(0o755)
     pidof = work / "pidof"
     pidof.write_text('#!/bin/sh\n[ "$1" = nginx ] && exit "${PID_STATUS:-0}"\n')
@@ -117,15 +121,15 @@ def test_reload(work):
                        .replace("/usr/bin/gl-fygc-helper", str(helper)))
     install.chmod(0o755)
     for offline, arg, fail, expected in [
-        ("", "configure", "", ["-t", "-s reload"]),
-        ("", "remove", "", ["-t", "-s reload"]),
+        ("", "configure", "", ["-t -q", "-s reload"]),
+        ("", "remove", "", ["-t -q", "-s reload"]),
         ("", "upgrade", "", []),
         ("/image", "configure", "", []),
-        ("", "configure", "-t", ["-t", "guard-ui"]),
-        ("", "configure", "-s", ["-t", "-s reload"]),
-        ("", "configure", "stopped", ["-t"]),
-        ("", "configure", "probe", ["-t"]),
-        ("", "configure", "guard", ["-t", "guard-ui"]),
+        ("", "configure", "-t", ["-t -q", "guard-ui"]),
+        ("", "configure", "-s", ["-t -q", "-s reload"]),
+        ("", "configure", "stopped", ["-t -q"]),
+        ("", "configure", "probe", ["-t -q"]),
+        ("", "configure", "guard", ["-t -q", "guard-ui"]),
     ]:
         log.write_text("")
         env = dict(PATH=f"{work}:/usr/bin:/bin", LOG=str(log), FAIL=fail, IPKG_INSTROOT=offline)
@@ -133,7 +137,11 @@ def test_reload(work):
                    GUARD="3" if fail == "guard" else "10")
         if fail == "guard":
             env["FAIL"] = "-t"
-        result = subprocess.run([install, arg], env=env)
+        result = subprocess.run([install, arg], env=env, capture_output=True, text=True)
+        if fail in ("-t", "-s", "guard"):
+            assert "nginx failure" in result.stderr
+        else:
+            assert not result.stderr, result.stderr
         assert (result.returncode != 0) == (fail in ("-s", "probe", "guard"))
         assert log.read_text().splitlines() == expected
 
@@ -157,27 +165,27 @@ def test_reload(work):
     pref.chmod(0o600)
     assert remove("upgrade") == remove(offline="/image") == [] and pref.exists()
     engine.touch()
-    assert remove() == ["-t", "-s reload"] and pref.exists()
+    assert remove() == ["-t -q", "-s reload"] and pref.exists()
     assert cache.exists()
     engine.unlink()
     saved = pref.rename(work / "saved")
     pref.symlink_to(saved)
-    assert remove() == ["-t", "-s reload"] and pref.is_symlink()
+    assert remove() == ["-t -q", "-s reload"] and pref.is_symlink()
     assert not cache.exists()
     pref.unlink()
     saved.rename(pref)
     pref.chmod(0o644)
-    assert remove() == ["-t", "-s reload"] and pref.exists()
+    assert remove() == ["-t -q", "-s reload"] and pref.exists()
     pref.chmod(0o600)
-    assert remove() == ['-S -t 3 call service delete {"name":"fygc-updates"}', "-t", "-s reload"]
+    assert remove() == ['-S -t 3 call service delete {"name":"fygc-updates"}', "-t -q", "-s reload"]
     assert not pref.exists()
     for mode in ("manual", "automatic", "notify"):
         marker = f"FYGC1 {mode} 0.3.0 1800000000 repair 1800000000\n"
         pref.write_text(marker)
         pref.chmod(0o600)
-        assert remove() == ["-t", "-s reload"] and pref.read_text() == marker
+        assert remove() == ["-t -q", "-s reload"] and pref.read_text() == marker
     env["PID_STATUS"] = "1"
-    assert remove() == ["-t"]
+    assert remove() == ["-t -q"]
     env["PID_STATUS"] = "0"
     for fail in ("-t", "-s"):
         env["FAIL"] = fail

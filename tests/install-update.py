@@ -89,7 +89,17 @@ asset=${3##*/}
 [ "$3" = "https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest/download/$asset" ]
 printf '%s\n' "$PWD" >>"$WORK/log"
 if [ "$CASE" = no-companion ] && [ "$2" = "payload.$OTHER" ]; then exit 22; fi
-cat "$WORK/out/$asset" >"$2"
+if [ "${CURRENT:-}" = 1 ]; then
+    case "$asset" in
+        gl-fygc-helper_0.3.0-1_all.ipk) asset=payload.ipk ;;
+        gl-fygc-helper-0.3.0-r1.apk) asset=payload.apk ;;
+        release|release.sig) ;;
+        *) exit 22 ;;
+    esac
+    cat "$WORK/cache_source/$asset" >"$2"
+else
+    cat "$WORK/out/$asset" >"$2"
+fi
 if [ "$CASE" = corrupt ] && [ "$2" = "payload.$FMT" ]; then printf x >>"$2"; fi
 if [ "$CASE" = race ]; then touch /tmp/sysupgrade.img; fi
 ''')
@@ -238,6 +248,43 @@ esac ;; esac
             invoke("cache-release", scenario="full", rc=14)
             assert not cache.exists()
             check_status("missing")
+            if registered:
+                env["CURRENT"] = "1"
+                command = ("update", "--confirm-" + phase)
+                native_before = snapshot(off)
+                invoke("preferences", "automatic")
+                invoke("scheduled", requests=2)
+                invoke("preferences", "manual")
+                assert not cache.exists()
+                for failure, count in (("corrupt", 3), ("no-companion", 4), ("full", 4)):
+                    invoke(*command, scenario=failure, rc=14, requests=count)
+                    assert not cache.exists()
+                assert invoke(*command, requests=4) == "current 0.3.0\n"
+                check_cache(cache_source)
+                check_status("ready")
+                assert invoke(*command, requests=2) == "current 0.3.0\n"
+                # A valid signed pair for a different version must be replaced.
+                for file in cache.iterdir():
+                    source = out / file.name if file.name.startswith("release") else next(out.glob("*" + file.suffix))
+                    file.write_bytes(source.read_bytes())
+                check_status("stale")
+                stale = snapshot(cache)
+                invoke(*command, scenario="no-companion", rc=14, requests=4)
+                assert snapshot(cache) == stale
+                invoke(*command, requests=4)
+                check_cache(cache_source)
+                (cache / "release.sig").unlink()
+                invoke(*command, requests=4)
+                check_cache(cache_source)
+                shutil.rmtree(cache)
+                cache.mkdir(mode=0o700)
+                (cache / "payload.apk").symlink_to(cache_source / "payload.apk")
+                invoke(*command, rc=4, requests=2)
+                assert (cache / "payload.apk").is_symlink()
+                shutil.rmtree(cache)
+                assert snapshot(off) == native_before and snapshot(base / "etc") == before
+                del env["CURRENT"]
+                print(pm, phase, "manual cache repair passed", flush=True)
             assert "gl-fygc-helper register-local" in invoke("--help")
             invoke("cache-release")
             check_cache(cache_source)

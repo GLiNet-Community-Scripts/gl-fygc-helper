@@ -79,7 +79,14 @@ FYGC found duplicate records, an incomplete or unrecognized opkg installation st
 or an APK error flag for files, scripts or extended attributes. You can still stop daily
 checks. See [package recovery](../packaging/README.md#recovering-an-interrupted-fygc-update).
 
-To retry a cache refresh, obtain the exact installed release and its detached manifest
+Starting with FYGC 1.0.1, select **Update FYGC** in the dashboard. If the installed
+version is current, FYGC downloads and verifies both packages when the cache is
+missing, stale or incomplete. If the cache is invalid, FYGC refuses to overwrite
+unsafe paths or permissions. Keep your backup and get help if the warning persists.
+A successful refresh leaves the installed package and GoodCloud state
+alone. A ready cache needs no package downloads. Scheduled checks skip this repair.
+
+For v1.0.0 or a manual offline refresh, obtain the exact installed release and its detached manifest
 signature from a trusted source. In a new private root-owned directory with mode 0700,
 use the four local names in the table above. Run `gl-fygc-helper cache-release` there and
 check status again. If the command refuses, resolve any partial installation, permission

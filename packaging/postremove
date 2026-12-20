@@ -27,6 +27,6 @@ if [ ! -e /usr/bin/gl-fygc-helper ] && [ -f "$pref" ] && [ ! -L "$pref" ] &&
 		ubus -S -t 3 call service delete '{"name":"fygc-updates"}' >/dev/null 2>&1 || :
 	fi
 fi
-nginx -t || exit 1
+nginx -t -q || exit 1
 if pidof nginx >/dev/null; then nginx -s reload || exit 1; else [ "$?" = 1 ] || exit 1; fi
 exit "$result"

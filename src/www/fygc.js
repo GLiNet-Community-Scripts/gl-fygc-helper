@@ -143,8 +143,10 @@
         ? 'Before updating FYGC, restore APK registration from the matching cache over SSH with gl-fygc-helper register-local. If it fails, contact support.'
         : 'Contact support to restore APK registration before updating FYGC. A matching installer cache is required.');
     } else if (['missing','stale','invalid'].includes(data.cache)) {
-      notes.push('The offline installer cache is ' + data.cache +
-        '. Before upgrading firmware, refresh the cache so FYGC can restore its package registration.');
+      const advice = data.cache !== 'invalid' && data.updatable === true && !restrictedUpdates(data)
+        ? 'Select Update FYGC before upgrading firmware to refresh the cache, even if FYGC is current.'
+        : 'Review package recovery before upgrading firmware.';
+      notes.push('The offline installer cache is ' + data.cache + '. ' + advice);
     }
     return notes.join(' ');
   }
@@ -361,7 +363,8 @@
         updatable = false;
         notice = repair;
       } else if (saving) notice = 'Update settings saved.';
-      else if (updating) notice = 'FYGC ' + data.version + ' is up to date.';
+      else if (updating) notice = 'FYGC ' + data.version + ' is up to date.' +
+        (data.cache === 'ready' ? ' The offline installer cache is ready.' : '');
       else if (method === 'prepare') notice = 'Permissions prepared. GoodCloud is still installed.';
       else if (!reading) notice = reloadNotice;
     } else {
@@ -393,7 +396,7 @@
   function documentation() {
     const details = element('details','','note');
     details.append(element('summary','What is FYGC Helper?'),
-      element('p','FYGC is an independent add-on installed by a router administrator. It lets you remove or restore GL.iNet cloud management locally. It can repeat removal after a firmware upgrade that retains settings.'),
+      element('p','Fix Your GoodCloud Helper (FYGC) is an independent add-on installed by a router administrator. It lets you remove or restore GL.iNet cloud management locally. It can repeat removal after a firmware upgrade that retains settings.'),
       element('p',(components.length ? 'This router’s cloud components include ' + components.join(', ') + '. ' : '') +
         'Local administration remains available. These controls leave Dynamic DNS alone.'));
     details.append(externalLink('FYGC README on GitHub',readme));
