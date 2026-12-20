@@ -567,6 +567,9 @@ when the service is stopped. Turn off any options you don’t need.
 
 FYGC Helper is a project from [RemoteToHome](https://remotetohome.io/).
 
+RemoteToHome Consulting (RTH) is a security consultancy offering affordable Networking, VPN & IT
+solutions for digital nomads, expats and small business.
+
 <a href="https://remotetohome.io/"><img src="docs/images/gl-inet-business-partner.svg" width="220" alt="RemoteToHome — GL.iNet Business Partner"></a>
 
 Thanks to [Thaad-QR](https://github.com/Thaad-QR/glinet-remove-goodcloud)
