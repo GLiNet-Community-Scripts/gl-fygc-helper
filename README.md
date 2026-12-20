@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.0"><img src="docs/images/badge-release.svg" alt="Release v1.0.0"></a>
-  <a href="#hardware-testing"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
+  <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
 
@@ -52,9 +52,6 @@ header opens a shorter status view.
 | --- | --- |
 | ![GoodCloud installed, with Remove GoodCloud available](docs/images/mt3000-4.11.4-installed.jpg) | ![GoodCloud removed, with Restore GoodCloud available](docs/images/mt3000-4.11.4-removed.jpg) |
 
-The screenshots show FYGC 1.0.0 with signed updates enabled. Update controls
-appear only in builds configured with a release verification key.
-
 ## First installation
 
 **Installing FYGC leaves GoodCloud installed.** Connect locally and back up your settings first.
@@ -82,10 +79,10 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 )
 ```
 
-This checks the installer checksum. The installer verifies the signed release,
-selects the right package and saves both formats for
-[offline package registration](docs/offline-registration.md). Installing just the IPK
-with opkg on our GL-MT3000 running 4.11.4 created no cache.
+The command checks the installer checksum. The installer verifies the signed release,
+selects the right package for your router and saves both IPK and APK files for
+[offline package registration](docs/offline-registration.md). Choose SSH if you want
+FYGC to keep both packages available after a firmware upgrade.
 
 ### After installation
 
@@ -95,7 +92,6 @@ Reload the GL.iNet admin panel and open **FYGC Helper** to review the removal pl
 <summary>Verify the IPK or installer manually</summary>
 
 For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
-We tested the IPK with opkg. We haven’t tested the LuCI upload screen.
 
 ```text
 eec728d78f6d20a1f032dd92b9387041e0183b32f35dcee1b7643c455026de85
@@ -383,8 +379,8 @@ If the hardware switch is assigned to GoodPAS, change that assignment first.
 FYGC refuses removal in these cases, even with `--yes`.
 
 **Using mesh or a cloud binding?** Removal disables GoodCloud remote access.
-FYGC leaves the local mesh switch unchanged. We have not
-verified local mesh operation with these services removed. Connect locally and
+FYGC leaves the local mesh switch unchanged, but local mesh operation after removal
+is unconfirmed. Connect locally and
 preview the full plan with `gl-fygc-helper remove --yes --dry-run`. Keep
 `--dry-run` in the preview command. Only run `gl-fygc-helper remove --yes`
 if you accept the plan and have a backup.
@@ -395,32 +391,26 @@ dashboard. If permissions block the preview, follow the
 [recovery steps](packaging/README.md#interrupted-operations) first. Your
 previous confirmation applied only to the original removal.
 
-The panel lists the main services. Removal also covers supporting files. For the full list,
-preview the plan over SSH as described above. Read the confirmation and keep the tab open
-until the change finishes.
+The panel lists the main services. The SSH preview also lists the supporting files.
+Read the confirmation and keep the tab open until the change finishes.
 
 **Restore GoodCloud** puts back the firmware files and stops automatic removal. Switches disabled by
 FYGC stay off. If you inherited the router, review account ownership and remote access settings
 before enabling services. Reload the dashboard to refresh the vendor menus.
 
-On firmware with the GoodPAS `aw_arp_scan` job, Restore also puts the job back
-in GL’s live schedule, including after a reboot. FYGC checks that the schedule matches
-its source files before changing it. If GL skipped starting its enabled timer
-because the schedule was empty, FYGC starts it for the restored job. It leaves
-disabled timers off. If the schedule check fails, keep the recovery record
-and inspect the schedule before retrying Restore.
+If your firmware includes the GoodPAS scan job, FYGC restores it to the schedule.
+If the schedule check fails, keep the recovery record and inspect the schedule before retrying.
 
-FYGC recognizes the three Lua 5.3 files seen on MT3000 firmware 4.6.8. When moving
-to Lua 5.4, it checks the saved removal record and the package lists in both
-the running system and the firmware image (`/rom`). If all three replacements match, the restore preview marks the old
-paths as `retired`. Restore uses the new modules and leaves the old paths absent.
-Other layouts, including the larger Lua 5.3 file set on GL-MT2500 firmware 4.7.15,
-can require manual recovery. Restore GoodCloud before upgrading from those layouts.
+**Upgrading from Lua 5.3 to 5.4?** FYGC recognizes the three cloud files on the
+GL-MT3000 running 4.6.8. If your firmware uses a larger set, as on the GL-MT2500
+running 4.7.15, restore GoodCloud before upgrading to avoid manual recovery.
+If the restore preview marks a file as `retired`, FYGC leaves the obsolete file out.
 
-Some APK firmware no longer includes `/etc/gl-switch.d/GoodPAS.sh`. When the
-saved removal record and the current firmware's package lists confirm that
-transition, the restore preview marks this switch action as `retired`.
-FYGC leaves the obsolete file absent.
+<details>
+<summary>How to recover after a firmware upgrade</summary>
+
+Switching firmware branches can also change package managers. Review
+[registration recovery](docs/offline-registration.md) before relying on Keep Settings.
 
 After Keep Settings, FYGC can use its [signed offline cache](docs/offline-registration.md)
 to register the same version with the new package manager. Registration can
@@ -450,14 +440,13 @@ If an upgrade interrupts automatic removal, FYGC can resume from a verified chec
 on the next boot. If the recovery record is incomplete, FYGC stops. Check the dashboard
 after upgrading and keep your backup until you have verified the result.
 
-GL starts nginx normally. FYGC’s early removal check does not start or test nginx. If the package
-record is missing, the later registration check waits for nginx to be running. It checks
-the dashboard configuration and skips the reload when the installed files are identical.
 If the dashboard disappears after an upgrade, connect over SSH. Running
 `gl-fygc-helper guard-ui` can disable FYGC’s dashboard integration when required GL files are missing or
 its configuration prevents nginx from passing validation. This does not
 restore GoodCloud or reload nginx. Keep SSH open and follow the
 [recovery instructions](packaging/README.md#interrupted-operations).
+
+</details>
 
 ## Updating FYGC
 
@@ -499,8 +488,7 @@ before running `gl-fygc-helper preferences manual` over SSH.
 <details>
 <summary>What does a firmware warning look like?</summary>
 
-This screenshot shows a signed test warning on an MT3000 running 4.11.4.
-The 1.0.1 update and firmware warning were simulated for this example.
+The warning and version 1.0.1 update shown below are simulated.
 
 ![FYGC showing a test firmware warning and an available update with GoodCloud removed](docs/images/mt3000-4.11.4-warning.jpg)
 
@@ -543,54 +531,17 @@ does not confirm deletion.
 
 ## Factory reset and remote access
 
-On an MT3000 running firmware 4.11.4, a factory reset removed FYGC, its startup protection
-and its recovery data. The stock cloud components returned.
+On the GL-MT3000 with firmware 4.11.4, a factory reset clears FYGC, its startup
+protection and its recovery data. The stock cloud components return.
 
-**Review remote access settings before enabling GoodCloud.** After the reset, the remote
-terminal (RTTY) had both SSH and web access options enabled. We saw the same settings in a
-separate test when we deleted FYGC and reinstalled 4.11.4 with Keep Settings enabled.
-The same two options were enabled after a 4.11.4 to 4.11.5 Keep Settings upgrade
-with GoodCloud installed. In all three tests, RTTY autostart was disabled and the service was
-inactive when checked. We did not test remote connectivity.
-
-## Hardware testing
-
-We ran the signed v1.0.0 installer from GitHub on two routers with GoodCloud installed.
-It selected APK on the GL-MT3000 (4.11.2-op25 beta1) and IPK on the GL-MT3600BE (4.9.2).
-Both routers cached both package formats. After deleting FYGC, the installed package
-lists and the cloud files we checked matched their original state.
-
-We tested signed v1.0.0 release candidate 2 on the GL-MT3000 with GoodCloud installed.
-We installed the signed packages directly with opkg or apk. These tests did not cover
-cloud removal, restore, automatic removal after an upgrade, plugin updates or a live
-GitHub installation. We checked the dashboard scripts served by the router without
-signing in to the dashboard.
-
-| Firmware | Signed package checks |
-| --- | --- |
-| 4.11.4 | IPK installation, dashboard script delivery, cache and deletion |
-| 4.11.4 → 4.11.5 | Keep Settings upgrade, automatic package registration recovery, fresh IPK installation and deletion |
-| 4.11.2-op25 beta1 | APK signature verification, unsigned package rejection, installation, cache and deletion |
-
-Earlier tests used development builds. We tested the installer with local downloads
-on both package managers. We also restored GoodCloud after a manual MT3000 branch
-change from 4.11.4 to 4.11.2-op25 beta1 using `--keep-duplicates`. The restore
-left the retired GoodPAS switch action absent. Coverage varies by model and firmware.
-
-| Router | Firmware | Checks performed |
-| --- | --- | --- |
-| GL-MT3000 | 4.6.8 | Applications menu, removal and restore |
-| GL-MT3000 | 4.11.4 | Dashboard deletion with GoodCloud installed and removed, updates, Keep Settings and factory reset |
-| GL-MT3000 | 4.11.2-op25 beta1 | APK installation, updates, registration recovery and deletion |
-| GL-MT3600BE | 4.9.2 | IPK installation and deletion with an existing cloud binding preserved |
-| GL-AXT1800 | 4.8.4 beta2 | IPK installation with cloud removal already active, dashboard scripts and internet access |
-
-Switching firmware branches can also change package managers. Review
-[registration recovery](docs/offline-registration.md) before relying on Keep Settings.
+**Review remote access settings before enabling GoodCloud.** After a reset or firmware
+upgrade, the SSH and web access options for the remote terminal (RTTY) may be enabled even
+when the service is stopped. Turn off any options you don’t need.
 
 ## Credits and licence
 
 Thanks to [Thaad-QR](https://github.com/Thaad-QR/glinet-remove-goodcloud)
 for sharing field observations about GoodCloud removal on the GL-E5800.
+FYGC Helper is an independent implementation and uses no code from that project.
 
 Licensed under [GPL-3.0-or-later](LICENSE).
