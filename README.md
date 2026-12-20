@@ -8,10 +8,26 @@
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
 
-FYGC Helper is an independent add-on for GL.iNet routers. Once you remove GoodCloud, it stays
-removed across reboots. With **Keep Settings** enabled, FYGC checks for returning cloud services
-after supported firmware upgrades and removes them again if safety checks pass. Check the
-dashboard after upgrading. A factory reset clears this protection.
+FYGC Helper is an independent security add-on for GL.iNet routers. Once you remove GoodCloud,
+it stays removed across reboots. After a supported firmware upgrade with **Keep Settings**
+enabled, FYGC checks whether cloud services have returned and removes them again if safety
+checks pass. Check the dashboard after upgrading. A factory reset clears this protection.
+
+## Why FYGC exists
+
+We believe you should decide which cloud services run on your own hardware.
+
+Our [December 2026 firmware review](https://github.com/RemoteToHome-io/gl-security-incident-2026#9-december-2026-what-the-fix-closed-and-the-trust-in-goodcloud-that-it-leaves-in-place)
+found that when GoodCloud is enabled and connected, the router trusts commands delivered
+through that connection. On the GL-MT3000 and GL-MT6000 firmware we reviewed (4.11.4 and
+4.11.5), the router can carry out commands with root privileges without verifying the
+sender’s signature or checking whether the owner authorized the action. We found this
+in the compiled firmware and did not run those commands on a router.
+
+If you want to remove the cloud software from your router, FYGC gives you that choice.
+We’ll keep offering FYGC for routers that ship with these components by default.
+
+## Finding FYGC in the admin panel
 
 If you received a router with a crossed-out cloud in the admin panel,
 a previous administrator may have used FYGC to remove cloud
@@ -32,12 +48,51 @@ appear only in builds configured with a release verification key.
 
 ## First installation
 
-If FYGC is already installed, see [Updating FYGC](#updating-fygc).
+**Installing FYGC leaves GoodCloud installed.** Connect locally and back up your settings first.
+If you already have FYGC, see [Updating FYGC](#updating-fygc).
 
-For a first installation, connect locally, save a settings backup off the router
-and make sure you have SSH access. The router needs internet access to GitHub. The installer
-downloads both packages from the latest stable release. If the release changes and the version
-no longer matches, download the current installer and signature and repeat verification.
+### Install through LuCI (IPK)
+
+On **OP25 (APK)** or unsure which package to use? Skip to [Install over SSH](#install-over-ssh-ipk-or-apk).
+
+1. [Download the v1.0.0 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.0/gl-fygc-helper_1.0.0-1_all.ipk) to your computer.
+2. In the GL.iNet admin panel, open **System → Advanced Settings → Go To LuCI**.
+3. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
+
+### Install over SSH (IPK or APK)
+
+The router needs internet access to GitHub. Sign in as root over SSH and paste this block once.
+
+```sh
+(
+  f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
+  trap 'rm -f "$f"' EXIT
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.0/install-gl-fygc-helper.sh -o "$f" &&
+  echo "9e2ad3c021b29f880787124ac3777e47d00f9cee150d482aa58636ff52f73556  $f" | sha256sum -c - &&
+  sh "$f"
+)
+```
+
+This checks the installer checksum. The installer verifies the signed release,
+selects the right package and saves both formats for
+[offline package registration](docs/offline-registration.md). Installing just the IPK
+with opkg on our GL-MT3000 running 4.11.4 created no cache.
+
+### After installation
+
+Reload the GL.iNet admin panel and open **FYGC Helper** to review the removal plan.
+
+<details>
+<summary>Verify the IPK or installer manually</summary>
+
+For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
+We tested the IPK with opkg. We haven’t tested the LuCI upload screen.
+
+```text
+eec728d78f6d20a1f032dd92b9387041e0183b32f35dcee1b7643c455026de85
+```
+
+For the SSH installer, you can also verify its signature yourself.
 
 1. Download `install-gl-fygc-helper.sh` and `install-gl-fygc-helper.sh.sig` from the
    [latest stable release](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest).
@@ -58,19 +113,12 @@ sh install-gl-fygc-helper.sh
 
 If verification fails, stop and check the files and release version.
 
-The installer detects the package manager on the router and selects the IPK for
-opkg or the APK for apk. **Installing FYGC leaves GoodCloud installed.** Reload
-the admin page and open **FYGC Helper** to review the removal plan.
+</details>
 
 ## What changes
 
 The helper manages GL.iNet Account, GoodCloud, the remote terminal, Site-to-Site and GoodPAS
 (formerly AstroWarp) as a group. Available components depend on the firmware.
-
-**Dynamic DNS (DDNS).** On the GL-MT3000 running 4.11.4, removal left the standalone
-DDNS updater files and settings unchanged. FYGC did remove GoodCloud’s `cloud/ddns.lua`.
-On the GL-E5800 running 4.10.4, the firmware lists that file under `gl-sdk4-cloud`.
-We did not test live DDNS operation after removal.
 
 - **GoodCloud removed** means the helper verified removal. You can still manage the router locally.
   The helper can repeat removal after a supported firmware upgrade with Keep Settings enabled.
@@ -285,7 +333,7 @@ inactive when checked. We did not test remote connectivity.
 We ran the signed v1.0.0 installer from GitHub on two routers with GoodCloud installed.
 It selected APK on the GL-MT3000 (4.11.2-op25 beta1) and IPK on the GL-MT3600BE (4.9.2).
 Both routers cached both package formats. After deleting FYGC, the installed package
-lists and the cloud and DDNS files we checked matched their original state.
+lists and the cloud files we checked matched their original state.
 
 We tested signed v1.0.0 release candidate 2 on the GL-MT3000 with GoodCloud installed.
 We installed the signed packages directly with opkg or apk. These tests did not cover
