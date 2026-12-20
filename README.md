@@ -60,7 +60,7 @@ appear only in builds configured with a release verification key.
 **Installing FYGC leaves GoodCloud installed.** Connect locally and back up your settings first.
 If you already have FYGC, see [Updating FYGC](#updating-fygc).
 
-### Install through LuCI (IPK)
+### Install through LuCI (pre-OP25 routers, IPK)
 
 On **OP25 (APK)** or unsure which package to use? Skip to [Install over SSH](#install-over-ssh-ipk-or-apk).
 
