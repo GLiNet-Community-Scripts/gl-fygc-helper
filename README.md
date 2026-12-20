@@ -565,6 +565,10 @@ when the service is stopped. Turn off any options you don’t need.
 
 ## Credits and licence
 
+FYGC Helper is a project from [RemoteToHome](https://remotetohome.io/).
+
+<a href="https://remotetohome.io/"><img src="docs/images/gl-inet-business-partner.svg" width="220" alt="RemoteToHome — GL.iNet Business Partner"></a>
+
 Thanks to [Thaad-QR](https://github.com/Thaad-QR/glinet-remove-goodcloud)
 for sharing field observations about GoodCloud removal on the GL-E5800.
 FYGC Helper is an independent implementation and uses no code from that project.
