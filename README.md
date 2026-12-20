@@ -21,8 +21,7 @@ Our [December 2026 firmware review](https://github.com/RemoteToHome-io/gl-securi
 found that when GoodCloud is enabled and connected, the router trusts commands delivered
 through that connection. On the GL-MT3000 and GL-MT6000 firmware we reviewed (4.11.4 and
 4.11.5), the router can carry out commands with root privileges without verifying the
-sender’s signature or checking whether the owner authorized the action. We found this
-in the compiled firmware and did not run those commands on a router.
+sender’s signature or checking whether the owner authorized the action.
 
 If you want to remove the cloud software from your router, FYGC gives you that choice.
 We’ll keep offering FYGC for routers that ship with these components by default.
