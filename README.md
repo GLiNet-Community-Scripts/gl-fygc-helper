@@ -556,8 +556,8 @@ does not confirm deletion.
 
 ## Factory reset and remote access
 
-On the GL-MT3000 with firmware 4.11.4, a factory reset clears FYGC, its startup
-protection and its recovery data. The stock cloud components return.
+A factory reset removes FYGC, its startup protection and its recovery data.
+The cloud components included in your firmware return to their default state.
 
 **Review remote access settings before enabling GoodCloud.** After a reset or firmware
 upgrade, the SSH and web access options for the remote terminal (RTTY) may be enabled even
