@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud from your router’s admin panel.</strong></p>
 
 <p align="center">
-  <a href="#first-installation"><img src="docs/images/badge-release.svg" alt="Release in review"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.0"><img src="docs/images/badge-release.svg" alt="Release v1.0.0"></a>
   <a href="#hardware-testing"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -32,16 +32,15 @@ appear only in builds configured with a release verification key.
 
 ## First installation
 
-Version 1.0.0 is in release review. Wait for a signed release before installing on a router
-you depend on. If FYGC is already present, see [Updating FYGC](#updating-fygc).
+If FYGC is already installed, see [Updating FYGC](#updating-fygc).
 
 For a first installation, connect locally, save a settings backup off the router
 and make sure you have SSH access. The router needs internet access to GitHub. The installer
 downloads both packages from the latest stable release. If the release changes and the version
 no longer matches, download the current installer and signature and repeat verification.
 
-1. Download `install-gl-fygc-helper.sh` and `install-gl-fygc-helper.sh.sig` from the latest
-   stable release on this repository’s **Releases** page.
+1. Download `install-gl-fygc-helper.sh` and `install-gl-fygc-helper.sh.sig` from the
+   [latest stable release](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest).
 2. Open [RemoteToHome’s FYGC verification page](https://remotetohome.io/tools/fygc/).
    Confirm the release version, download [fygc.pub](https://remotetohome.io/fygc/fygc.pub)
    and copy the **installer** SHA-256 from that page.
@@ -282,6 +281,11 @@ with GoodCloud installed. In all three tests, RTTY autostart was disabled and th
 inactive when checked. We did not test remote connectivity.
 
 ## Hardware testing
+
+We ran the signed v1.0.0 installer from GitHub on two routers with GoodCloud installed.
+It selected APK on the GL-MT3000 (4.11.2-op25 beta1) and IPK on the GL-MT3600BE (4.9.2).
+Both routers cached both package formats. After deleting FYGC, the installed package
+lists and the cloud and DDNS files we checked matched their original state.
 
 We tested signed v1.0.0 release candidate 2 on the GL-MT3000 with GoodCloud installed.
 We installed the signed packages directly with opkg or apk. These tests did not cover
