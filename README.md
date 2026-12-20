@@ -26,6 +26,16 @@ sender’s signature or checking whether the owner authorized the action.
 If you want to remove the cloud software from your router, FYGC gives you that choice.
 We’ll keep offering FYGC for routers that ship with these components by default.
 
+## Update FYGC before upgrading your firmware
+
+FYGC includes a [self-updater](#updating-fygc). If GL.iNet changes which files its firmware
+upgrades remove, we plan to release compatibility fixes to help keep FYGC installed.
+Those fixes need to be on your router **before** the firmware upgrade starts.
+
+In the full FYGC management panel, select **Update FYGC** if available. Once FYGC is up
+to date, upgrade your firmware with **Keep Settings** enabled. Check the dashboard
+afterward, since an unexpected firmware change can still remove FYGC.
+
 ## Finding FYGC in the admin panel
 
 If you received a router with a crossed-out cloud in the admin panel,
@@ -365,6 +375,6 @@ Switching firmware branches can also change package managers. Review
 ## Credits and licence
 
 Thanks to [Thaad-QR](https://github.com/Thaad-QR/glinet-remove-goodcloud)
-for earlier work on removing GoodCloud. FYGC is an independent implementation.
+for sharing field observations about GoodCloud removal on the GL-E5800.
 
 Licensed under [GPL-3.0-or-later](LICENSE).
