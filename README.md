@@ -570,8 +570,6 @@ FYGC Helper is a project from [RemoteToHome](https://remotetohome.io/).
 RemoteToHome Consulting (RTH) is a security consultancy offering affordable Networking, VPN & IT
 solutions for digital nomads, expats and small business.
 
-<a href="https://remotetohome.io/"><img src="docs/images/gl-inet-business-partner.svg" width="220" alt="RemoteToHome — GL.iNet Business Partner"></a>
-
 Thanks to [Thaad-QR](https://github.com/Thaad-QR/glinet-remove-goodcloud)
 for sharing field observations about GoodCloud removal on the GL-E5800.
 FYGC Helper is an independent implementation and uses no code from that project.
