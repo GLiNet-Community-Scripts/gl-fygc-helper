@@ -71,14 +71,14 @@ You don't need to click it or change any settings.
 
 | If you see | Download |
 | --- | --- |
-| **Configure opkg** | [IPK](#install-through-luci-pre-op25-routers-ipk) |
+| **Configure opkg** | [IPK](#install-through-luci-pre-op25-routers-ipk---all-stable-and-most-beta-fw) |
 | **Configure apk** | [APK and the public key](#install-through-luci-op25-routers-apk) |
 
 If you're unsure, [install over SSH](#install-over-ssh-ipk-or-apk). The installer checks
 which package manager your router uses and selects the package automatically.
 
 <details>
-<summary>What does OP25 mean? Is my router running it?</summary>
+<summary><strong>What does OP25 mean? Is my router running it?</strong></summary>
 
 OP25 means the firmware is based on OpenWrt 25.12. If you manually installed the OP25
 branch, look for **Configure apk**. Follow the button label even if your model is listed below.
@@ -95,7 +95,7 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 </details>
 
-### Install through LuCI (pre-OP25 routers, IPK)
+### Install through LuCI (pre-OP25 routers, IPK - all stable and most beta fw)
 
 1. [Download the v1.0.1 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/gl-fygc-helper_1.0.1-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
