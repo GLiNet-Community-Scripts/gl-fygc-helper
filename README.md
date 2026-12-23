@@ -63,6 +63,8 @@ header opens a shorter status view.
 **Installing FYGC leaves GoodCloud installed.** Connect locally and back up your settings first.
 If you already have FYGC, see [Updating FYGC](#updating-fygc).
 
+Prefer a guided installation? Visit the [FYGC Helper website](https://remotetohome.io/tools/fygc/).
+
 ### Which package do I need?
 
 In the GL.iNet admin panel, open **System → Advanced Settings → Go To LuCI**, then
