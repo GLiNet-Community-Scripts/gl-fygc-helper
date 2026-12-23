@@ -71,7 +71,7 @@ You don't need to click it or change any settings.
 
 | If you see | Download |
 | --- | --- |
-| **Configure opkg** | [IPK](#install-through-luci-pre-op25-routers-ipk---all-stable-and-most-beta-fw) |
+| **Configure opkg** | [IPK](#install-ipk) |
 | **Configure apk** | [APK and the public key](#install-through-luci-op25-routers-apk) |
 
 If you're unsure, [install over SSH](#install-over-ssh-ipk-or-apk). The installer checks
@@ -95,7 +95,9 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 </details>
 
-### Install through LuCI (pre-OP25 routers, IPK - all stable and most beta fw)
+<a name="install-ipk"></a>
+
+### Install through LuCI — IPK (all stable and most beta firmware)
 
 1. [Download the v1.0.1 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/gl-fygc-helper_1.0.1-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
