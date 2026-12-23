@@ -63,8 +63,37 @@ header opens a shorter status view.
 **Installing FYGC leaves GoodCloud installed.** Connect locally and back up your settings first.
 If you already have FYGC, see [Updating FYGC](#updating-fygc).
 
-Unsure which package to use? [Install over SSH](#install-over-ssh-ipk-or-apk) to select it automatically.
-For either LuCI method, open **System → Advanced Settings → Go To LuCI** in the GL.iNet admin panel.
+### Which package do I need?
+
+In the GL.iNet admin panel, open **System → Advanced Settings → Go To LuCI**, then
+**System → Software**. Look for the **Configure** button.
+You don't need to click it or change any settings.
+
+| If you see | Download |
+| --- | --- |
+| **Configure opkg** | [IPK](#install-through-luci-pre-op25-routers-ipk) |
+| **Configure apk** | [APK and the public key](#install-through-luci-op25-routers-apk) |
+
+If you're unsure, [install over SSH](#install-over-ssh-ipk-or-apk). The installer checks
+which package manager your router uses and selects the package automatically.
+
+<details>
+<summary>What does OP25 mean? Is my router running it?</summary>
+
+OP25 means the firmware is based on OpenWrt 25.12. If you manually installed the OP25
+branch, look for **Configure apk**. Follow the button label even if your model is listed below.
+
+In our December 2026 firmware survey, these models had OP25 beta builds alongside
+pre-OP25 stable releases. Check LuCI for the firmware actually installed on your router.
+
+| Model | Stable (IPK) | Beta (APK) |
+| --- | --- | --- |
+| Flint 4 (BE14000) | 4.9.4 | 4.11.0 beta7 |
+| Slate 7 Pro (BE10000) | 4.8.8 | 4.11.1 beta3 |
+| Beryl 7 (MT3600BE) | 4.9.2 | 4.11.0 beta2 |
+| Brume 3 (MT5000) | 4.9.2 | 4.11.1 beta2 |
+
+</details>
 
 ### Install through LuCI (pre-OP25 routers, IPK)
 
