@@ -65,6 +65,29 @@ If you already have FYGC, see [Updating FYGC](#updating-fygc).
 
 Prefer a guided installation? Visit the [FYGC Helper website](https://remotetohome.io/tools/fygc/).
 
+### Install through gl-open-repo
+
+After a one-time keyring download, the [gl-open-repo community feed](https://gl-repo.remotetohome.io/)
+lets you install FYGC by name.
+
+1. If you haven't added the feed yet, follow the [one-time setup guide](https://gl-repo.remotetohome.io/#setup).
+   Verify the keyring checksum before installing it. The keyring adds the feed and its
+   signing keys to your router.
+2. On **opkg** routers, open **Applications → Plug-ins** in the GL.iNet admin panel.
+   Refresh the package list, search for `gl-fygc-helper` and select **Install**.
+   On **OP25 (apk)**, use SSH instead.
+
+To install over SSH, sign in as root and run the command for your
+[package manager](#which-package-do-i-need).
+
+| Package manager | Install FYGC |
+| --- | --- |
+| opkg | `opkg update && opkg install gl-fygc-helper` |
+| apk (OP25) | `apk update && apk add gl-fygc-helper` |
+
+Then follow [After installation](#after-installation). You can use FYGC’s built-in
+updater even if you installed it through the feed.
+
 ### Which package do I need?
 
 In the GL.iNet admin panel, open **System → Advanced Settings → Go To LuCI**, then
@@ -142,8 +165,9 @@ FYGC to keep both packages available after a firmware upgrade.
 
 Reload the GL.iNet admin panel and open **FYGC Helper** to review the removal plan.
 
-LuCI installs only the package you upload. On FYGC 1.0.1 or later, select **Update FYGC**
-to prepare the offline installer cache before upgrading firmware. On v1.0.0, see
+If you installed through **LuCI** or **gl-open-repo**, select **Update FYGC** on
+v1.0.1 or later to prepare the offline installer cache before upgrading firmware.
+This can also install a newer stable release. On v1.0.0, see
 [offline recovery](docs/offline-registration.md#check-recovery-readiness).
 
 <details>
