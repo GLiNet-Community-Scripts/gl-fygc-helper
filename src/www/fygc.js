@@ -452,6 +452,7 @@
         'FYGC checks GitHub daily and shows firmware warnings here. GitHub and its download providers can see the public IP address used by the router. This may be your WAN IP even when a VPN is active. ' +
         (select.value === 'automatic' ? 'Signed stable updates install automatically without rebooting.' :
           'An amber dot signals an update. You choose when to install it.');
+      explanation.textContent += ' In all modes, a package manager upgrade that leaves an outdated recovery cache triggers one GitHub download attempt for the installed version.';
     }
     select.addEventListener('change',describe);
     describe();

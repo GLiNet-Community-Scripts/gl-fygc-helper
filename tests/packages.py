@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = sys.argv[1]
@@ -116,6 +117,7 @@ if [ "$1" = -t ] && [ "${2:-}" != -q ]; then echo 'syntax is ok' >&2; fi
     helper.chmod(0o755)
     digest = hashlib.sha256(helper.read_bytes()).hexdigest()
     install.write_text(HOOK.decode().replace("@ENGINE_HASH@", digest)
+                       .replace("/etc/gl-fygc-cache", str(work / "cache"))
                        .replace("/www/gl_home.html", str(stub))
                        .replace("/usr/share/gl-ngx/oui-access.lua", str(stub))
                        .replace("/usr/bin/gl-fygc-helper", str(helper)))
@@ -150,6 +152,43 @@ if [ "$1" = -t ] && [ "${2:-}" != -q ]; then echo 'syntax is ok' >&2; fi
     cache = work / "cache"
     cache.mkdir(mode=0o700)
     (cache / "release.sig").touch()
+    original_probe = pidof.read_bytes()
+    # Drive the actual opkg configure hook with a controlled clock and manager.
+    # A failed process probe must never count as an idle package manager.
+    for name, body in {
+        "sleep": 'if [ -e /proc/$$/fd/7 ]; then echo inherited >>"$LOG"; fi; echo tick >>"$LOG"',
+        "logger": 'echo skipped >>"$LOG"',
+        "pidof": """
+case "$1" in
+nginx) exit 0 ;;
+apk) exit 1 ;;
+opkg)
+    case "$PROBE" in
+        busy) exit 0 ;;
+        error) exit 2 ;;
+        finished) [ "$(grep -c tick "$LOG")" -eq 1 ] ;;
+    esac ;;
+esac""",
+    }.items():
+        tool = work / name
+        tool.write_text("#!/bin/sh\n" + body + "\n")
+        tool.chmod(0o755)
+    for probe, expected in (("finished", ["tick", "tick", "refresh-cache"]),
+                            ("busy", ["tick"] * 10 + ["skipped"]),
+                            ("error", ["tick", "skipped"])):
+        log.write_text("")
+        env = dict(PATH=f"{work}:/usr/bin:/bin", LOG=str(log), FAIL="", GUARD="0", PROBE=probe)
+        subprocess.run(["dash", "-c", 'exec 7<"$LOG"; exec "$1" configure', "test", install],
+                       env=env, check=True, timeout=5)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if log.read_text().endswith(("refresh-cache\n", "skipped\n")):
+                break
+            time.sleep(0.01)
+        assert log.read_text().splitlines() == ["-t -q", "-s reload", *expected], log.read_text()
+    pidof.write_bytes(original_probe)
+    (work / "sleep").unlink()
+    (work / "logger").unlink()
     hook.write_text(POSTREMOVE.decode().replace("/etc/gl-fygc-cache", str(cache)).replace("/etc/gl-fygc-updates", str(pref))
                     .replace("/usr/bin/gl-fygc-helper", str(engine))
                     .replace("$3==0 && $4==0", f"$3=={os.getuid()} && $4=={os.getgid()}"))

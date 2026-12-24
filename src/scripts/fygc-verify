@@ -7,7 +7,7 @@ export LC_ALL=C
 UPDATE_KEY=''
 [ "$#" = 3 ] || exit 2
 case "$2" in ipk|apk) ;; *) exit 2 ;; esac
-case "$3" in check|package|latest|inspect|fetch|exact|companion) ;; *) exit 2 ;; esac
+case "$3" in check|package|latest|inspect|fetch|exact|companion|refresh|refresh-companion) ;; *) exit 2 ;; esac
 
 bounded() {
 	[ -f "$1" ] && [ ! -L "$1" ] || return 1
@@ -24,10 +24,17 @@ download() (
 		--user-agent FYGC --output "$2" "$base/$1"
 )
 base=https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest/download
-if [ "$3" = latest ] || [ "$3" = inspect ] || [ "$3" = fetch ]; then
+case "$3" in
+refresh|refresh-companion)
+	# A cache refresh follows the installed release even if latest has moved.
+	case "$1" in ''|*[!0-9.]*) exit 4 ;; esac
+	base=https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v$1
+	if [ "$3" = refresh-companion ]; then set -- "$1" "$2" companion; fi ;;
+esac
+if [ "$3" = refresh ] || [ "$3" = latest ] || [ "$3" = inspect ] || [ "$3" = fetch ]; then
 	umask 077
 	command -v usign >/dev/null || exit 3
-	if [ "$3" != fetch ]; then
+	if [ "$3" != fetch ] && [ "$3" != refresh ]; then
 		stage=$(mktemp -d /tmp/fygc-check.XXXXXX) || exit 4
 		trap 'rm -f "$stage/release" "$stage/release.sig"; rmdir "$stage"' EXIT
 		trap 'exit 4' HUP INT TERM
@@ -92,6 +99,7 @@ BEGIN {
 	if (order<0) exit 1
 }' || exit 4
 
+if [ "$3" = refresh ]; then set -- "$1" "$2" companion; fi
 if [ "$3" = exact ] || [ "$3" = companion ]; then
 	[ "$version" = "$1" ] || exit 4
 	if [ "$3" = companion ]; then

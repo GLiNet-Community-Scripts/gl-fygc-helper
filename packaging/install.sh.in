@@ -82,13 +82,15 @@ if [ "$fmt" = apk ]; then
 	cat >keys/fygc.pub <<'PUBLIC_KEY'
 @APK_KEY@
 PUBLIC_KEY
-	set -- apk --no-network --keys-dir "$stage/keys"
+	# The final bare name keeps APK world upgradeable. Restrict the solver
+	# to the installed database and this signed file, even with cached feeds.
+	set -- apk --no-network --no-cache --repositories-file /dev/null --keys-dir "$stage/keys"
 	"$@" verify "$file" 9<&- || fail 'APK signature refused'
-	plan=$("$@" --simulate add "$file" 9<&-) || fail 'APK simulation failed'
+	plan=$("$@" --simulate add --upgrade "$file" gl-fygc-helper 9<&-) || fail 'APK simulation failed'
 	printf '%s\n' "$plan" | awk -v v="($expected_version-r1)" '
 		$1=="(1/1)" && $2=="Installing" && $3=="gl-fygc-helper" && $4==v && NF==4 {n++;next}
 		/^OK: / {next} {exit 1} END{if(n!=1)exit 1}' || fail 'Unexpected APK transaction'
-	set -- "$@" add "$file"
+	set -- "$@" add --upgrade "$file" gl-fygc-helper
 else
 	opkg --noaction install "$file" 9<&- || fail 'IPK simulation failed'
 	set -- opkg install "$file"
@@ -116,6 +118,16 @@ fi
 if [ "$fmt" = apk ]; then
 	installed=$(apk --no-network list --installed gl-fygc-helper 9<&-)
 	case "$installed" in "gl-fygc-helper-$expected_version-r1 "*) ;; *) fail 'APK registration mismatch' ;; esac
+	# Some APK builds may retain the file pin. Only retry a checksum
+	# constraint and require a simulation with zero package actions.
+	if ! grep -qx gl-fygc-helper /etc/apk/world; then
+		set -- apk --no-network --no-cache --repositories-file /dev/null
+		grep -Eq '^gl-fygc-helper><Q[12][A-Za-z0-9+/=]+$' /etc/apk/world &&
+			plan=$("$@" --simulate add gl-fygc-helper 9<&-) &&
+			printf '%s\n' "$plan" | awk 'END{exit !(NR==1 && $1=="OK:")}' &&
+			idle && "$@" add gl-fygc-helper 9<&- >/dev/null &&
+			grep -qx gl-fygc-helper /etc/apk/world || fail 'APK registration pinned. FYGC is installed. Do not rerun the installer. Follow APK pin recovery in packaging/README.md before reloading the dashboard or refreshing the cache.'
+	fi
 else
 	[ "$(opkg list-installed gl-fygc-helper 9<&-)" = "gl-fygc-helper - $expected_version-1" ] || fail 'IPK registration mismatch'
 fi

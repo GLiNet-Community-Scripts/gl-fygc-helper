@@ -66,6 +66,7 @@ exec "$APK" --root "$OFF" "$@"
         if fmt == "apk":
             (off/"lib/apk/packages").mkdir(parents=True)
             run([apk, "--root", off, "--no-network", "--initdb", "--usermode", "add", "--virtual", ".fixture=1"])
+            initial_world = (off / "etc/apk/world").read_text().splitlines()
         else:
             (off/"usr/lib/opkg/info").mkdir(parents=True)
             db.write_text("Package: base\nVersion: 1\nArchitecture: all\nStatus: install ok installed\n\n")
@@ -102,5 +103,7 @@ exec "$APK" --root "$OFF" "$@"
         assert "Existing FYGC" in invoke("state").stderr
         state.rmdir()
         assert "retained" in invoke("ok", True).stdout
+        if fmt == "apk":
+            assert (off / "etc/apk/world").read_text().splitlines() == initial_world + ["gl-fygc-helper"]
         assert engine.exists() and "Existing FYGC" in invoke("repeat").stderr
         print(fmt, "installer checks passed")

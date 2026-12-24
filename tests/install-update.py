@@ -86,7 +86,7 @@ esac
     wrapper("curl", r'''
 while [ "$1" != --output ]; do shift; done
 asset=${3##*/}
-[ "$3" = "https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest/download/$asset" ]
+[ "$3" = "https://github.com/RemoteToHome-io/gl-fygc-helper/releases/${CHANNEL:-latest/download}/$asset" ]
 printf '%s\n' "$PWD" >>"$WORK/log"
 if [ "$CASE" = no-companion ] && [ "$2" = "payload.$OTHER" ]; then exit 22; fi
 if [ "${CURRENT:-}" = 1 ]; then
@@ -121,8 +121,9 @@ case "$*" in
 *) case "$*" in *" --keys-dir /tmp/fygc-update."*) ;; *) exit 90 ;; esac ;;
 esac
 if [ "${CASE:-}" = wrong-key ]; then
-    [ "$2" = --keys-dir ]
-    rm "$3/fygc.pub"
+    for arg in "$@"; do
+        case "$arg" in /tmp/fygc-update.??????/keys) rm "$arg/fygc.pub" ;; esac
+    done
 fi
 "$APK" --root "$OFF" --no-scripts --usermode --force-non-repository "$@"
 case "$*" in *--simulate*|*--noaction*) ;; *payload.*)
@@ -187,6 +188,7 @@ esac ;; esac
             script = script.replace('[ "$MODE" = live ] && [ -n "$PACKAGE_DIGEST" ]',
                                     '[ "$MODE" = fixture ] && [ -n "$PACKAGE_DIGEST" ]')
             script = script.replace("export PATH=/usr/sbin:/usr/bin:/sbin:/bin", "export PATH")
+            script = script.replace("/etc/apk/world", '"$OFF/etc/apk/world"')
             script = script.replace("verifier=/usr/bin/", 'verifier=$ROOT/usr/bin/')
             script = script.replace("[ -d /usr/lib/opkg/info", "[ -d $ROOT/usr/lib/opkg/info")
             script = script.replace("[ ! -d /usr/lib/opkg/info", "[ ! -d $ROOT/usr/lib/opkg/info")
@@ -248,6 +250,7 @@ esac ;; esac
             invoke("cache-release", scenario="full", rc=14)
             assert not cache.exists()
             check_status("missing")
+            invoke("refresh-cache")
             if registered:
                 env["CURRENT"] = "1"
                 command = ("update", "--confirm-" + phase)
@@ -264,16 +267,42 @@ esac ;; esac
                 check_status("ready")
                 assert invoke(*command, requests=2) == "current 0.3.0\n"
                 # A valid signed pair for a different version must be replaced.
-                for file in cache.iterdir():
-                    source = out / file.name if file.name.startswith("release") else next(out.glob("*" + file.suffix))
-                    file.write_bytes(source.read_bytes())
+                def stale_pair():
+                    for file in cache.iterdir():
+                        source = out / file.name if file.name.startswith("release") else next(out.glob("*" + file.suffix))
+                        file.write_bytes(source.read_bytes())
+
+                stale_pair()
                 check_status("stale")
                 stale = snapshot(cache)
+                env["CHANNEL"] = "download/v0.3.0"
+                del env["CURRENT"]
+                # A newer signed release returned for the tag must never trigger an install.
+                invoke("refresh-cache", requests=2, rc=14)
+                env["CURRENT"] = "1"
+                for failure, count in (("corrupt", 3), ("no-companion", 4), ("full", 4)):
+                    invoke("refresh-cache", scenario=failure, requests=count, rc=14)
+                    assert snapshot(cache) == stale
+                invoke("refresh-cache", scenario="race", requests=3, rc=9)
+                Path("/tmp/sysupgrade.img").unlink()
+                assert snapshot(cache) == stale
+                for mode in ("manual", "notify", "automatic"):
+                    invoke("preferences", mode)
+                    prefs = pref.read_bytes() if pref.exists() else None
+                    invoke("refresh-cache", requests=4)
+                    check_cache(cache_source)
+                    invoke("refresh-cache")
+                    assert (pref.read_bytes() if pref.exists() else None) == prefs
+                    assert snapshot(off) == native_before
+                    stale_pair()
+                invoke("preferences", "manual")
+                del env["CHANNEL"]
                 invoke(*command, scenario="no-companion", rc=14, requests=4)
                 assert snapshot(cache) == stale
                 invoke(*command, requests=4)
                 check_cache(cache_source)
                 (cache / "release.sig").unlink()
+                invoke("refresh-cache")
                 invoke(*command, requests=4)
                 check_cache(cache_source)
                 shutil.rmtree(cache)
@@ -385,6 +414,8 @@ esac ;; esac
                     assert not native_installed()
                 saved = snapshot(base / "etc")
                 assert invoke("register-local") == "installed 0.3.0\n"
+                if pm == "apk":
+                    assert (off / "etc/apk/world").read_text().splitlines() == ["gl-fygc-helper"]
                 assert native_installed() and snapshot(base / "etc") == saved
                 if phase == "removed":
                     assert "recovery review" in invoke("status")
@@ -504,6 +535,8 @@ esac ;; esac
                             scenario="no-companion" if failed_refresh else "starting")
             assert result == f"installed {version}\n", result
             assert native_installed()
+            if pm == "apk":
+                assert (off / "etc/apk/world").read_text().splitlines() == ["gl-fygc-helper"]
             assert pref.read_text() == f"FYGC1 automatic {version} 1000000000 firmware 1800086400\n"
             invoke("scheduled", clock="1800086401")
             if pm == "opkg" and phase == "stock" and not registered:

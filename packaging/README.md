@@ -176,6 +176,60 @@ and SHA-256, simulates the transaction, verifies it again and invokes the packag
 It checks the resulting helper version and cloud state. There is no automatic reboot or
 automatic rollback. Retain a private off-device settings backup before testing a new build.
 
+### Package manager upgrades
+
+For APK, FYGC passes the signed file followed by the bare package name to
+`apk add --upgrade`. The simulation and installation both exclude repository
+indexes, cached feeds and network access. The file supplies the candidate.
+The final name avoids saving an APK checksum constraint in `/etc/apk/world`.
+The universal installer, self-updater and offline registration check that
+the bare name and expected version are present. If APK retains a checksum
+pin, FYGC attempts a single offline add by name only when the simulation
+lists no package changes. A failed check stops the transaction and requires
+inspection of the installed version and world entry. An older updater or a
+manual file install can still write a checksum pin. With the community feed
+configured, `apk add -u gl-fygc-helper` requests a feed upgrade by name.
+
+A direct package hook waits up to ten seconds for the package manager to
+finish before asking the internal `refresh-cache` command to repair a verified stale pair.
+Managed transactions use their own cache path and skip the worker.
+The worker uses the FYGC writer lock and the same installation and state
+checks as an update. It requests only the installed tag, verifies both
+formats and never changes the update schedule or the last check result.
+This [one-time download](../docs/offline-registration.md#fygc-integration)
+also applies in Manual mode.
+
+### APK pin recovery
+
+If the first installer reports **APK registration pinned**, the package is
+already installed. The dashboard reload and offline cache setup are still
+pending. Keep the existing SSH session open. Check the installed version
+with `apk --no-network list --installed gl-fygc-helper` and inspect
+`grep '^gl-fygc-helper' /etc/apk/world`. Continue only if the version is the
+one you selected, the only matching entry starts with `gl-fygc-helper><Q`
+and `gl-fygc-helper verify-package` succeeds.
+
+Simulate the offline change first.
+
+```sh
+apk --no-network --no-cache --repositories-file /dev/null --simulate add gl-fygc-helper
+```
+
+Proceed only if the output is a single OK summary with no package actions.
+If APK proposes any change to installed packages, stop and keep the output
+for support. Otherwise run the following commands.
+
+```sh
+apk --no-network --no-cache --repositories-file /dev/null add gl-fygc-helper &&
+grep -qx gl-fygc-helper /etc/apk/world &&
+gl-fygc-helper verify-package &&
+nginx -t && nginx -s reload
+```
+
+If any step fails, stop. After success, reload the dashboard and select
+**Update FYGC** to populate the recovery cache. Check the installed version
+and confirm the cache warning clears.
+
 ### Universal first installation
 
 For router installation, follow [First installation](../README.md#first-installation).

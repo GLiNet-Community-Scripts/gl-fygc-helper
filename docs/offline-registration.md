@@ -52,6 +52,17 @@ the companion format and refresh the pair. Notification checks only fetch
 metadata. The cache is optional. Failure to refresh it is logged and does
 not convert a successful update into a failed installation.
 
+When upgrading through a package manager, the feed supplies only the native
+package. If a verified cache for a different release remains, FYGC makes
+at most one background attempt to fetch the signed manifest, signature, IPK and APK
+from the installed version’s GitHub tag. This applies in **all update modes**,
+including Manual, and can also happen after a direct package file upgrade.
+FYGC can skip or stop the refresh if the package manager is busy.
+GitHub sees the version and source IP. There is no scheduled retry or
+installation. A missing or invalid cache does not trigger this download.
+If the warning remains, use **Update FYGC** before upgrading firmware.
+That button can also install a newer stable version.
+
 FYGC uses `/etc/gl-fygc-cache/` with private files. It checks for space for
 both packages plus a 1 MiB reserve before replacement. It removes the previous
 signature first and writes the new signature last. An interruption can leave

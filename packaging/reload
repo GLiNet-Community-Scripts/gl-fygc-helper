@@ -34,11 +34,36 @@ engine=/usr/bin/gl-fygc-helper
 	[ "${sum%% *}" = "$digest" ] || exit 1
 if [ -s /www/gl_home.html ] && [ -s /usr/share/gl-ngx/oui-access.lua ] && nginx -t -q; then
 	# A stopped server will read the validated configuration on its next start.
-	if pidof nginx >/dev/null; then nginx -s reload; else [ "$?" = 1 ]; fi
+	if pidof nginx >/dev/null; then nginx -s reload || exit 1; else [ "$?" = 1 ] || exit 1; fi
 else
 	# Never reload an invalid configuration. The helper checks ownership
 	# and tests the fallback before leaving the integration disabled.
 	FYGC_ROOT='' "$engine" guard-ui
 	[ "$?" = 10 ] || exit 1
 	printf '%s\n' 'FYGC installed with dashboard disabled. Check firmware compatibility.' >&2
+fi
+
+# A direct feed upgrade can leave a signed pair for the previous release.
+# Never nest package-manager operations or keep the caller's output pipes open.
+# Managed installs have already returned via the receipt above.
+if [ -f /etc/gl-fygc-cache/release.sig ]; then
+	(
+		# Drop inherited low descriptors before sleeping, including manager locks.
+		exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+		cd / || exit 1
+		for _ in 1 2 3 4 5 6 7 8 9 10; do
+			sleep 1 || exit 1
+			for manager in apk opkg; do
+				if pidof "$manager" >/dev/null; then continue 2; else
+					[ "$?" = 1 ] || { logger -t gl-fygc-helper "Package manager status unknown"; exit 1; }
+				fi
+			done
+			[ -f "$engine" ] && [ ! -L "$engine" ] && sum=$(sha256sum <"$engine") &&
+				[ "${sum%% *}" = "$digest" ] || exit 1
+			FYGC_ROOT='' "$engine" refresh-cache ||
+				logger -t gl-fygc-helper 'Offline installer cache refresh failed'
+			exit 0
+		done
+		logger -t gl-fygc-helper 'Offline installer cache refresh skipped, package manager busy'
+	) </dev/null >/dev/null 2>&1 &
 fi

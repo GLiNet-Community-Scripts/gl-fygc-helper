@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.1"><img src="docs/images/badge-release.svg" alt="Release v1.0.1"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.2"><img src="docs/images/badge-release.svg" alt="Release v1.0.2"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -101,13 +101,13 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 ### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.0.1 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/gl-fygc-helper_1.0.1-1_all.ipk) to your computer.
+1. [Download the v1.0.2 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/gl-fygc-helper_1.0.2-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
 ### Install through LuCI (OP25 routers, APK)
 
 1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
-   [v1.0.1 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/gl-fygc-helper-1.0.1-r1.apk).
+   [v1.0.2 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/gl-fygc-helper-1.0.2-r1.apk).
    Use **Download raw file** on the key page, or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -127,8 +127,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.1/install-gl-fygc-helper.sh -o "$f" &&
-  echo "d80abb6e37f07920dcde1f3cae027c66927af4325bb9776d965c3794adb1c8de  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/install-gl-fygc-helper.sh -o "$f" &&
+  echo "e78212c18c5d1f256c688b4fe5452266ec69bb036263979d05d7ea46adfdb84e  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -152,7 +152,7 @@ to prepare the offline installer cache before upgrading firmware. On v1.0.0, see
 For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
 
 ```text
-cbfaa7517065f8554af764efa7d6c06dceed3a4fd31a010bd2702ec9b09fdf5a
+d7bda845860fc395fce6daa66b1d501f6fb2ae15e9f4c11b5d2afbeb4f798aa1
 ```
 
 For the SSH installer, you can also verify its signature yourself.
@@ -517,17 +517,35 @@ dashboard warns about the offline installer cache, [check recovery readiness](do
 before upgrading firmware. This cache restores the package manager entry. Your saved
 GoodCloud settings are stored separately.
 
+**Using the community feed on the MT3000 with 4.11.2-op25 beta1?** The GL
+Plug-ins page can report success while leaving the old version installed.
+With the community feed configured and FYGC unpinned, run
+`apk upgrade gl-fygc-helper` over SSH.
+Reload the admin page and check the version in FYGC.
+
+**Upgrading from FYGC 1.0.1 on OP25?** The older updater can pin FYGC to
+the version it installs. If you used **Update FYGC**, a later `apk upgrade`
+may skip FYGC. Use `apk add -u gl-fygc-helper` for your next feed upgrade.
+You can also keep using **Update FYGC** without a community feed.
+
 In the full management panel, choose an update mode and select **Save**.
 Automatic installation lets the release signer deliver code that runs as root
 on your router. FYGC has no automatic rollback. If you suspect a signing key
 has been compromised, stop daily checks, avoid manual updates and verify
 recovery instructions independently before installing another build.
 
-| Mode | When FYGC contacts GitHub | What happens when a newer stable release is available |
+| Mode | When FYGC checks for updates | What happens when a newer stable release is available |
 | --- | --- | --- |
 | Manual only (default) | When you select **Update FYGC** | Checks and installs in one step. |
 | Check daily and notify | Daily | An amber dot appears on FYGC controls. Review the versions and release notes, then select **Update FYGC** to install. |
 | Check and install daily | Daily | FYGC verifies and installs the update automatically. It does not reboot the router. |
+
+**Offline recovery after a package manager upgrade.** In every mode, including
+Manual, FYGC makes at most one attempt to refresh an outdated recovery cache from
+GitHub. It can skip or stop the refresh if the package manager is busy.
+It requests the signed manifest and both package formats for the
+version just installed. This reveals that version to GitHub. It leaves your
+update setting alone and cannot install another release.
 
 Both daily modes can show a signed firmware compatibility warning the next time
 you open the admin page. A warning can appear even when FYGC is current. Check
@@ -555,8 +573,8 @@ The warning and version 1.0.1 update shown below are simulated.
 Opening the panel reads the router's local status. The update check sends no router
 identifier, model, configuration or installed version. GitHub and its download
 providers can see the connection's source IP. Router traffic may use the WAN
-address even when your devices use a VPN. Leave **Manual only** selected if
-you need to avoid background requests. Release notes open only when selected.
+address even when your devices use a VPN. Select **Manual only** to stop
+scheduled checks. Release notes open only when selected.
 
 If an installation cannot be verified, keep the backup and follow the
 [recovery instructions](packaging/README.md#recovering-an-interrupted-fygc-update).
