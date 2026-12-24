@@ -204,7 +204,7 @@ read the [removal guidance](#before-removal) first.
 
 1. Reload the GL.iNet admin panel and open **FYGC Helper**.
    If you opened the compact view, select **Manage GoodCloud**.
-2. If you see **Prepare permissions**, review and confirm that change first.
+2. If you see **Prepare permissions**, review and confirm this [security change](#prepare-permissions) first.
 3. Select **Remove GoodCloud** and review the components listed.
 4. Select **Confirm removal**. Wait for **GoodCloud removed**, then select **Reload admin page**.
 
@@ -492,12 +492,16 @@ GoodPAS. Other firmware versions may group these services differently.
   controls are present. After removal and a reload, choose **Cloud Services** in the sidebar
   or use the crossed-out cloud icon and choose **Manage GoodCloud**.
 
-If you see **Prepare permissions**, review this separate step before removing GoodCloud.
-It removes group write access from the `/etc` directory itself (0775 to 0755). Permissions on
-the files and directories inside it stay unchanged. Restoring GoodCloud leaves this change
-in place. While GoodCloud is removed, FYGC may repeat this change if a supported upgrade
-with Keep Settings enabled returns `/etc` to 0775. Preparation leaves GoodCloud installed.
-Removal requires its own confirmation.
+<a name="prepare-permissions"></a>
+
+**Why does FYGC ask to prepare permissions?** With `0775`, members of the group that owns
+`/etc` can add or delete files directly in that folder. FYGC tightens security by switching
+to `0755`, so only the owner (`root`) has that permission. Files and folders inside `/etc`
+keep their existing permissions.
+
+**Prepare permissions** leaves GoodCloud installed. Removal requires separate confirmation.
+Restoring GoodCloud leaves `0755` in place. While GoodCloud is removed, FYGC may reapply
+`0755` if a supported upgrade with **Keep Settings** enabled resets `/etc` to `0775`.
 
 <a name="before-removal"></a>
 
