@@ -60,24 +60,35 @@ header opens a shorter status view.
 
 ## First installation
 
-**Installing FYGC leaves GoodCloud installed.** Connect locally and back up your settings first.
-If you already have FYGC, see [Updating FYGC](#updating-fygc).
+Installing FYGC adds controls to your router’s admin panel. **GoodCloud stays
+installed until you open FYGC Helper, select Remove GoodCloud and confirm.**
+
+Connect locally and back up your router settings first. If you already have FYGC,
+see [Updating FYGC](#updating-fygc).
+
+**Choose one installation method.** All three give you the same FYGC dashboard and built-in updater.
+
+| Method | When to choose it |
+| --- | --- |
+| [A. gl-open-repo](#install-through-gl-open-repo) | **Recommended if you use community plugins.** Set up the feed once to install and update plugins by name. |
+| [B. LuCI upload](#install-luci) | Choose this for a browser-only installation without SSH or a new software feed. |
+| [C. Standalone SSH installer](#install-over-ssh-ipk-or-apk) | Choose this for automatic package selection and offline recovery setup in one command block. |
 
 Prefer a guided installation? Visit the [FYGC Helper website](https://remotetohome.io/tools/fygc/).
 
-### Install through gl-open-repo
+<a name="install-through-gl-open-repo"></a>
 
-After a one-time keyring download, the [gl-open-repo community feed](https://gl-repo.remotetohome.io/)
-lets you install FYGC by name.
+### Option A — Install through gl-open-repo
 
-1. If you haven't added the feed yet, follow the [one-time setup guide](https://gl-repo.remotetohome.io/#setup).
+1. If you haven't added the [community feed](https://gl-repo.remotetohome.io/) yet,
+   follow the [one-time setup guide](https://gl-repo.remotetohome.io/#setup).
    Verify the keyring checksum before installing it. The keyring adds the feed and its
    signing keys to your router.
 2. On **opkg** routers, open **Applications → Plug-ins** in the GL.iNet admin panel.
    Refresh the package list, search for `gl-fygc-helper` and select **Install**.
-   On **OP25 (apk)**, use SSH instead.
+   On **OP25 (apk)**, use the SSH command below.
 
-To install over SSH, sign in as root and run the command for your
+If you use SSH instead of the Plug-ins page, sign in as root and run the feed command for your
 [package manager](#which-package-do-i-need).
 
 | Package manager | Install FYGC |
@@ -85,10 +96,15 @@ To install over SSH, sign in as root and run the command for your
 | opkg | `opkg update && opkg install gl-fygc-helper` |
 | apk (OP25) | `apk update && apk add gl-fygc-helper` |
 
-Then follow [After installation](#after-installation). You can use FYGC’s built-in
-updater even if you installed it through the feed.
+Once installed, skip to [After installation](#after-installation).
 
-### Which package do I need?
+<a name="install-luci"></a>
+
+### Option B — Upload FYGC through LuCI
+
+Choose **one** of the two packages below for your router.
+
+#### Which package do I need?
 
 In the GL.iNet admin panel, open **System → Advanced Settings → Go To LuCI**, then
 **System → Software**. Look for the **Configure** button.
@@ -122,12 +138,12 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 <a name="install-ipk"></a>
 
-### Install through LuCI — IPK (all stable and most beta firmware)
+#### Install through LuCI — IPK (all stable and most beta firmware)
 
 1. [Download the v1.0.2 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/gl-fygc-helper_1.0.2-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
-### Install through LuCI (OP25 routers, APK)
+#### Install through LuCI (OP25 routers, APK)
 
 1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
    [v1.0.2 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/gl-fygc-helper-1.0.2-r1.apk).
@@ -142,7 +158,11 @@ use the SSH installer below.
 If LuCI reports `UNTRUSTED signature`, check that you selected the APK and imported
 the APK key. The `fygc.pub` key used to verify the SSH installer serves a different purpose.
 
-### Install over SSH (IPK or APK)
+Once installed, skip to [After installation](#after-installation).
+
+<a name="install-over-ssh-ipk-or-apk"></a>
+
+### Option C — Standalone SSH installer (IPK or APK)
 
 The router needs internet access to GitHub. Sign in as root over SSH and paste this block once.
 
@@ -158,12 +178,18 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 
 The command checks the installer checksum. The installer verifies the signed release,
 selects the right package for your router and saves both IPK and APK files for
-[offline package registration](docs/offline-registration.md). Choose SSH if you want
-FYGC to keep both packages available after a firmware upgrade.
+[offline package registration](docs/offline-registration.md).
 
-### After installation
+## After installation
 
-Reload the GL.iNet admin panel and open **FYGC Helper** to review the removal plan.
+To remove GoodCloud, use the steps below. If you use mesh or have a cloud binding,
+read the [removal guidance](#before-removal) first.
+
+1. Reload the GL.iNet admin panel and open **FYGC Helper**.
+   If you opened the compact view, select **Manage GoodCloud**.
+2. If you see **Prepare permissions**, review and confirm that change first.
+3. Select **Remove GoodCloud** and review the components listed.
+4. Select **Confirm removal**. Wait for **GoodCloud removed**, then select **Reload admin page**.
 
 If you installed through **LuCI** or **gl-open-repo**, select **Update FYGC** on
 v1.0.1 or later to prepare the offline installer cache before upgrading firmware.
@@ -455,6 +481,8 @@ the files and directories inside it stay unchanged. Restoring GoodCloud leaves t
 in place. While GoodCloud is removed, FYGC may repeat this change if a supported upgrade
 with Keep Settings enabled returns `/etc` to 0775. Preparation leaves GoodCloud installed.
 Removal requires its own confirmation.
+
+<a name="before-removal"></a>
 
 **Before removal**, turn off GoodPAS (AstroWarp) and Site-to-Site if enabled.
 If the hardware switch is assigned to GoodPAS, change that assignment first.
