@@ -16,6 +16,8 @@ GoodCloud stays removed across reboots. After a supported firmware upgrade with 
 enabled, FYGC checks whether cloud services have returned and removes them again if safety
 checks pass. Check the dashboard after upgrading. A factory reset clears this protection.
 
+**Tested on GL.iNet firmware series 4.8, 4.9 and 4.11.** [See tested models and builds](#tested-models-and-builds).
+
 **Coming soon for GL.iNet KVM devices.**
 
 ## Why FYGC exists
@@ -84,9 +86,8 @@ Prefer a guided installation? Visit the [FYGC Helper website](https://remotetoho
    follow the [one-time setup guide](https://gl-repo.remotetohome.io/#setup).
    Verify the keyring checksum before installing it. The keyring adds the feed and its
    signing keys to your router.
-2. On **opkg** routers, open **Applications → Plug-ins** in the GL.iNet admin panel.
+2. Open **Applications → Plug-ins** in the GL.iNet admin panel.
    Refresh the package list, search for `gl-fygc-helper` and select **Install**.
-   On **OP25 (apk)**, use the SSH command below.
 
 If you use SSH instead of the Plug-ins page, sign in as root and run the feed command for your
 [package manager](#which-package-do-i-need).
@@ -97,6 +98,22 @@ If you use SSH instead of the Plug-ins page, sign in as root and run the feed co
 | apk (OP25) | `apk update && apk add gl-fygc-helper` |
 
 Once installed, skip to [After installation](#after-installation).
+
+#### Tested models and builds
+
+We tested **Install** and **Uninstall** through **Applications → Plug-ins** using
+gl-open-repo. For uninstall, we left **Remove dependencies** off.
+
+| Router | GL.iNet firmware | Package manager |
+| --- | --- | --- |
+| Slate AX (GL-AXT1800) | 4.8.6 beta 1, build 976 | opkg |
+| Beryl 7 (GL-MT3600BE) | 4.9.2 release 1, build 1049 | opkg |
+| Beryl AX (GL-MT3000) | 4.11.5 release 2, build 1228 | opkg |
+| Beryl AX (GL-MT3000) | 4.11.2-op25 beta 1, build 1207 | apk |
+
+On the OP25 build above, the Plug-ins page can report a successful **Update**
+while leaving the old version installed. Use [Update FYGC or SSH](#updating-fygc)
+for upgrades.
 
 <a name="install-luci"></a>
 
