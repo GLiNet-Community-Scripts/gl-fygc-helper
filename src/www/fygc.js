@@ -278,10 +278,6 @@
     if (pending || writing || !dashboard || state === 'updated' || (!reading && needsCheck)) return;
     const token = ++generation;
     pending = true;
-    if (!reading) {
-      writing = true;
-      markCheck(updating ? 'update' : '1');
-    }
     notice = '';
     recoveryNotice = '';
     components = [];
@@ -293,16 +289,28 @@
     updatable = false;
     updates = {};
     statusFrom = reading ? original : '';
-    state = reading ? 'loading' : method;
-    render();
-    let data;
+    // 4.5 exposes the same authenticated call under $request. Choose once, before dispatch.
+    let client, data;
     try {
-      const args = reading ? {} : {confirm};
-      // Update allows 180 seconds plus two 75-second snapshots and proxy overhead.
-      data = await window.$rpcRequest('call',['sid','fygc',method,args],
-        {isCancel:false,timeout:reading ? 90000 : updating ? 350000 : 260000});
+      client = window.$rpcRequest ?? (applications && window.$request);
     } catch {
-      // Transport errors leave the outcome unknown. Never resubmit a write.
+      // A failed client lookup leaves the dashboard unavailable without dispatching.
+    }
+    if (typeof client === 'function') {
+      if (!reading) {
+        writing = true;
+        markCheck(updating ? 'update' : '1');
+      }
+      state = reading ? 'loading' : method;
+      render();
+      try {
+        const args = reading ? {} : {confirm};
+        // Update allows 180 seconds plus two 75-second snapshots and proxy overhead.
+        data = await client.call(window,'call',['sid','fygc',method,args],
+          {isCancel:false,timeout:reading ? 90000 : updating ? 350000 : 260000});
+      } catch {
+        // Transport errors leave the outcome unknown. Never resubmit a write.
+      }
     }
     if (!reading) writing = false;
     if (deleting && data?.ok === true && data.state === 'deleted') {
@@ -716,7 +724,7 @@
         body.append(element('p', restore
           ? 'Restore the cloud files and stop automatic removal. FYGC leaves the service switches it disabled off. Review them before enabling access.'
           : 'This removes ' + (components.join(', ') || 'cloud management') +
-            '. Continue only if you can reach the router locally. FYGC can repeat removal after supported upgrades that keep settings and may restore /etc to its previous 0755 permissions. A binding or active mesh can pause automatic removal.'));
+            '. Continue only if you can reach the router locally. After a supported upgrade with Keep Settings, FYGC can repeat removal and may remove group write access from /etc only (0775 to 0755). Files and folders inside keep their permissions. Restoring GoodCloud leaves 0755 in place. A binding or active mesh can pause automatic removal.'));
       }
       const confirm = prepare ? 'Confirm permissions' : restore ? 'Confirm restore' : 'Confirm removal';
       footer.append(button('Cancel',back),button(confirm,() => {
@@ -761,17 +769,31 @@
   window.addEventListener('resize',onResize);
   document.addEventListener('visibilitychange',onReturn);
   function mountApplications(nav) {
-    const group = nav.querySelector('[data-testid="navbar.applications.button"] .el-menu-item-group > ul');
+    // 4.5 has the Applications icon but no menu test IDs. Never infer the
+    // parent from a translated label or from the order of the submenus.
+    let parent = nav.querySelector('[data-testid="navbar.applications.button"]');
+    const byIcon = !parent;
+    if (byIcon) {
+      const icons = nav.querySelectorAll(
+        ':scope > .el-submenu:not([data-testid]) > .el-submenu__title > .icon-application');
+      if (icons.length === 1) parent = icons[0].closest('.el-submenu');
+    }
+    const group = parent?.querySelector('.el-menu-item-group > ul');
     if (!group) {
       entry.remove();
       return;
     }
     const rows = [...group.children].filter(row => row !== entry);
-    const find = name => rows.find(row => row.dataset.testid === 'navbar.applications.' + name + '.button');
-    const cloud = find('cloud');
-    const previous = cloud || find('dynamicdns');
-    const storage = find('nasview');
-    const hasSlot = !!(previous || storage);
+    // On older builds these labels only refine placement. When translated
+    // anchors are unavailable the control goes at the end of Applications.
+    const find = (name, label) =>
+      rows.find(row => row.dataset.testid === 'navbar.applications.' + name + '.button') ||
+      (byIcon && rows.find(row => row.classList.contains('el-menu-item') &&
+        (row.querySelector('.menu-title') || row).textContent.trim() === label));
+    const cloud = find('cloud', 'GoodCloud');
+    const previous = cloud || find('dynamicdns', 'Dynamic DNS');
+    const storage = find('nasview', 'Network Storage');
+    const hasSlot = byIcon || !!(previous || storage);
     if (nativeMenu !== !!cloud || legacySlot !== hasSlot) {
       nativeMenu = !!cloud;
       legacySlot = hasSlot;

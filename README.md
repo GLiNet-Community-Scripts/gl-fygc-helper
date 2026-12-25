@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.3"><img src="docs/images/badge-release.svg" alt="Release v1.0.3"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.4"><img src="docs/images/badge-release.svg" alt="Release v1.0.4"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -16,8 +16,7 @@ GoodCloud stays removed across reboots. After a supported firmware upgrade with 
 enabled, FYGC checks whether cloud services have returned and removes them again if safety
 checks pass. Check the dashboard after upgrading. A factory reset clears this protection.
 
-**We tested FYGC on GL.iNet routers running firmware 4.6, 4.8, 4.9 and 4.11.**
-For 4.7, we checked compatibility offline using the GL-MT2500 firmware image (4.7.15).
+**We tested FYGC on GL.iNet routers running firmware 4.5, 4.6, 4.7, 4.8, 4.9 and 4.11.**
 [See community feed installation tests](#tested-models-and-builds).
 
 **Coming soon for GL.iNet KVM devices.**
@@ -111,11 +110,12 @@ Once installed, skip to [After installation](#after-installation).
 #### Tested models and builds
 
 We tested **Install** and **Uninstall** from the gl-open-repo community feed on
-**4.8, 4.9 and 4.11** through **Applications → Plug-ins**. For uninstall, we left
+**4.5, 4.8, 4.9 and 4.11** through **Applications → Plug-ins**. For uninstall, we left
 **Remove dependencies** off.
 
 | Router | GL.iNet firmware | Package manager |
 | --- | --- | --- |
+| Beryl AX (GL-MT3000) | 4.5.16 release 3 | opkg |
 | Slate AX (GL-AXT1800) | 4.8.6 beta 1, build 976 | opkg |
 | Beryl 7 (GL-MT3600BE) | 4.9.2 release 1, build 1049 | opkg |
 | Beryl AX (GL-MT3000) | 4.11.5 release 2, build 1228 | opkg |
@@ -167,13 +167,13 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.0.3 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.3/gl-fygc-helper_1.0.3-1_all.ipk) to your computer.
+1. [Download the v1.0.4 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.4/gl-fygc-helper_1.0.4-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
 #### Install through LuCI (OP25 routers, APK)
 
 1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
-   [v1.0.3 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.3/gl-fygc-helper-1.0.3-r1.apk).
+   [v1.0.4 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.4/gl-fygc-helper-1.0.4-r1.apk).
    Use **Download raw file** on the key page, or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -197,8 +197,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.3/install-gl-fygc-helper.sh -o "$f" &&
-  echo "01052ae9c5ab74e18ac37572a162b961b999e97a620b7ad2255ef0dd6863ff15  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.4/install-gl-fygc-helper.sh -o "$f" &&
+  echo "96bdae3bf0331efa340444b58f2eee7b1401468f4f87cbd9d7364d0d43119b75  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -229,7 +229,7 @@ This can also install a newer stable release. On v1.0.0, see
 For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
 
 ```text
-896bb9f0a2f857752f8c7e6133a9792895a8ff103bf16128ce60c3044ac47f7e
+e3540bbaac45053f2a2e89b1ed74ebdf2a4c7e64002c344877639997a897aaff
 ```
 
 For the SSH installer, you can also verify its signature yourself.
@@ -559,9 +559,11 @@ before enabling services. Reload the dashboard to refresh the vendor menus.
 If your firmware includes the GoodPAS scan job, FYGC restores it to the schedule.
 If the schedule check fails, keep the recovery record and inspect the schedule before retrying.
 
-**Upgrading from Lua 5.3 to 5.4?** FYGC recognizes the three cloud files on the
-GL-MT3000 running 4.6.8. If your firmware uses a larger set, as on the GL-MT2500
-running 4.7.15, restore GoodCloud before upgrading to avoid manual recovery.
+**Upgrading older firmware?** Update FYGC first. Version 1.0.4 recognizes changes to
+the cloud, MQTT and AstroWarp files across firmware upgrades. We tested **Keep Settings**
+on the GL-MT3000 from 4.5.16 to 4.6.8, from 4.6.8 to 4.7.4, and from 4.7.4 through
+4.8.1 to 4.11.5. Check the FYGC panel after each upgrade. If FYGC reports a
+configuration conflict, keep the recovery data and review the restore preview.
 If the restore preview marks a file as `retired`, FYGC leaves the obsolete file out.
 
 <details>
