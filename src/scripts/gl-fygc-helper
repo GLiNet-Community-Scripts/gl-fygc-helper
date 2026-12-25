@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C
 CDPATH=
 # Restore before downgrading. Older builds without parent-mode support reject that record.
-VERSION="1.0.2"
+VERSION="1.0.3"
 CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
 gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
 COND_PKGS="v2ray-core:/usr/bin/mptun"

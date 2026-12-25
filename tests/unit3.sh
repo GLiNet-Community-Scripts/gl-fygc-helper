@@ -145,7 +145,7 @@ for pm in opkg apk; do
 	chmod 775 "$root/rom/etc"
 	unchanged 0 remove --dry-run
 	run 0 remove
-	check grep -qxF engine=1.0.2 "$root/$state/state"
+	check grep -qxF engine=1.0.3 "$root/$state/state"
 	check grep -qxF parent=0755 "$root/$state/state"
 	archive "$work/guard.tar"
 	for trial in repair open-state missing wrong-rom unsafe corrupt changed-state bound lock archive-link archive-writable mesh dependent duplicate; do
@@ -294,7 +294,7 @@ for pm in opkg apk; do
 	label="$pm 0.3.0 interrupted restore"
 	fixture prior-restore stock
 	stock_defaults
-	sed 's/^VERSION="1.0.2"$/VERSION="0.3.0"/' "$engine" >"$work/previous"
+	sed 's/^VERSION="1.0.3"$/VERSION="0.3.0"/' "$engine" >"$work/previous"
 	current=$engine
 	engine=$work/previous
 	run 0 remove

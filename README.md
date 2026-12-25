@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.2"><img src="docs/images/badge-release.svg" alt="Release v1.0.2"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.3"><img src="docs/images/badge-release.svg" alt="Release v1.0.3"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -48,17 +48,24 @@ afterward, since an unexpected firmware change can still remove FYGC.
 
 If you received a router with a crossed-out cloud in the admin panel,
 a previous administrator may have used FYGC to remove cloud
-management. Open **Cloud Services** or **Applications → GoodCloud** to check the current status.
+management. Select the crossed-out cloud to check the current status.
+On older dashboards, open **Applications → GoodCloud**.
 
-![GL-MT3000 on firmware 4.11.4 after removal, with crossed-out clouds beside Cloud Services and in the header](docs/images/mt3000-4.11.4-dashboard.svg)
+![GL-MT3000 on firmware 4.11.5 after removal, with an arrow pointing to the crossed-out cloud in the header](docs/images/mt3000-4.11.5-dashboard.svg)
 
-These screenshots show the GL-MT3000 on firmware 4.11.4. After removal, select
-**Cloud Services** in the sidebar to open the full panel. The crossed-out cloud in the
-header opens a shorter status view.
+Starting with FYGC 1.0.3, the crossed-out cloud in the header opens the full panel
+directly. FYGC follows the admin dashboard’s light or dark theme.
 
 | Before removal | After removal |
 | --- | --- |
-| ![GoodCloud installed, with Remove GoodCloud available](docs/images/mt3000-4.11.4-installed.jpg) | ![GoodCloud removed, with Restore GoodCloud available](docs/images/mt3000-4.11.4-removed.jpg) |
+| ![GoodCloud installed, with Remove GoodCloud available](docs/images/mt3000-4.11.5-installed.jpg) | ![GoodCloud removed, with Restore GoodCloud available](docs/images/mt3000-4.11.5-removed.jpg) |
+
+<details>
+<summary>View FYGC in dark mode</summary>
+
+![FYGC in the GL-MT3000 dashboard’s dark theme](docs/images/mt3000-4.11.5-dark.jpg)
+
+</details>
 
 ## First installation
 
@@ -157,13 +164,13 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.0.2 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/gl-fygc-helper_1.0.2-1_all.ipk) to your computer.
+1. [Download the v1.0.3 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.3/gl-fygc-helper_1.0.3-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
 #### Install through LuCI (OP25 routers, APK)
 
 1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
-   [v1.0.2 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/gl-fygc-helper-1.0.2-r1.apk).
+   [v1.0.3 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.3/gl-fygc-helper-1.0.3-r1.apk).
    Use **Download raw file** on the key page, or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -187,8 +194,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.2/install-gl-fygc-helper.sh -o "$f" &&
-  echo "e78212c18c5d1f256c688b4fe5452266ec69bb036263979d05d7ea46adfdb84e  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.3/install-gl-fygc-helper.sh -o "$f" &&
+  echo "01052ae9c5ab74e18ac37572a162b961b999e97a620b7ad2255ef0dd6863ff15  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -219,7 +226,7 @@ This can also install a newer stable release. On v1.0.0, see
 For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
 
 ```text
-d7bda845860fc395fce6daa66b1d501f6fb2ae15e9f4c11b5d2afbeb4f798aa1
+896bb9f0a2f857752f8c7e6133a9792895a8ff103bf16128ce60c3044ac47f7e
 ```
 
 For the SSH installer, you can also verify its signature yourself.
@@ -479,18 +486,18 @@ Connect locally and keep a current backup. Removing cloud services can disconnec
 <details>
 <summary>What does the original Cloud Services menu look like?</summary>
 
-On GL-MT3000 firmware 4.11.4, the stock menu contains GL.iNet Account, GoodCloud and
+On GL-MT3000 firmware 4.11.5, the stock menu contains GL.iNet Account, GoodCloud and
 GoodPAS. Other firmware versions may group these services differently.
 
-![Stock Cloud Services menu on the GL-MT3000 with firmware 4.11.4](docs/images/mt3000-4.11.4-stock.jpg)
+![Stock Cloud Services menu on the GL-MT3000 with firmware 4.11.5](docs/images/mt3000-4.11.5-stock.jpg)
 
 </details>
 
 - **Applications menu** — Choose **FYGC Helper** just below GoodCloud. After removal and a
   reload, choose **GoodCloud** with the crossed-out cloud in the same submenu.
 - **Cloud Services menu** — Choose **FYGC Helper** or the **FYGC** header button when GL’s
-  controls are present. After removal and a reload, choose **Cloud Services** in the sidebar
-  or use the crossed-out cloud icon and choose **Manage GoodCloud**.
+  controls are present. After removal and a reload, select the crossed-out cloud in the
+  header. If the header button is unavailable, use **Cloud Services** in the sidebar.
 
 <a name="prepare-permissions"></a>
 
@@ -610,7 +617,7 @@ recovery instructions independently before installing another build.
 | Mode | When FYGC checks for updates | What happens when a newer stable release is available |
 | --- | --- | --- |
 | Manual only (default) | When you select **Update FYGC** | Checks and installs in one step. |
-| Check daily and notify | Daily | An amber dot appears on FYGC controls. Review the versions and release notes, then select **Update FYGC** to install. |
+| Check daily and notify | Daily | An amber dot on the cloud icon or FYGC control signals an available update. Review the release notes, then select **Update FYGC** to install. |
 | Check and install daily | Daily | FYGC verifies and installs the update automatically. It does not reboot the router. |
 
 **Offline recovery after a package manager upgrade.** In every mode, including
@@ -619,6 +626,9 @@ GitHub. It can skip or stop the refresh if the package manager is busy.
 It requests the signed manifest and both package formats for the
 version just installed. This reveals that version to GitHub. It leaves your
 update setting alone and cannot install another release.
+
+**A red dot takes priority over amber.** Open FYGC to review a firmware warning or
+repair instructions.
 
 Both daily modes can show a signed firmware compatibility warning the next time
 you open the admin page. A warning can appear even when FYGC is current. Check
@@ -637,9 +647,13 @@ before running `gl-fygc-helper preferences manual` over SSH.
 <details>
 <summary>What does a firmware warning look like?</summary>
 
-The warning and version 1.0.1 update shown below are simulated.
+The examples below simulate an available update and a firmware warning.
 
-![FYGC showing a test firmware warning and an available update with GoodCloud removed](docs/images/mt3000-4.11.4-warning.jpg)
+| Update available | Warning |
+| --- | --- |
+| ![Amber dot on the crossed-out cloud](docs/images/mt3000-4.11.5-update-dot.jpg) | ![Red dot on the crossed-out cloud](docs/images/mt3000-4.11.5-warning-dot.jpg) |
+
+![FYGC showing a test firmware warning and an available update with GoodCloud removed](docs/images/mt3000-4.11.5-warning.jpg)
 
 </details>
 

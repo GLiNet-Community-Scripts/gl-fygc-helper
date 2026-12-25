@@ -92,6 +92,8 @@
       state=method==='remove'?'removed':'stock';
     }
     if (state==='error') return {ok:false,code:'unavailable'};
+    if (reloaded) return {ok:true,state,components,packaged:true,updatable:true,mode:'notify',
+      installed:'1.0.3',available:'1.0.4'};
     return {ok:true,state,components,preparation:preparation || undefined,packaged:location.hash==='#delete'};
   };
   const fixture=()=>document.querySelector('#fixture').content.cloneNode(true);
@@ -104,6 +106,8 @@
   app.querySelector('.el-menu--inline').hidden=false;
   await settle();
   if (reloaded) {
+    assert(row('GoodCloud').querySelector('[data-fygc-dot="update"]') &&
+      app.querySelector('.hd-right').textContent==='EN','legacy notification stays in Applications');
     row('GoodCloud').querySelector('button').click(); await settle(); list('Removed');
     assert(!actions.length,'replayed write');
     document.body.dataset.result='pass';

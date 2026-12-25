@@ -68,14 +68,28 @@
 
       h2 { font-size:18px }
     }
-    @media(prefers-color-scheme:dark) {
-      dialog { --ink:#eef7f9; --muted:#b5c9d2; --edge:#385160; --surface:#122c3a;
-        --soft:#0c2431; --accent:#82e6d3; --tint:#174945; --red:#ff9eaa }
-    }`;
+    dialog.dark { color-scheme:dark; --ink:#eef7f9; --muted:#b5c9d2; --edge:#385160; --surface:#122c3a;
+      --soft:#0c2431; --accent:#82e6d3; --tint:#174945; --red:#ff9eaa }`;
   const panel = document.createElement('dialog');
   panel.setAttribute('aria-labelledby', 'title');
   root.append(style, panel);
   document.body.append(host);
+
+  // GL swaps theme stylesheets independently of the browser's color preference.
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  function syncTheme() {
+    const themes = [...document.head.querySelectorAll('link[rel~="stylesheet"]:not([disabled])')]
+      .filter(link => ['theme-dark','theme-classic','theme-default'].includes(link.id) &&
+        !link.disabled && !link.sheet?.disabled && (!link.media || matchMedia(link.media).matches));
+    const current = themes[themes.length-1];
+    panel.classList.toggle('dark',current ? current.id === 'theme-dark' : systemDark.matches);
+  }
+  const themeObserver = new MutationObserver(syncTheme);
+  themeObserver.observe(document.head,{childList:true,subtree:true,attributes:true,
+    attributeFilter:['id','disabled','rel','href','media']});
+  document.head.addEventListener('load',syncTheme,true);
+  systemDark.addEventListener('change',syncTheme);
+  syncTheme();
 
   function element(tag, text, cls) {
     const e = document.createElement(tag);
@@ -294,7 +308,15 @@
     if (deleting && data?.ok === true && data.state === 'deleted') {
       markCheck('');
       observer.disconnect();
-      window.removeEventListener('resize',position);
+      themeObserver.disconnect();
+      document.head.removeEventListener('load',syncTheme,true);
+      headerObserver?.disconnect();
+      intersection?.disconnect();
+      panel.removeEventListener('close',syncEntry);
+      sizeObserver?.disconnect();
+      systemDark.removeEventListener('change',syncTheme);
+      document.removeEventListener('visibilitychange',onReturn);
+      window.removeEventListener('resize',onResize);
       dashboard = null;
       panel.close();
       entry.remove();
@@ -449,7 +471,7 @@
     function describe() {
       save.disabled = select.value === updates.mode && !updates.overdue;
       explanation.textContent = select.value === 'manual' ? 'FYGC checks for updates only when you select Update FYGC.' :
-        'FYGC checks GitHub daily and shows firmware warnings here. GitHub and its download providers can see the public IP address used by the router. This may be your WAN IP even when a VPN is active. ' +
+        'FYGC checks GitHub daily and shows firmware warnings here. A red dot signals a warning. GitHub and its download providers can see the public IP address used by the router. This may be your WAN IP even when a VPN is active. ' +
         (select.value === 'automatic' ? 'Signed stable updates install automatically without rebooting.' :
           'An amber dot signals an update. You choose when to install it.');
       explanation.textContent += ' In all modes, a package manager upgrade that leaves an outdated recovery cache triggers one GitHub download attempt for the installed version.';
@@ -462,7 +484,7 @@
     return wrapper;
   }
   let screen = '';
-  const marker = button('', () => open('quick'));
+  const marker = button('', () => open(marker.hasAttribute('data-fygc-replacement') ? 'manage' : 'quick'));
   const menu = button('', () => open('manage'));
   const menuLabel = element('span','Cloud Services');
   menu.append(menuLabel);
@@ -515,15 +537,32 @@
     control.querySelector('[data-fygc-dot]')?.remove();
     if (updates.available || updates.warning) {
       const dot = element('span');
-      dot.dataset.fygcDot = '';
-      dot.style.cssText = 'position:absolute;right:6px;top:4px;width:8px;height:8px;' +
-        'border-radius:50%;background:#f5ab18;box-shadow:0 0 0 1px #784500';
+      dot.dataset.fygcDot = updates.warning ? 'warning' : 'update';
+      dot.style.cssText = 'position:absolute;width:8px;height:8px;border-radius:50%;' +
+        (control === marker ? 'right:12px;top:-2px;' : 'right:10px;top:8px;') +
+        (updates.warning ? 'background:#ef394b;box-shadow:0 0 0 1px #811729' :
+          'background:#f5ab18;box-shadow:0 0 0 1px #784500');
       control.style.position = 'relative';
       control.append(dot);
       title += updates.warning ? ' · FYGC warning' : ' · FYGC update available';
     }
     control.title = title;
     control.setAttribute('aria-label',title);
+  }
+  function syncEntry() {
+    if (applications) return;
+    if (!marker.hasAttribute('data-fygc-replacement')) {
+      entry.style.display = '';
+      return;
+    }
+    const box = marker.getBoundingClientRect();
+    const reachable = box.width > 0 && box.height > 0 && box.left >= 0 &&
+      box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
+      getComputedStyle(marker).visibility === 'visible' &&
+      (marker.checkVisibility?.({opacityProperty:true,checkOpacity:true}) ?? true) &&
+      // Our own modal temporarily makes the rest of the dashboard inert.
+      (panel.open || marker.contains(document.elementFromPoint(box.left + box.width/2,box.top + box.height/2)));
+    entry.style.display = reachable ? 'none' : '';
   }
   function refresh() {
     // Retain only the previous branding during a read. Actions still use the pending state.
@@ -549,6 +588,7 @@
     marker.style.width = distinct ? '52px' : '36px';
     marker.replaceChildren(distinct ? badge : cloud);
     indicator(menu,menuLabel.textContent + ' · ' + labels[state]);
+    syncEntry();
     indicator(marker,(distinct ? 'FYGC Helper · ' : 'Cloud Services · FYGC Helper · ') + labels[state]);
   }
   refresh();
@@ -698,7 +738,28 @@
     if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)
       panel.close();
   });
-  window.addEventListener('resize',position);
+  function onResize() {
+    position();
+    syncEntry();
+  }
+  // Only read router status. Never replace a user's dialog or retry an uncertain action.
+  let lastReturn = -Infinity;
+  function onReturn() {
+    if (!document.hidden && dashboard && !panel.open && !needsCheck && !pending && !writing &&
+        state !== 'updated' && navigator.onLine !== false && performance.now()-lastReturn >= 60000) {
+      lastReturn = performance.now();
+      request('status');
+    }
+  }
+  const sizeObserver = !applications && window.ResizeObserver ? new ResizeObserver(syncEntry) : null;
+  sizeObserver?.observe(marker);
+  const intersection = !applications && window.IntersectionObserver ?
+    new IntersectionObserver(syncEntry,{threshold:[0,1]}) : null;
+  intersection?.observe(marker);
+  const headerObserver = applications ? null : new MutationObserver(syncEntry);
+  panel.addEventListener('close',syncEntry);
+  window.addEventListener('resize',onResize);
+  document.addEventListener('visibilitychange',onReturn);
   function mountApplications(nav) {
     const group = nav.querySelector('[data-testid="navbar.applications.button"] .el-menu-item-group > ul');
     if (!group) {
@@ -731,7 +792,7 @@
     const home = document.querySelector('#app .home-wrapper');
     const header = home?.querySelector('.header-container .hd-wrapper .hd-right');
     const nav = home?.querySelector('.menu-container .aside-wrapper > .el-menu');
-    const current = nav && (applications || header) ? home : null;
+    const current = (nav || (!applications && header)) ? home : null;
     if (dashboard !== current) {
       dashboard = current;
       statusFrom = '';
@@ -762,17 +823,26 @@
     }
     if (!current) {
       panel.close();
+      headerObserver?.disconnect();
       marker.remove();
       entry.remove();
       return;
     }
     if (applications) return mountApplications(nav);
-    if (marker.parentNode !== header) header.prepend(marker);
-    const items = [...nav.children].filter(item => item !== entry);
+    if (marker.parentNode !== (header || null)) {
+      headerObserver.disconnect();
+      for (let node = header; node; node = node.parentElement)
+        headerObserver.observe(node,{attributes:true,attributeFilter:['class','style','hidden','inert']});
+      if (header) header.prepend(marker);
+      else marker.remove();
+      syncEntry();
+    }
+    if (!nav) entry.remove();
+    const items = [...(nav?.children || [])].filter(item => item !== entry);
     // GL can populate either control asynchronously, including after a restore.
     const vendorMenu = items.some(item => item.querySelector('.icon-cloud-services') ||
       (item.querySelector('.menu-title') || item).textContent.trim().toUpperCase() === 'CLOUD SERVICES');
-    const vendorIcon = [...header.querySelectorAll('.cloud-entry, .icon-cloud-services')].some(node => {
+    const vendorIcon = [...(header?.querySelectorAll('.cloud-entry, .icon-cloud-services') || [])].some(node => {
       const wrapper = node.closest(headerCloud);
       return !wrapper || wrapper.parentNode !== header;
     });
@@ -781,6 +851,7 @@
       nativeIcon = vendorIcon;
       refresh();
     }
+    if (!nav) return;
     const vpn = items.find(item => item.querySelector('.icon-vpn') ||
       (item.querySelector('.menu-title') || item).textContent.trim().toUpperCase() === 'VPN');
     const clients = items.find(item => item.textContent.trim().toUpperCase() === 'CLIENTS');
@@ -795,6 +866,7 @@
       }
       nav.insertBefore(entry,anchor);
     }
+    syncEntry();
   }
   // The router can replace the whole app element during startup or logout.
   const observer = new MutationObserver(mount);
