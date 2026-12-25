@@ -16,7 +16,9 @@ GoodCloud stays removed across reboots. After a supported firmware upgrade with 
 enabled, FYGC checks whether cloud services have returned and removes them again if safety
 checks pass. Check the dashboard after upgrading. A factory reset clears this protection.
 
-**Tested on GL.iNet firmware series 4.8, 4.9 and 4.11.** [See tested models and builds](#tested-models-and-builds).
+**We tested FYGC on GL.iNet routers running firmware 4.6, 4.8, 4.9 and 4.11.**
+For 4.7, we checked compatibility offline using the GL-MT2500 firmware image (4.7.15).
+[See community feed installation tests](#tested-models-and-builds).
 
 **Coming soon for GL.iNet KVM devices.**
 
@@ -108,8 +110,9 @@ Once installed, skip to [After installation](#after-installation).
 
 #### Tested models and builds
 
-We tested **Install** and **Uninstall** through **Applications → Plug-ins** using
-gl-open-repo. For uninstall, we left **Remove dependencies** off.
+We tested **Install** and **Uninstall** from the gl-open-repo community feed on
+**4.8, 4.9 and 4.11** through **Applications → Plug-ins**. For uninstall, we left
+**Remove dependencies** off.
 
 | Router | GL.iNet firmware | Package manager |
 | --- | --- | --- |
