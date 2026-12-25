@@ -266,12 +266,29 @@ The helper manages GL.iNet Account, GoodCloud, the remote terminal, Site-to-Site
 - **Status unavailable** means FYGC could not verify the current state. Follow the message in the
   popup. If a change is interrupted, wait and select **Check status** before trying again.
 
+### Targeted packages
+
+FYGC uses the file lists of the packages present on your router to identify what to remove.
+It leaves the package records intact, so your package manager may still show these packages
+as installed. For example, `gl-sdk4-cloud` is the package that supplies the GoodCloud
+executable `/usr/bin/gl-cloud`.
+
+| Component | Packages |
+| --- | --- |
+| GoodCloud and MQTT messaging | `gl-sdk4-cloud`, `gl-sdk4-ui-cloud`, `lua-eco-mqtt` |
+| GL.iNet Account | `gl-sdk4-ui-account` |
+| Remote terminal | `gl-sdk4-rtty`, `rtty-openssl` |
+| Site-to-Site | `gl-sdk4-s2s` |
+| GoodPAS (formerly AstroWarp) | `aw-s2s`, `mptun-core`, `gl-sdk4-p2p-daemon`, `gl-sdk4-ui-goodpas`, `gl-sdk4-ui-astrowarp` |
+
+On some firmware, `v2ray-core` supplies the GoodPAS executable. FYGC targets that package
+**only if its file list includes `/usr/bin/mptun`**.
+
 <details>
 <summary>Which files does FYGC remove?</summary>
 
-FYGC uses the package lists on your router. This list combines paths from multiple firmware
+This list combines paths from multiple firmware
 versions, so your router may have different files or startup link numbers.
-FYGC includes files from `v2ray-core` only when that package lists `/usr/bin/mptun`.
 
 To preview your router’s list over SSH before removal, run
 `gl-fygc-helper remove --yes --dry-run`. **Keep `--dry-run` in the command.**
