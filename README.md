@@ -17,7 +17,7 @@ enabled, FYGC checks whether cloud services have returned and removes them again
 checks pass. Check the dashboard after upgrading. A factory reset clears this protection.
 
 **We tested FYGC on GL.iNet routers running firmware 4.5, 4.6, 4.7, 4.8, 4.9 and 4.11.**
-[See community feed installation tests](#tested-models-and-builds).
+[Firmware compatibility and testing](#firmware-compatibility-and-testing) · [Community repository installation testing](#community-repository-installation-testing)
 
 **Coming soon for GL.iNet KVM devices.**
 
@@ -68,6 +68,24 @@ directly. FYGC follows the admin dashboard’s light or dark theme.
 
 </details>
 
+## Firmware compatibility and testing
+
+We tested FYGC on these routers across multiple FYGC releases. The table includes
+installations through the community feed, LuCI and SSH.
+
+| Router | GL.iNet firmware tested |
+| --- | --- |
+| Beryl AX (GL-MT3000) | 4.5.16, 4.6.8, 4.7.4, 4.8.1, 4.11.4, 4.11.5 and 4.11.2-op25 beta 1 |
+| Slate AX (GL-AXT1800) | 4.8.4 beta 2 and 4.8.6 beta 1 |
+| Beryl 7 (GL-MT3600BE) | 4.9.2 |
+
+On the Beryl AX, we tested automatic removal after these firmware upgrades with
+**Keep Settings** enabled.
+
+- 4.5.16 → 4.6.8
+- 4.6.8 → 4.7.4
+- 4.7.4 → 4.8.1 → 4.11.5
+
 ## First installation
 
 Installing FYGC adds controls to your router’s admin panel. **GoodCloud stays
@@ -107,21 +125,23 @@ If you use SSH instead of the Plug-ins page, sign in as root and run the feed co
 
 Once installed, skip to [After installation](#after-installation).
 
-#### Tested models and builds
+<a name="tested-models-and-builds"></a>
 
-We tested **Install** and **Uninstall** from the gl-open-repo community feed on
-**4.5, 4.8, 4.9 and 4.11** through **Applications → Plug-ins**. For uninstall, we left
-**Remove dependencies** off.
+#### Community repository installation testing
+
+We used **Applications → Plug-ins** in the GL.iNet admin panel to install FYGC
+from gl-open-repo and uninstall it on the following routers. We left
+**Remove dependencies** off when uninstalling.
 
 | Router | GL.iNet firmware | Package manager |
 | --- | --- | --- |
-| Beryl AX (GL-MT3000) | 4.5.16 release 3 | opkg |
-| Slate AX (GL-AXT1800) | 4.8.6 beta 1, build 976 | opkg |
-| Beryl 7 (GL-MT3600BE) | 4.9.2 release 1, build 1049 | opkg |
-| Beryl AX (GL-MT3000) | 4.11.5 release 2, build 1228 | opkg |
-| Beryl AX (GL-MT3000) | 4.11.2-op25 beta 1, build 1207 | apk |
+| Beryl AX (GL-MT3000) | 4.5.16 | opkg |
+| Slate AX (GL-AXT1800) | 4.8.6 beta 1 | opkg |
+| Beryl 7 (GL-MT3600BE) | 4.9.2 | opkg |
+| Beryl AX (GL-MT3000) | 4.11.5 | opkg |
+| Beryl AX (GL-MT3000) | 4.11.2-op25 beta 1 | apk |
 
-On the OP25 build above, the Plug-ins page can report a successful **Update**
+On the OP25 version above, the Plug-ins page can report a successful **Update**
 while leaving the old version installed. Use [Update FYGC or SSH](#updating-fygc)
 for upgrades.
 
@@ -154,12 +174,12 @@ branch, look for **Configure apk**. Follow the button label even if your model i
 In our December 2026 firmware survey, these models had OP25 beta builds alongside
 pre-OP25 stable releases. Check LuCI for the firmware actually installed on your router.
 
-| Model | Stable (IPK) | Beta (APK) |
+| Model | Stable (IPK) | Beta (OP25, APK) |
 | --- | --- | --- |
-| Flint 4 (BE14000) | 4.9.4 | 4.11.0 beta7 |
-| Slate 7 Pro (BE10000) | 4.8.8 | 4.11.1 beta3 |
-| Beryl 7 (MT3600BE) | 4.9.2 | 4.11.0 beta2 |
-| Brume 3 (MT5000) | 4.9.2 | 4.11.1 beta2 |
+| Flint 4 (BE14000) | 4.9.4 | 4.11.0 beta 7 |
+| Slate 7 Pro (BE10000) | 4.8.8 | 4.11.1 beta 3 |
+| Beryl 7 (MT3600BE) | 4.9.2 | 4.11.0 beta 2 |
+| Brume 3 (MT5000) | 4.9.2 | 4.11.1 beta 2 |
 
 </details>
 
@@ -560,9 +580,9 @@ If your firmware includes the GoodPAS scan job, FYGC restores it to the schedule
 If the schedule check fails, keep the recovery record and inspect the schedule before retrying.
 
 **Upgrading older firmware?** Update FYGC first. Version 1.0.4 recognizes changes to
-the cloud, MQTT and AstroWarp files across firmware upgrades. We tested **Keep Settings**
-on the GL-MT3000 from 4.5.16 to 4.6.8, from 4.6.8 to 4.7.4, and from 4.7.4 through
-4.8.1 to 4.11.5. Check the FYGC panel after each upgrade. If FYGC reports a
+the cloud, MQTT and AstroWarp files across firmware upgrades. See the
+[tested upgrade paths](#firmware-compatibility-and-testing).
+Check the FYGC panel after each upgrade. If FYGC reports a
 configuration conflict, keep the recovery data and review the restore preview.
 If the restore preview marks a file as `retired`, FYGC leaves the obsolete file out.
 
@@ -619,7 +639,7 @@ dashboard warns about the offline installer cache, [check recovery readiness](do
 before upgrading firmware. This cache restores the package manager entry. Your saved
 GoodCloud settings are stored separately.
 
-**Using the community feed on the MT3000 with 4.11.2-op25 beta1?** The GL
+**Using the community feed on the MT3000 with 4.11.2-op25 beta 1?** The GL
 Plug-ins page can report success while leaving the old version installed.
 With the community feed configured and FYGC unpinned, run
 `apk upgrade gl-fygc-helper` over SSH.
