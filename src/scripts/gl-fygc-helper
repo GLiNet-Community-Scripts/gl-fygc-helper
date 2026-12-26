@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C
 CDPATH=
 # Restore before downgrading. Older builds without parent-mode support reject that record.
-VERSION="1.0.3"
+VERSION="1.0.4"
 CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
 gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
 COND_PKGS="v2ray-core:/usr/bin/mptun"
@@ -313,16 +313,34 @@ validate_saved() {
 }
 # A kept manifest can contain both generations of these firmware files. Do not
 # rewrite it or infer a replacement from a basename, router model or GL version.
+ASTROWARP_LUA53_OLD=/usr/local/lib/lua/5.3/gl/astrowarp.lua
+ASTROWARP_LUA53_NEW=/usr/local/lib/lua/5.3/cloud/astrowarp.lua
 lua53_file() {
 	case "$1" in
-	/usr/local/lib/lua/5.3/gl/cloud.so|/usr/local/lib/lua/5.3/gl/astrowarp.lua|/usr/local/lib/lua/5.3/eco/mqtt.lua) return 0 ;;
-	*) return 1 ;;
+	/usr/local/lib/lua/5.3/gl/cloud.so|/usr/local/lib/lua/5.3/eco/mqtt.lua) return 0 ;;
+	"$ASTROWARP_LUA53_OLD"|"$ASTROWARP_LUA53_NEW") return 0 ;;
+	/usr/local/lib/lua/5.3/cloud/*)
+		# Additional gl-sdk4-cloud modules shared by MT3000 4.7.4 and 4.8.1.
+		case "${1#/usr/local/lib/lua/5.3/cloud/}" in
+		base.lua|bluetooth.lua|brands.lua|clients.lua|ethernet1.lua|ethernet2.lua|\
+		firewall.lua|goodcloud.lua|iot.lua|lan.lua|light.lua|modem.lua|ota.lua|\
+		ovpn_client.lua|ovpn_server.lua|port_forward.lua|repeater.lua|router.lua|\
+		security.lua|system.lua|tethering.lua|thread.lua|thread_utils.lua|utils.lua|\
+		vpn_policy.lua|wg_client.lua|wg_server.lua|wifi.lua) return 0 ;;
+		esac ;;
 	esac
+	return 1
 }
 lua54_transition() (
 	[ -n "$OLD_DIGEST" ] || exit 1
 	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
 	base=/usr/local/lib/lua
+	# Both AstroWarp paths may survive successive upgrades. Neither replaces
+	# the required cloud or MQTT client record in the sealed journal.
+	grep -qxF "F$TAB$base/5.3/gl/cloud.so" "$MAN" &&
+		grep -qxF "F$TAB$base/5.3/eco/mqtt.lua" "$MAN" &&
+		{ grep -qxF "F$TAB$ASTROWARP_LUA53_OLD" "$MAN" ||
+			grep -qxF "F$TAB$ASTROWARP_LUA53_NEW" "$MAN"; } || exit 1
 	for dir in "$IMAGE" "$ROOT"; do
 		safe_dir "$dir$base" && [ -x "$dir$base" ] && ! exists "$dir$base/5.3" || exit 1
 	done
@@ -331,25 +349,84 @@ lua54_transition() (
 	elif [ -d "$ROOT/lib/apk/packages" ] && ! exists "$ROOT/usr/lib/opkg/info"; then
 		lists=/lib/apk/packages
 	else exit 1; fi
-	for path in gl/cloud.so cloud/astrowarp.lua eco/mqtt.lua; do
-		new=$base/5.4/$path
-		owner=gl-sdk4-cloud
-		[ "$path" != eco/mqtt.lua ] || owner='lua-eco-mqtt'
-		grep -qxF "F$TAB$new" "$MAN" && single_file "$IMAGE$new" || exit 1
+	# Only exact allowlisted F records can extend the required replacement set.
+	cloud="$base/5.4/gl/cloud.so $base/5.4/cloud/astrowarp.lua"
+	mqtt=$base/5.4/eco/mqtt.lua
+	while IFS="$TAB" read -r kind path _; do
+		[ "$kind" = F ] || continue
+		case "$path" in
+		"$ASTROWARP_LUA53_NEW") continue ;;
+		"$base"/5.3/cloud/*)
+			lua53_file "$path" || exit 1
+			cloud="$cloud $base/5.4/cloud/${path##*/}" ;;
+		esac
+	done <"$MAN"
+	# Check each list once, including both live and image package records.
+	for owner in gl-sdk4-cloud lua-eco-mqtt; do
+		files=$cloud
+		[ "$owner" != lua-eco-mqtt ] || files=$mqtt
+		for dir in "$ROOT" "$IMAGE"; do
+			list=$dir$lists/$owner.list
+			single_file "$list" && awk -v files="$files" '
+				BEGIN {n=split(files,paths," ")}
+				index($0,"/usr/local/lib/lua/5.3/")==1 {old=1}
+				{count[$0]++}
+				END {if(old) exit 1; for(i=1;i<=n;i++) if(count[paths[i]]!=1) exit 1}' "$list" || exit 1
+		done
+	done
+	awk -v files="$cloud $mqtt" '
+		BEGIN {n=split(files,paths," ")}
+		{count[$0]++}
+		END {for(i=1;i<=n;i++) if(count["F\t" paths[i]]!=1) exit 1}' "$MAN" || exit 1
+	for new in $cloud "$mqtt"; do
+		single_file "$IMAGE$new" || exit 1
 		# Allow a verified copy during a retry, never a conflicting replacement.
 		if exists "$ROOT$new"; then
 			single_file "$ROOT$new" && same "$ROOT$new" "$IMAGE$new" || exit 1
 		elif [ "${1:-}" = complete ]; then
 			exit 1
 		fi
-		for dir in "$ROOT" "$IMAGE"; do
-			list=$dir$lists/$owner.list
-			single_file "$list" && awk -v file="$new" '
-				index($0,"/usr/local/lib/lua/5.3/")==1 {old=1}
-				$0==file {n++}
-				END {exit (old || n!=1)}' "$list" || exit 1
-		done
 	done
+)
+# Retire the old AstroWarp path only when the same opkg package lists the replacement
+# in both views of the current image and the journal records both removals.
+astrowarp_lua53_transition() (
+	[ -n "$OLD_DIGEST" ] || exit 1
+	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
+	old=$ASTROWARP_LUA53_OLD
+	new=$ASTROWARP_LUA53_NEW
+	owner=/usr/lib/opkg/info/gl-sdk4-cloud.list
+	grep -qxF "F$TAB$old" "$MAN" && grep -qxF "F$TAB$new" "$MAN" &&
+		single_file "$IMAGE$new" || exit 1
+	for dir in "$IMAGE" "$ROOT"; do
+		! exists "$dir/lib/apk/packages" && safe_file "$dir$old" && ! exists "$dir$old" &&
+			single_file "$dir$owner" || exit 1
+	done
+	cmp -s "$ROOT$owner" "$IMAGE$owner" && awk -v old="$old" -v new="$new" '
+		$0==old {stale++} $0==new {n++}
+		END {exit (stale || n!=1)}' "$IMAGE$owner" || exit 1
+	safe_file "$ROOT$new" || exit 1
+	if exists "$ROOT$new"; then
+		single_file "$ROOT$new" && same "$ROOT$new" "$IMAGE$new" || exit 1
+	elif [ "${1:-}" = complete ]; then exit 1; fi
+)
+# On the MT3000, 4.5.16 shipped a native MQTT module alongside the Lua
+# client. The 4.6.8 opkg package owns only the Lua client.
+MQTT_NATIVE=/usr/local/lib/lua/5.3/eco/core/mqtt.so
+mqtt_lua_transition() (
+	[ -n "$OLD_DIGEST" ] || exit 1
+	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
+	client=/usr/local/lib/lua/5.3/eco/mqtt.lua
+	grep -qxF "F$TAB$client" "$MAN" && single_file "$IMAGE$client" || exit 1
+	for dir in "$IMAGE" "$ROOT"; do
+		list=$dir/usr/lib/opkg/info/lua-eco-mqtt.list
+		! exists "$dir/lib/apk/packages" && ! exists "$dir$MQTT_NATIVE" &&
+			single_file "$list" || exit 1
+		printf '%s\n' "$client" | cmp -s - "$list" || exit 1
+	done
+	if exists "$ROOT$client"; then
+		single_file "$ROOT$client" && same "$ROOT$client" "$IMAGE$client" || exit 1
+	elif [ "${1:-}" = complete ]; then exit 1; fi
 )
 # The opkg aw-s2s switch action disappeared on APK. Never recreate an
 # obsolete action or discard an administrator's saved copy of a changed file.
@@ -374,18 +451,113 @@ goodpas_transition() (
 		single_file "$ROOT$init" && same "$ROOT$init" "$IMAGE$init" || exit 1
 	elif [ "${1:-}" = complete ]; then exit 1; fi
 )
+# MT3000 4.8.1 shipped safe.lua. The 4.11.5 cloud package drops it and
+# adds ddns.lua and mesh.lua. Only retire this exact file on that layout.
+CLOUD_SAFE54=/usr/local/lib/lua/5.4/cloud/safe.lua
+cloud_safe54_transition() (
+	[ -n "$OLD_DIGEST" ] || exit 1
+	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
+	base=${CLOUD_SAFE54%/*}
+	owner=/usr/lib/opkg/info/gl-sdk4-cloud.list
+	grep -qxF "F$TAB$CLOUD_SAFE54" "$MAN" || exit 1
+	for dir in "$IMAGE" "$ROOT"; do
+		! exists "$dir/lib/apk/packages" && single_file "$dir$owner" &&
+			safe_file "$dir$CLOUD_SAFE54" && ! exists "$dir$CLOUD_SAFE54" || exit 1
+	done
+	cmp -s "$ROOT$owner" "$IMAGE$owner" &&
+		awk -v base="$base/" '
+			{count[$0]++}
+			END {exit (count[base "safe.lua"] || count[base "astrowarp.lua"]!=1 ||
+				count[base "ddns.lua"]!=1 || count[base "mesh.lua"]!=1)}' "$IMAGE$owner" || exit 1
+	for file in astrowarp.lua ddns.lua mesh.lua; do
+		new=$base/$file
+		grep -qxF "F$TAB$new" "$MAN" && single_file "$IMAGE$new" && safe_file "$ROOT$new" || exit 1
+		if exists "$ROOT$new"; then
+			single_file "$ROOT$new" && same "$ROOT$new" "$IMAGE$new" || exit 1
+		elif [ "${1:-}" = complete ]; then exit 1; fi
+	done
+)
+# Both opkg UI packages on MT3000 have the same nine paths apart from
+# the AstroWarp to GoodPAS rename. Never retire an incomplete UI set.
+ASTROWARP_UI_FILES='/usr/share/oui/menu.d/astrowarp.json
+/www/i18n/gl-sdk4-ui-astrowarp.de.json
+/www/i18n/gl-sdk4-ui-astrowarp.en.json
+/www/i18n/gl-sdk4-ui-astrowarp.es.json
+/www/i18n/gl-sdk4-ui-astrowarp.it.json
+/www/i18n/gl-sdk4-ui-astrowarp.ja.json
+/www/i18n/gl-sdk4-ui-astrowarp.zh-cn.json
+/www/i18n/gl-sdk4-ui-astrowarp.zh-tw.json
+/www/views/gl-sdk4-ui-astrowarp.common.js.gz'
+astrowarp_ui_file() {
+	for ui_name in $ASTROWARP_UI_FILES; do
+		[ "$1" != "$ui_name" ] || return 0
+	done
+	return 1
+}
+astrowarp_ui_transition() (
+	[ -n "$OLD_DIGEST" ] || exit 1
+	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
+	previous=/usr/lib/opkg/info/gl-sdk4-ui-astrowarp.list
+	owner=/usr/lib/opkg/info/gl-sdk4-ui-goodpas.list
+	for dir in "$IMAGE" "$ROOT"; do
+		! exists "$dir/lib/apk/packages" && single_file "$dir$owner" &&
+			! exists "$dir$previous" || exit 1
+	done
+	cmp -s "$ROOT$owner" "$IMAGE$owner" &&
+		awk -v files="$ASTROWARP_UI_FILES" '
+			FILENAME==ARGV[1] {owned[$0]++; total++; next}
+			{records[$0]++}
+			END {
+				n=split(files,paths,"\n")
+				if (total!=n) exit 1
+				for (i=1;i<=n;i++) {
+					old=paths[i]; new=old; sub(/astrowarp/,"goodpas",new)
+					if (owned[new]!=1 || records["F\t" old]!=1 || records["F\t" new]!=1) exit 1
+				}
+			}' "$IMAGE$owner" "$MAN" || exit 1
+	for old in $ASTROWARP_UI_FILES; do
+		new=${old%astrowarp*}goodpas${old#*astrowarp}
+		for dir in "$IMAGE" "$ROOT"; do
+			safe_file "$dir$old" && ! exists "$dir$old" || exit 1
+		done
+		single_file "$IMAGE$new" && safe_file "$ROOT$new" || exit 1
+		if exists "$ROOT$new"; then
+			single_file "$ROOT$new" && same "$ROOT$new" "$IMAGE$new" || exit 1
+		elif [ "${1:-}" = complete ]; then exit 1; fi
+	done
+)
 check_recovery() {
 	validate_manifest
 	check_digest
 	RETIRE_LUA53=0
+	RETIRE_ASTROWARP53=0
+	RETIRE_MQTT=0
 	RETIRE_GOODPAS=0
+	RETIRE_CLOUD_SAFE54=0
+	RETIRE_ASTROWARP_UI=0
 	if [ "$lua53_missing" -ne 0 ]; then
-		if [ "$lua53_missing" = 3 ] && lua54_transition; then
+		if [ "$lua53_missing" -ge 3 ] && lua54_transition; then
 			RETIRE_LUA53=1
+		elif [ "$lua53_missing" = 1 ] && [ "$astrowarp53_missing" = 1 ] && astrowarp_lua53_transition; then
+			RETIRE_ASTROWARP53=1
+		else MISSING_SOURCE=1; fi
+	fi
+	# A verified 5.4 transition already excludes the entire 5.3 tree and
+	# checks the MQTT replacement and both owner lists again at completion.
+	if [ "$mqtt_missing" = 1 ] && [ "$RETIRE_LUA53" = 0 ]; then
+		if mqtt_lua_transition; then RETIRE_MQTT=1
 		else MISSING_SOURCE=1; fi
 	fi
 	if [ "$goodpas_missing" = 1 ]; then
 		if goodpas_transition; then RETIRE_GOODPAS=1
+		else MISSING_SOURCE=1; fi
+	fi
+	if [ "$cloud_safe54_missing" = 1 ]; then
+		if cloud_safe54_transition; then RETIRE_CLOUD_SAFE54=1
+		else MISSING_SOURCE=1; fi
+	fi
+	if [ "$astrowarp_ui_missing" = 1 ]; then
+		if astrowarp_ui_transition; then RETIRE_ASTROWARP_UI=1
 		else MISSING_SOURCE=1; fi
 	fi
 	if [ "$MISSING_SOURCE" = 1 ]; then RECOVERY_REVIEW=1; fi
@@ -394,7 +566,11 @@ validate_manifest() {
 	RECOVERY_REVIEW=0
 	MISSING_SOURCE=0
 	goodpas_missing=0
+	cloud_safe54_missing=0
+	astrowarp_ui_missing=0
 	lua53_missing=0
+	astrowarp53_missing=0
+	mqtt_missing=0
 	regular "$MAN" || die 'manifest missing'
 	while :; do
 		if IFS= read -r raw; then continue; fi
@@ -425,8 +601,15 @@ validate_manifest() {
 			if ! regular "$IMAGE$p"; then
 				if [ "$kind" = F ] && lua53_file "$p"; then
 					lua53_missing=$((lua53_missing+1))
+					if [ "$p" = "$ASTROWARP_LUA53_OLD" ]; then astrowarp53_missing=1; fi
+				elif [ "$kind" = F ] && [ "$p" = "$MQTT_NATIVE" ]; then
+					mqtt_missing=1
 				elif [ "$kind" = F ] && [ "$p" = /etc/gl-switch.d/GoodPAS.sh ]; then
 					goodpas_missing=1
+				elif [ "$kind" = F ] && [ "$p" = "$CLOUD_SAFE54" ]; then
+					cloud_safe54_missing=1
+				elif [ "$kind" = F ] && astrowarp_ui_file "$p"; then
+					astrowarp_ui_missing=1
 				else MISSING_SOURCE=1; fi
 			fi ;;
 		C|X) validate_saved "$p" || die 'invalid saved copy' ;;
@@ -609,6 +792,9 @@ recover_switch() {
 	done
 	return 1
 }
+# Released engines with identical state serialization. Extend only after checking
+# state_fields and journal_digest against each new release.
+RELEASED_STATE_WRITERS="1.0.3 1.0.2 1.0.1 1.0.0"
 # Match exact prefixes only. Before the first rename there is no published parent mode.
 # Either spelling of the initial record can be a leftover, but neither authorizes a repair.
 # Keep the candidate version and mode local to this subshell.
@@ -623,7 +809,7 @@ known_state_temp() (
 )
 match_state_temp() (
 	length=$(wc -c <"$1") || exit 1
-	for writer in "$VERSION" 0.3.0 0.2.0; do
+	for writer in "$VERSION" $RELEASED_STATE_WRITERS 0.3.0 0.2.0; do
 		if [ "$PHASE" = none ]; then
 			# Only the candidate serialization uses this local mode.
 			# shellcheck disable=SC2030
@@ -665,12 +851,14 @@ boot_temps() (
 	esac
 	case "${temp#"$STATE/state.tmp."}" in ''|*[!0-9]*) exit 1 ;; esac
 	single_file "$temp" && [ -n "$LIVE_FW" ] || exit 1
-	for phase in removing removed; do
-		next_hash=$(journal_digest "$phase" "$VERSION" "$LIVE_FW" "$OLD_OPTIONS") || exit 1
-		if state_text "$phase" "$LIVE_FW" "$OLD_OPTIONS" "$next_hash" | cmp -s "$temp" -; then
-			if [ "$1" = clean ]; then rm "$temp" || exit 1; fi
-			exit 0
-		fi
+	for writer in "$VERSION" $RELEASED_STATE_WRITERS; do
+		for phase in removing removed; do
+			next_hash=$(journal_digest "$phase" "$writer" "$LIVE_FW" "$OLD_OPTIONS") || exit 1
+			if state_text "$phase" "$LIVE_FW" "$OLD_OPTIONS" "$next_hash" "$writer" | cmp -s "$temp" -; then
+				if [ "$1" = clean ]; then rm "$temp" || exit 1; fi
+				exit 0
+			fi
+		done
 	done
 	exit 1
 )
@@ -1163,11 +1351,27 @@ restore() {
 			if ! regular "$src" || ! same "$src" "$dst"; then errors=$((errors+1)); fi
 			continue
 		fi
+		if [ "$RETIRE_MQTT" = 1 ] && [ "$k" = F ] && [ "$p" = "$MQTT_NATIVE" ]; then
+			action "retired $p"
+			continue
+		fi
+		if [ "$RETIRE_ASTROWARP53" = 1 ] && [ "$k" = F ] && [ "$p" = "$ASTROWARP_LUA53_OLD" ]; then
+			action "retired $p"
+			continue
+		fi
 		if [ "$RETIRE_GOODPAS" = 1 ] && [ "$k" = F ] && [ "$p" = /etc/gl-switch.d/GoodPAS.sh ]; then
 			action "retired $p"
 			continue
 		fi
-		if [ "$RETIRE_LUA53" = 1 ] && [ "$k" = F ] && lua53_file "$p"; then
+		if [ "$RETIRE_CLOUD_SAFE54" = 1 ] && [ "$k" = F ] && [ "$p" = "$CLOUD_SAFE54" ]; then
+			action "retired $p"
+			continue
+		fi
+		if [ "$RETIRE_ASTROWARP_UI" = 1 ] && [ "$k" = F ] && astrowarp_ui_file "$p"; then
+			action "retired $p"
+			continue
+		fi
+		if [ "$RETIRE_LUA53" = 1 ] && [ "$k" = F ] && { lua53_file "$p" || [ "$p" = "$MQTT_NATIVE" ]; }; then
 			action "retired $p"
 			continue
 		fi
@@ -1208,11 +1412,23 @@ restore() {
 		fi
 	fi
 	[ "$DRY" = 0 ] || exit 0
+	if [ "$errors" = 0 ] && [ "$RETIRE_MQTT" = 1 ] && ! mqtt_lua_transition complete; then
+		die 'MQTT layout changed during restore'
+	fi
+	if [ "$errors" = 0 ] && [ "$RETIRE_ASTROWARP53" = 1 ] && ! astrowarp_lua53_transition complete; then
+		die 'AstroWarp layout changed during restore'
+	fi
 	if [ "$errors" = 0 ] && [ "$RETIRE_LUA53" = 1 ] && ! lua54_transition complete; then
 		die 'firmware layout changed during restore'
 	fi
 	if [ "$errors" = 0 ] && [ "$RETIRE_GOODPAS" = 1 ] && ! goodpas_transition complete; then
 		die 'GoodPAS layout changed during restore'
+	fi
+	if [ "$errors" = 0 ] && [ "$RETIRE_CLOUD_SAFE54" = 1 ] && ! cloud_safe54_transition complete; then
+		die 'cloud safe.lua layout changed during restore'
+	fi
+	if [ "$errors" = 0 ] && [ "$RETIRE_ASTROWARP_UI" = 1 ] && ! astrowarp_ui_transition complete; then
+		die 'AstroWarp UI layout changed during restore'
 	fi
 	if [ "$errors" = 0 ] && [ "$KEEP_DUPLICATES" = 0 ] && ! known_backups "$SAVED"; then errors=1; fi
 	for item in "$STATE"/* "$STATE"/.[!.]* "$STATE"/..?*; do
@@ -1864,8 +2080,11 @@ if [ "$CMD" = prepare ]; then
 	preparable_parent || die 'configuration directory not eligible for preparation'
 fi
 state_input
+# Record the actual safe mode even when the source firmware shipped 0755.
+# A future image may ship 0775. Only first_boot_archive can authorize the
+# automatic repair there, and an existing journal never gains this marker.
 if [ "$CMD" = remove ] && [ "$PHASE" = none ] && exact_dir "$ROOT/etc" drwxr-xr-x &&
-	exact_dir "$IMAGE/etc" drwxrwxr-x; then
+	{ exact_dir "$IMAGE/etc" drwxrwxr-x || exact_dir "$IMAGE/etc" drwxr-xr-x; }; then
 	PARENT_MODE=0755
 fi
 LIVE_FW=
@@ -2716,6 +2935,9 @@ control_check goodpas mptun.global.enable
 control_check s2s gl_s2s.global.enable
 if [ "$MODE" = image ]; then printf 'check hwswitch skipped image-mode\ncheck mesh skipped image-mode\n'
 elif [ "$HW" = goodpas ]; then refuse hwswitch assigned; fi
+if [ "$CMD" = remove ] && [ "$PARENT_MODE" = 0755 ]; then
+	printf 'After a Keep Settings upgrade, FYGC may remove group write access from /etc only (0775 to 0755) while GoodCloud is removed. Restoring GoodCloud leaves 0755 in place.\n'
+fi
 [ "$BOUND" != yes ] || confirm bound
 [ "$MESH" != on ] || confirm mesh
 for svc in $SVCS; do
@@ -2870,6 +3092,52 @@ save_copy() {
 	rm -f "$STATE/saving" || die 'cannot finish saved copy'
 	checkpoint
 }
+# The 4.11.5 stock upgrade script can add one flag to a retained mptun
+# config. Keep the sealed original. Any other difference uses normal backup
+# handling, including on a manual retry of an interrupted, sealed reapply.
+mptun_sync_only() (
+	case "$CMD" in reapply|remove) ;; *) exit 1 ;; esac
+	[ -n "$OLD_DIGEST" ] && [ "$PM" = opkg ] || exit 1
+	case "$PHASE" in removed|removing) ;; *) exit 1 ;; esac
+	file=/etc/config/mptun
+	script=/etc/uci-defaults/51-aw_upgrade_compat.sh
+	owner=/usr/lib/opkg/info/aw-s2s.list
+	awk -F "$TAB" -v file="$file" '
+		$2==file && $1=="C" {saved++}
+		$2==file && $1=="D" {duplicates++}
+		END {exit (saved!=1 || duplicates)}' "$MAN" || exit 1
+	for dir in "$ROOT" "$IMAGE"; do
+		! exists "$dir/lib/apk/packages" && single_file "$dir$owner" || exit 1
+	done
+	cmp -s "$ROOT$owner" "$IMAGE$owner" && awk -v file="$file" -v script="$script" '
+		$0==file {f++} $0==script {s++} END {exit (f!=1 || s!=1)}' "$IMAGE$owner" || exit 1
+	single_file "$IMAGE$script" &&
+		awk -v flag="    uci -q set mptun.global.need_sync='1'" '
+			$0==flag {n++} END {exit (n!=1)}' "$IMAGE$script" || exit 1
+	single_file "$ROOT$file" && same_mode "$ROOT$file" "$SAVED$file" || exit 1
+	# Require canonical UCI output in the first section and no pre-existing
+	# sync flag. Bound the shell copy and reject truncated or binary input.
+	size=$(wc -c <"$SAVED$file") && [ "$size" -le 65536 ] || exit 1
+	awk '
+		/need_sync/ || /\r/ {exit 1}
+		NR==1 {if ($0!="") exit 1; next}
+		NR==2 {if ($0!="config mptun \047global\047") exit 1; next}
+		/^config .* \047global\047$/ {exit 1}
+		!separator && $0=="" {separator=NR; next}
+		!separator {
+			if ($0 !~ /^\toption [A-Za-z0-9_]+ \047[^\047]*\047$/ || seen[$2]++) exit 1
+			if ($0=="\toption enable \0470\047") disabled=1
+		}
+		END {if (!separator || !disabled) exit 1}' "$SAVED$file" || exit 1
+	# A trailing sentinel preserves every newline through command substitution.
+	raw=$(cat "$SAVED$file" && printf .) || exit 1
+	raw=${raw%.}
+	[ "${#raw}" -eq "$size" ] || exit 1
+	case "$raw" in *"$NL") ;; *) exit 1 ;; esac
+	before=${raw%%"$NL$NL"*}
+	after=${raw#*"$NL$NL"}
+	printf '%s\n\toption need_sync %s\n\n%s' "$before" "'1'" "$after" | cmp -s - "$ROOT$file"
+)
 hide_file() {
 	p=$1
 	exists "$ROOT$p" || return 0
@@ -2889,6 +3157,7 @@ hide_file() {
 			if ! exists "$SAVED$p"; then save_copy "$p" "$p"
 			elif same "$ROOT$p" "$SAVED$p"; then :
 			elif [ "$2" != extra ] && regular "$IMAGE$p" && same "$ROOT$p" "$IMAGE$p"; then :
+			elif [ "$p" = /etc/config/mptun ] && [ "$2" = listed ] && mptun_sync_only; then :
 			else
 				case "$DEFAULTS" in *"$NL$p$NL"*) ;; *)
 					i=1

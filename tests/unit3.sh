@@ -10,6 +10,9 @@ work=$(mktemp -d "$repo/tests/tmp/retention.XXXXXX")
 PATH="$repo/tests/stubs:$PATH"
 export PATH
 engine=$repo/src/scripts/gl-fygc-helper
+version=$(sed -n 's/^VERSION="\([0-9.]*\)"$/\1/p' "$engine")
+test -n "$version"
+notice='After a Keep Settings upgrade, FYGC may remove group write access from /etc only (0775 to 0755) while GoodCloud is removed. Restoring GoodCloud leaves 0755 in place.'
 keep=lib/upgrade/keep.d/gl-fygc-helper
 state=etc/gl-fygc-helper
 n=0
@@ -137,6 +140,31 @@ for pm in opkg apk; do
 	unchanged 0 reapply
 	check test ! -s "$work/out"
 
+	# Older stock firmware already has 0755. The next image can change to
+	# 0775 even though there was no permission preparation on the source.
+	label="$pm stock 0755 to 0775"
+	fixture stock755 stock
+	stock_defaults
+	install_files
+	chmod 755 "$root/etc" "$root/rom/etc"
+	unchanged 0 remove --dry-run
+	check grep -qxF "$notice" "$work/out"
+	run 0 remove --yes
+	check grep -qxF "$notice" "$work/out"
+	check grep -qxF parent=0755 "$root/$state/state"
+	archive "$work/stock755.tar"
+	fixture stock775 stock
+	stock_defaults
+	unpack "$work/stock755.tar"
+	chmod 775 "$root/etc" "$root/rom/etc"
+	unchanged 6 reapply
+	gzip -c "$work/stock755.tar" >"$root/sysupgrade.tgz"
+	repair_only
+	run 0 reapply
+	check grep -qxF reapplied "$work/out"
+	unchanged 0 verify
+	run 0 restore
+
 	label="$pm keep-settings guard"
 	fixture guard-source stock
 	stock_defaults
@@ -145,7 +173,7 @@ for pm in opkg apk; do
 	chmod 775 "$root/rom/etc"
 	unchanged 0 remove --dry-run
 	run 0 remove
-	check grep -qxF engine=1.0.3 "$root/$state/state"
+	check grep -qxF "engine=$version" "$root/$state/state"
 	check grep -qxF parent=0755 "$root/$state/state"
 	archive "$work/guard.tar"
 	for trial in repair open-state missing wrong-rom unsafe corrupt changed-state bound lock archive-link archive-writable mesh dependent duplicate; do
@@ -251,6 +279,41 @@ for pm in opkg apk; do
 	done
 	cp "$work/removed" "$st/state"
 	unchanged 0 reapply
+	# Simulate the next engine without relying on a source version bump. A complete
+	# sealed checkpoint from a released writer may be discarded at boot. A partial
+	# checkpoint, a restore intent or an unknown writer must not pass that gate.
+	current=$engine
+	sed 's/^VERSION="[0-9.]*"$/VERSION="9.8.7"/' "$current" >"$work/candidate"
+	engine=$work/candidate
+	check grep -qxF 'VERSION="9.8.7"' "$engine"
+	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.30; do
+		label="$pm prior temporary $writer"
+		temp=$st/state.tmp.123
+		for phase in restoring removed; do
+			printf 'parent=0755\nphase=%s\nengine=%s\nfirmware=9.9.9\noptions=core\n' "$phase" "$writer" >"$work/fields"
+			sum=$({ cat "$work/fields"; sha256sum <"$st/manifest"; sha256sum <"$st/modes"; } | sha256sum)
+			printf 'format=2\nsha256=%s\n' "${sum%% *}" >"$temp"
+			cat "$work/fields" >>"$temp"
+			chmod 600 "$temp"
+			if [ "$writer" = 1.0.30 ]; then
+				unchanged 3 reapply
+				unchanged 1 restore --dry-run
+				rm "$temp"
+			elif [ "$phase" = restoring ]; then
+				unchanged 3 reapply
+				unchanged 0 restore --dry-run
+			else
+				cp "$temp" "$work/complete"
+				sed -i '$d' "$temp"
+				unchanged 3 reapply
+				cp "$work/complete" "$temp"
+				run 0 reapply
+				check test ! -e "$temp"
+				check cmp -s "$work/removed" "$st/state"
+			fi
+		done
+	done
+	engine=$current
 	cp "$work/restoring" "$st/state.tmp.123"
 	chmod 600 "$st/state.tmp.123"
 	unchanged 0 restore --dry-run
@@ -294,7 +357,7 @@ for pm in opkg apk; do
 	label="$pm 0.3.0 interrupted restore"
 	fixture prior-restore stock
 	stock_defaults
-	sed 's/^VERSION="1.0.3"$/VERSION="0.3.0"/' "$engine" >"$work/previous"
+	sed 's/^VERSION="[0-9.]*"$/VERSION="0.3.0"/' "$engine" >"$work/previous"
 	current=$engine
 	engine=$work/previous
 	run 0 remove
@@ -321,7 +384,7 @@ for pm in opkg apk; do
 	check test ! -e "$root/$state"
 
 	# No state was published. Only the original temporary's precise prefix may be discarded.
-	for initial in 775 755; do
+	for initial in 775 755 750; do
 		label="$pm interrupted first removal ROM mode $initial"
 		fixture "initial-$initial" none
 		chmod "$initial" "$root/rom/etc"
@@ -338,7 +401,10 @@ for pm in opkg apk; do
 		check test ! -e "$root/$state/state"
 		set -- "$root/$state"/state.tmp.*
 		check grep -qxF phase=removing "$1"
-		if [ "$initial" = 775 ]; then chmod 755 "$root/rom/etc"
+		if [ "$initial" = 750 ]; then
+			check test "$(grep -c '^parent=' "$1")" = 0
+			chmod 755 "$root/rom/etc"
+		elif [ "$initial" = 775 ]; then chmod 750 "$root/rom/etc"
 		else chmod 775 "$root/rom/etc"; fi
 		cp "$1" "$work/scratch"
 		printf x >>"$1"
@@ -347,8 +413,8 @@ for pm in opkg apk; do
 		unchanged 0 remove --dry-run
 		run 0 remove
 		check test ! -e "$1"
-		if [ "$initial" = 755 ]; then check grep -qxF parent=0755 "$root/$state/state"
-		else check test "$(grep -c '^parent=' "$root/$state/state")" = 0; fi
+		if [ "$initial" = 775 ]; then check test "$(grep -c '^parent=' "$root/$state/state")" = 0
+		else check grep -qxF parent=0755 "$root/$state/state"; fi
 		run 0 restore
 	done
 	for replacement in same changed; do
@@ -427,10 +493,19 @@ for pm in opkg apk; do
 	# A legacy archive with no evidence of the previous safe mode must
 	# fall back to the bounded retry, even on otherwise matching firmware.
 	label="$pm no recorded parent mode"
+	fixture unrecorded stock
+	stock_defaults
+	install_files
+	# A stricter original mode must never be recorded as 0755.
+	chmod 750 "$root/etc"
+	run 0 remove
+	check test "$(grep -cF "$notice" "$work/out")" = 0
+	check test "$(grep -c '^parent=' "$root/$state/state")" = 0
+	archive "$work/no-parent.tar"
 	fixture legacy-parent stock
 	stock_defaults
-	unpack "$work/$pm-same.tar"
-	gzip -c "$work/$pm-same.tar" >"$root/sysupgrade.tgz"
+	unpack "$work/no-parent.tar"
+	gzip -c "$work/no-parent.tar" >"$root/sysupgrade.tgz"
 	chmod 775 "$root/etc" "$root/rom/etc"
 	unchanged 6 reapply
 
