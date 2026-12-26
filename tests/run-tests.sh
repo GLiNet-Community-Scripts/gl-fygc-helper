@@ -13,6 +13,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 ENGINE="$REPO/src/scripts/gl-fygc-helper"
+version=$(sed -n 's/^VERSION="\([0-9.]*\)"$/\1/p' "$ENGINE")
+test -n "$version" || exit 1
 MKFIX="$HERE/mkfixture.sh"
 if [ "$#" -gt 0 ]; then
 	SH_CMD="$*"
@@ -109,7 +111,7 @@ for pm in $PMS; do
 	check "1 $pm stock status scans processes" $?
 	has "$f" 'switch rtty.general.ssh_en 1'
 	check "1 $pm stock status reads switches" $?
-	has "$f" 'gl-fygc-helper 1.0.3'
+	has "$f" "gl-fygc-helper $version"
 	check "1 $pm stock status version line" $?
 	has "$f" "package-manager $pm"
 	check "1 $pm stock status package-manager" $?
@@ -343,7 +345,9 @@ snapshot_check() {
 	cmp -s "$TMP/before" "$TMP/current"; check "$pm $v $1 snapshot" $?
 }
 predicted() {
-	sed -n 's/^WOULD //p' "$1" | sed '/^proc /d' >"$TMP/proposed"
+	# The permission notice appears verbatim before the planned actions.
+	sed -n '\|^After a Keep Settings upgrade, FYGC may remove group write access from /etc only (0775 to 0755) while GoodCloud is removed\. Restoring GoodCloud leaves 0755 in place\.$|p; s/^WOULD //p' "$1" |
+		sed '/^proc /d' >"$TMP/proposed"
 	sed '/^verify /,$d; /^proc /d; s/ rc=[0-9]*$//' "$2" >"$TMP/done"
 	cmp -s "$TMP/proposed" "$TMP/done"; check "$pm $v ordered preview actions" $?
 }

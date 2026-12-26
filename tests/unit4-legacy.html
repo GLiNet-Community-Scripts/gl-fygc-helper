@@ -73,19 +73,29 @@
   }
   let state='stock', components={cloud:true,terminal:true,s2s:true,bogus:true};
   const actions=[];
+  const failures=[];
+  // The dashboard catches rejected requests. Keep mock failures visible to the runner.
+  const contract=(v,msg)=>{ if (!v) failures.push(msg); };
+  const checkRPC=()=>assert(!failures.length,failures.join(', '));
+  function pass() {
+    checkRPC();
+    document.body.dataset.result='pass';
+  }
+  window.$request=()=>{ failures.push('unexpected fallback'); throw Error('unexpected fallback'); };
   let preparation=!['#/internet','#delete'].includes(location.hash), prepMode='timeout';
-  window.$rpcRequest=async (op,[sid,obj,method,args])=>{
-    assert(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
+  window[location.search==='?icon'?'$request':'$rpcRequest']=async (op,[sid,obj,method,args],options)=>{
+    contract(options?.isCancel===false && options.timeout===(method==='status'?90000:260000),'RPC options');
+    contract(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
     if (method==='delete') {
-      assert(args.confirm==='delete_stock','legacy delete scope');
+      contract(args?.confirm==='delete_stock','legacy delete scope');
       actions.push(method);
       return {ok:true,state:'deleted'};
     }
     if (method!=='status') {
-      assert(args.confirm===method,'confirmation');
+      contract(args?.confirm===method,'confirmation');
       actions.push(method);
       if (method==='prepare') {
-        assert(Object.keys(args).length===1 && preparation,'prepare scope');
+        contract(Object.keys(args).length===1 && preparation,'prepare scope');
         if (prepMode==='timeout') throw Error('private');
         if (prepMode==='success') preparation=false;
       }
@@ -100,17 +110,73 @@
   const reloaded=location.hash==='#/internet';
   if (reloaded) state='removed';
   const initial=fixture();
+  if (location.search==='?icon') {
+    const parent=initial.querySelector('.el-submenu');
+    const title=parent.querySelector('.el-submenu__title');
+    const icon=document.createElement('i');
+    icon.className='iconfont icons-color icon-application';
+    title.prepend(icon);
+    const [,dns,cloud,nas]=initial.querySelectorAll('.el-menu-item');
+    for (const el of initial.querySelectorAll('[data-testid]')) el.removeAttribute('data-testid');
+    dns.textContent='Dynamic DNS';
+    nas.textContent='Network Storage';
+    cloud.innerHTML='<span class="menu-title"> GoodCloud </span>';
+    parent.querySelector('.el-menu--inline').hidden=false;
+    const other=parent.cloneNode(true);
+    parent.after(other);
+    if (reloaded) cloud.remove();
+    app.replaceChildren(initial); await settle();
+    assert(!app.querySelector('button'),'ambiguous Applications icon');
+    const vpn=other.cloneNode(true);
+    vpn.querySelector('i').className='icon-vpn';
+    other.replaceWith(vpn); await settle();
+    assert(!vpn.querySelector('button'),'wrong icon');
+    if (reloaded) {
+      const removed=row('GoodCloud');
+      assert(dns.nextElementSibling===removed && removed.nextElementSibling===nas &&
+        removed.querySelector('svg') && removed.querySelector('[data-fygc-dot]'),'removed slot');
+      removed.querySelector('button').click(); await settle(); list('Removed');
+      dialog.close();
+      dns.textContent='Dynamisches DNS'; nas.textContent='Netzwerkspeicher'; await settle();
+      assert(group().lastElementChild===row('GoodCloud'),'localized fallback');
+      dns.after(cloud); await settle();
+      assert(cloud.nextElementSibling===row('FYGC Helper'),'late native cloud');
+    } else {
+      const helper=row('FYGC Helper');
+      assert(cloud.nextElementSibling===helper && helper.nextElementSibling===nas,'stock slot');
+      helper.querySelector('button').click(); await settle(); list('Installed');
+      prepMode='success';
+      click('Prepare permissions'); click('Confirm permissions'); await settle(); list('Installed');
+      assert(dialog.textContent.includes('Permissions prepared'),'legacy write failed');
+      dialog.close();
+    }
+    parent.remove(); await settle();
+    assert(!app.querySelector('button'),'unrelated menu');
+    vpn.before(parent); await settle();
+    row('FYGC Helper');
+    assert(actions.join(',')===(reloaded?'':'prepare') && app.querySelector('.hd-right').textContent==='EN','unexpected action');
+    pass();
+    return;
+  }
   if (reloaded) initial.querySelector('[data-testid="navbar.applications.cloud.button"]').remove();
   app.replaceChildren(initial);
   await settle();
   app.querySelector('.el-menu--inline').hidden=false;
   await settle();
+  const theme=document.createElement('link');
+  theme.rel='stylesheet';
+  document.head.append(theme);
+  for (const name of ['dark','default']) {
+    theme.id='theme-'+name; await settle();
+    assert(getComputedStyle(dialog).colorScheme===(name==='dark'?'dark':'light'),'Applications theme '+name);
+  }
+  theme.remove(); await settle();
   if (reloaded) {
     assert(row('GoodCloud').querySelector('[data-fygc-dot="update"]') &&
       app.querySelector('.hd-right').textContent==='EN','legacy notification stays in Applications');
     row('GoodCloud').querySelector('button').click(); await settle(); list('Removed');
     assert(!actions.length,'replayed write');
-    document.body.dataset.result='pass';
+    pass();
     return;
   }
   const cloud=native('cloud'), dns=native('dynamicdns'), nas=native('nasview');
@@ -137,7 +203,7 @@
     assert(cloud.previousElementSibling===dns && cloud.nextElementSibling===nas,'vendor entries changed');
     app.replaceChildren(fixture()); await settle();
     assert(!app.querySelector('button'),'legacy remount');
-    document.body.dataset.result='pass';
+    pass();
     return;
   }
   assert(!dialog.textContent.includes('Delete plugin'),'unpackaged deletion offered');
@@ -148,6 +214,19 @@
     assert(dialog.textContent.includes(text),'permission notice '+text);
   click('Cancel');
   assert(!actions.length,'cancelled preparation');
+  const modern=window.$rpcRequest, fallback=window.$request;
+  for (const missing of [true,false]) {
+    click('Prepare permissions');
+    delete window.$rpcRequest;
+    delete window.$request;
+    if (!missing) window.$rpcRequest={call:fallback};
+    click('Confirm permissions'); await settle();
+    assert(dialog.textContent.includes('Status unavailable') &&
+      !sessionStorage.getItem('fygc.checkRequired') && !actions.length,'undispatched write marked pending');
+    window.$rpcRequest=modern;
+    window.$request=fallback;
+    click('Check status'); await settle(); list('Installed');
+  }
   for (prepMode of ['timeout','still-required']) {
     click('Prepare permissions'); click('Confirm permissions'); await settle();
     assert(dialog.textContent.includes('Check the last change') &&
@@ -162,10 +241,13 @@
     !dialog.textContent.includes('Reload admin page'),'preparation did not end independently');
   actions.length=0;
   click('Remove GoodCloud'); legacyOnly();
-  assert(dialog.textContent.includes('0755'),'upgrade permissions');
+  for (const text of ['Keep Settings','group write access from /etc only','0775 to 0755',
+    'Files and folders inside keep their permissions','Restoring GoodCloud leaves 0755 in place'])
+    assert(dialog.textContent.includes(text),'upgrade permissions ' + text);
   click('Confirm removal'); await settle(); list('Removed');
   assert(cloud.nextElementSibling===row('FYGC Helper'),'stale native row collision');
   if (location.hash==='#/cloud') {
+    checkRPC();
     click('Reload admin page');
     return;
   }
@@ -213,7 +295,7 @@
   }
   app.replaceChildren(); await settle();
   assert(!dialog.open && actions.length===2,'logout closes dialog without replay');
-  document.body.dataset.result='pass';
+  pass();
 })().catch(e=>{document.body.dataset.result='failed '+e.message;});
 </script>
 </html>
