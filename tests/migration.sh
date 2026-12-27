@@ -74,6 +74,308 @@ recheck_owner() {
 	run 0 restore
 	check test ! -e "$root/$state"
 }
+# Same firmware string, independent layouts. A retained UCI file may still
+# belong to the interface daemon, even when the cloud menu has gone away.
+for pm in opkg apk; do
+	list=/usr/lib/opkg/info
+	[ "$pm" != apk ] || list=/lib/apk/packages
+	for variant in retained shared blank enabled unknown init-only linked running; do
+		label=unlisted-$variant
+		image 5.4 cloud "$label"
+		cfg=/etc/config/mptun
+		for tree in "$root" "$root/rom"; do
+			rm "$tree$list/mptun-core.list" "$tree$list/aw-s2s.list"
+			rm "$tree/usr/bin/mptun" "$tree/etc/init.d/mptun" "$tree/etc/rc.d/S89mptun"
+		done
+		rm "$root/rom$cfg"
+		printf "# preserve formatting\n\toption service_mode 'synthetic'\n" >>"$root$cfg"
+		chmod 640 "$root$cfg"
+		case "$variant" in
+		shared)
+			echo "$cfg" >"$root$list/mpifd.list"
+			cp "$root$cfg" "$root/rom$cfg" ;;
+		blank) : >"$root$cfg"; unchanged 3 remove --yes; continue ;;
+		enabled) sed -i "s/enable '0'/enable '1'/" "$root$cfg"; unchanged 4 remove --yes; continue ;;
+		unknown) sed -i "s/enable '0'/enable '2'/" "$root$cfg"; unchanged 3 remove --yes; continue ;;
+		init-only)
+			init="$root/etc/init.d/mptun"
+			printf '#!/bin/sh\ntouch "%s/executed"\n' "$work" >"$init"
+			chmod 755 "$init"
+			sum=$(sha256sum <"$init")
+			ln -s ../init.d/mptun "$root/etc/rc.d/S89mptun"
+			ln -s /dev/null "$root/usr/bin/mptun"
+			unchanged 0 remove --yes --dry-run
+			run 19 remove --yes
+			check test ! -e "$work/executed"
+			check test ! -e "$root/usr/bin/gl-cloud"
+			check test -L "$root/etc/rc.d/S89mptun"
+			check test -L "$root/usr/bin/mptun"
+			unchanged 0 status
+			check grep -qxF "unrecognized /etc/init.d/mptun ${sum%% *}" "$work/out"
+			check grep -qxF 'unrecognized /usr/bin/mptun unavailable' "$work/out"
+			check grep -qxF 'state partial' "$work/out"
+			unchanged 1 verify
+			continue ;;
+		linked) ln "$root$cfg" "$root/alias"; unchanged 3 remove --yes; continue ;;
+		running) mkdir -p "$root/sys/class/net/mptun0"; unchanged 4 remove --yes; continue ;;
+		esac
+		cp "$root$cfg" "$work/original-config"
+		before_cfg=$(stat -c '%i %a %y %z' "$root$cfg")
+		unchanged 0 remove --dry-run
+		check grep -qxF "WOULD preserve unlisted $cfg" "$work/out"
+		run 0 remove
+		check test ! -e "$root/$state/saved$cfg"
+		check cmp -s "$work/original-config" "$root$cfg"
+		run 0 verify
+		run 0 reapply
+		run 0 restore
+		check cmp -s "$work/original-config" "$root$cfg"
+		check test "$before_cfg" = "$(stat -c '%i %a %y %z' "$root$cfg")"
+	done
+	# An earlier removal saved this config. A later firmware can share it with
+	# another service or omit it. Preserve the live file and archive the old one.
+	cfg=/etc/config/mptun
+	label="owner-source"
+	image 5.4 cloud "$label"
+	echo '# retained-owner' >>"$root$cfg"
+	run 0 remove --yes
+	from=$root
+	for variant in absent shared ambiguous conditional lost-db changed; do
+		label=owner-$variant
+		image 5.4 cloud "$label"
+		cp -a "$from/$state" "$root/etc/"
+		for tree in "$root" "$root/rom"; do
+			case "$variant" in
+			ambiguous) echo "$cfg" >"$tree$list/mpifd.list" ;;
+			changed) continue ;;
+			*)
+				sed -i '\|^/etc/config/mptun$|d' "$tree$list/mptun-core.list"
+				case "$variant" in
+				shared) echo "$cfg" >"$tree$list/mpifd.list" ;;
+				conditional) echo "$cfg" >"$tree$list/v2ray-core.list" ;;
+				*) rm "$tree$cfg" ;;
+				esac ;;
+			esac
+		done
+		if [ "$variant" = ambiguous ]; then
+			# A second owner appears only after removal.
+			rm "$root$list/mpifd.list"
+		fi
+		run 0 reapply
+		case "$variant" in
+		ambiguous) echo "$cfg" >"$root$list/mpifd.list" ;;
+		lost-db) rm -r "$root$list"; unchanged 13 restore; continue ;;
+		changed) sed -i '\|^/etc/config/mptun$|d' "$root$list/mptun-core.list" ;;
+		esac
+		archive=$root/etc/gl-fygc-conflicts
+		if [ -e "$root$cfg" ]; then
+			cp "$root$cfg" "$work/config"
+			before_cfg=$(stat -c '%i %a %y %z' "$root$cfg")
+		else before_cfg=; fi
+		unchanged 0 restore --dry-run
+		check grep -qxF "WOULD retired $cfg" "$work/out"
+		check grep -q '/etc/gl-fygc-conflicts' "$work/out"
+		check test "$(grep -c '^archived recovery$' "$work/out")" = 0
+		if [ "$variant" = absent ]; then
+			export FYGC_CORE_ONLY=1
+			ln -s missing "$root$list/unknown.list"
+			unchanged 0 status
+			check grep -qxF 'state removed' "$work/out"
+			check grep -qxF 'recovery review' "$work/out"
+			unchanged 13 restore
+			rm "$root$list/unknown.list"
+			mv "$root/rom/usr/sbin/rtty" "$work/rtty"
+			unchanged 1 restore --dry-run
+			check grep -qxF 'WOULD bootlink S99rtty skipped unverified' "$work/out"
+			unchanged 13 restore
+			mv "$work/rtty" "$root/rom/usr/sbin/rtty"
+			unset FYGC_CORE_ONLY
+		fi
+		mkdir "$archive"
+		unchanged 13 restore
+		FYGC_CORE_ONLY=1 unchanged 0 status
+		check grep -qxF 'archive present' "$work/out"
+		check grep -qxF 'archive required' "$work/out"
+		check grep -qxF 'recovery review' "$work/out"
+		rmdir "$archive"
+		check cmp -s "$from/$state/saved$cfg" "$root/$state/saved$cfg"
+		export FYGC_CORE_ONLY=1
+		if [ "$variant" != lost-db ]; then
+			unchanged 0 status
+			check test "$(grep -c '^recovery review$' "$work/out")" = 0
+		fi
+		check grep -qxF 'archive required' "$work/out"
+		FYGC_NO_ARCHIVE=1 unchanged 20 restore
+		if [ "$variant" = shared ]; then
+			# Change ownership after a published restore file. The retry must
+			# verify the new owner and keep the original sealed copy.
+			rc=0
+			# shellcheck disable=SC2086,SC2016
+			FYGC_ROOT="$root" OWNER="$root$list/mpifd.list" $shell -c '
+				mv() {
+					command mv "$@" || return 1
+					if [ "$2" = "$FYGC_ROOT/usr/bin/gl-cloud" ]; then
+						command mv "$OWNER" "$OWNER.other.list"
+					fi
+				}
+				. "$0"
+			' "$repo/src/scripts/gl-fygc-helper" restore >"$work/out" 2>"$work/err" || rc=$?
+			check test "$rc" = 3
+			check grep -q 'mptun ownership changed during restore' "$work/err"
+			check test "$(grep -c '^archived recovery$' "$work/out")" = 0
+			check test ! -e "$archive"
+			check cmp -s "$from/$state/saved$cfg" "$root/$state/saved$cfg"
+			unset FYGC_CORE_ONLY
+		fi
+		run 0 restore
+		check test "$(grep -c '^archived recovery$' "$work/out")" = 1
+		unset FYGC_CORE_ONLY
+		check test ! -e "$root/$state"
+		unchanged 0 status
+		check grep -qxF 'archive present' "$work/out"
+		check test "$(grep -c '^archive required$' "$work/out")" = 0
+		check test "$(stat -c %a "$archive")" = 700
+		check test "$(stat -c %a "$archive/saved$cfg")" = 600
+		check cmp -s "$from/$state/saved$cfg" "$archive/saved$cfg"
+		check cmp -s "$root/usr/bin/gl-cloud" "$root/rom/usr/bin/gl-cloud"
+		if [ -n "$before_cfg" ]; then
+			check cmp -s "$work/config" "$root$cfg"
+			check test "$before_cfg" = "$(stat -c '%i %a %y %z' "$root$cfg")"
+		else check test ! -e "$root$cfg"; fi
+	done
+	# A firmware branch drops the tunnel packages together. Replace
+	# mkfixture's dummy aw-s2s executable with known package paths.
+	label=tunnel-source
+	image 5.4 cloud "$label"
+	mkdir -p "$root/etc/mptun"
+	echo synthetic >"$root/etc/mptun/mp_token"
+	for tree in "$root" "$root/rom"; do
+		rm "$tree/usr/bin/aw-s2s"
+		: >"$tree$list/aw-s2s.list"
+		for p in /lib/functions/mptun.sh /etc/uci-defaults/51-aw_upgrade_compat.sh /www/views/gl-sdk4-ui-goodpas.common.js.gz; do
+			mkdir -p "$tree${p%/*}"
+			echo synthetic >"$tree$p"
+			echo "$p" >>"$tree$list/aw-s2s.list"
+		done
+	done
+	run 0 remove --yes
+	from=$root
+	label=tunnel-gone
+	image 5.4 cloud "$label"
+	cp -a "$from/$state" "$root/etc/"
+	for tree in "$root" "$root/rom"; do
+		rm "$tree$list/mptun-core.list" "$tree$list/aw-s2s.list"
+		rm "$tree/usr/bin/mptun" "$tree/etc/init.d/mptun" "$tree/etc/rc.d/S89mptun" "$tree/usr/bin/aw-s2s"
+	done
+	rm "$root/rom$cfg"
+	cp "$root$cfg" "$work/config"
+	# Automatic archiving does not authorize accepting duplicate copies.
+	first=$root
+	root=$first-dupe
+	cp -a "$first" "$root"
+	echo '# new copy' >>"$root/etc/config/gl-cloud"
+	run 0 reapply
+	unchanged 13 restore
+	unchanged 1 restore --dry-run
+	check grep -q 'additional-copy' "$work/out"
+	unchanged 0 restore --keep-duplicates --dry-run
+	check grep -q 'additional-copy' "$work/out"
+	run 0 restore --keep-duplicates
+	check grep -qxF 'archived recovery' "$work/out"
+	check test -f "$root/etc/gl-fygc-conflicts/saved/etc/config/gl-cloud.fygc-1"
+	root=$first
+	run 0 reapply
+	export FYGC_CORE_ONLY=1
+	for tree in "$root" "$root/rom"; do
+		echo /usr/bin/mptun >"$tree$list/other-owner.list"
+		unchanged 13 restore
+		rm "$tree$list/other-owner.list"
+		touch "$tree/usr/bin/mptun"
+		unchanged 13 restore
+		rm "$tree/usr/bin/mptun"
+	done
+	unchanged 0 restore --dry-run
+	check grep -qxF 'WOULD bootlink S89mptun retired' "$work/out"
+	run 0 restore
+	unset FYGC_CORE_ONLY
+	check test ! -e "$root/etc/rc.d/S89mptun"
+	check test ! -e "$root/etc/init.d/mptun"
+	check test ! -e "$root/etc/mptun/mp_token"
+	check cmp -s "$from/$state/saved/etc/mptun/mp_token" "$root/etc/gl-fygc-conflicts/saved/etc/mptun/mp_token"
+	check cmp -s "$work/config" "$root$cfg"
+	check cmp -s "$root/rom/usr/bin/gl-cloud" "$root/usr/bin/gl-cloud"
+	check cmp -s "$from/$state/saved$cfg" "$root/etc/gl-fygc-conflicts/saved$cfg"
+	# Exercise the replacement's post-install contract under the old writer's inherited
+	# directory lock. Only the journal version is modeled here, not a package install.
+	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.4; do
+		label=older-writer-$pm-$writer
+		image 5.4 cloud "$label"
+		src=$repo/src/scripts/gl-fygc-helper
+		sed "s/^VERSION=.*/VERSION=\"$writer\"/" "$src" >"$work/previous"
+		# shellcheck disable=SC2086
+		FYGC_ROOT="$root" $shell "$work/previous" remove --yes >"$work/out"
+		job=/etc/gl_crontabs/crontabs.d/aw_arp_scan
+		mkdir -p "$root${job%/*}"
+		chmod 755 "$root/etc/gl_crontabs" "$root${job%/*}"
+		printf '*/1 * * * * /dummy/retained\n' >"$root$job"
+		chmod 755 "$root$job"
+		digest=$(sha256sum <"$root$job")
+		sed "s/^LEGACY_AW_SHA256=.*/LEGACY_AW_SHA256=${digest%% *}/" "$src" >"$work/replacement"
+		replacement_check() {
+			# shellcheck disable=SC2086
+			FYGC_CORE_ONLY=0 FYGC_ROOT="$root" $shell "$work/replacement" "$1" >"$work/out"
+		}
+		older_update() (
+			exec 9<"$root/etc"
+			flock -n 9 || exit 1
+			replacement_check status && grep -qx "state $1" "$work/out" || exit 1
+			rc=0
+			replacement_check verify || rc=$?
+			[ "$rc" = "$2" ] || exit 1
+			[ "$rc" != 0 ] || grep -q 'pending reapply' "$work/out"
+		)
+		snapshot >"$work/before"
+		check older_update removed 0
+		snapshot >"$work/after"
+		check cmp -s "$work/before" "$work/after"
+		rc=0
+		replacement_check verify 9<&- || rc=$?
+		check test "$rc" = 1
+		table=$root/tmp/gl_crontabs
+		live=$table/crontabs.d/aw_arp_scan
+		mkdir -m 755 "$table"
+		check older_update removed 1
+		mkdir -m 755 "$table/crontabs.d"
+		cp -p "$root$job" "$live"
+		cp "$live" "$table/root"
+		chmod 644 "$table/root"
+		snapshot >"$work/before"
+		check older_update removed 0
+		snapshot >"$work/after"
+		check cmp -s "$work/before" "$work/after"
+		replacement_check status 9<&-
+		check grep -qx 'state partial' "$work/out"
+		rc=0
+		replacement_check verify 9<"$root/etc" || rc=$?
+		check test "$rc" = 1
+		printf 'extra line\n' >>"$table/root"
+		check older_update partial 1
+		cp "$root$job" "$table/root"
+		printf 'changed job\n' >"$live"
+		check older_update partial 1
+		cp "$root$job" "$live"
+		chmod 777 "$live"
+		check older_update partial 1
+		chmod 755 "$live"
+		# shellcheck disable=SC2086
+		FYGC_ROOT="$root" $shell "$work/replacement" reapply >"$work/out"
+		check test ! -e "$root$job"
+		check test -f "$root/$state/saved$job"
+		check test ! -e "$live"
+		check test ! -s "$table/root"
+		check replacement_check verify 9<&-
+	done
+done
 pm=opkg
 list=/usr/lib/opkg/info
 # A vendor first-boot migration adds one global option to a retained
@@ -129,6 +431,7 @@ for label in sync-only manual interrupted-manual interrupted-boot; do
 	export FYGC_CORE_ONLY=1
 	unchanged 0 restore --dry-run
 	run 0 restore
+	check test "$(grep -c '^archived recovery$' "$work/out")" = 0
 	check cmp -s "$original" "$root$mptun"
 	check test ! -e "$root/$state"
 	unset FYGC_CORE_ONLY
@@ -745,7 +1048,8 @@ for pm in opkg apk; do
 		check test -L "$root/etc/rc.d/S99gl-cloud"
 		if [ "$label" = sealed ]; then
 			set -- "$root/$state"/state.tmp.*
-			unchanged 0 restore --dry-run
+			unchanged 1 restore --dry-run
+			check grep -q '^restore incomplete [1-9]' "$work/out"
 			unchanged 0 remove --yes --dry-run
 			stopped=$root
 			root=$work/$pm-manual-retry
@@ -870,10 +1174,18 @@ for pm in opkg apk; do
 	cp -a "$good" "$root"
 	mv "$root/rom/usr/sbin/rtty" "$work/rtty"
 	unset FYGC_CORE_ONLY
+	unchanged 1 restore
+	check grep -qxF 'bootlink S99rtty skipped unverified' "$work/out"
+	check grep -qxF 'phase=removed' "$root/$state/state"
+	mv "$work/rtty" "$root/rom/usr/sbin/rtty"
+	# A missing non-startup file still exercises deliberate partial CLI recovery.
+	mv "$root/rom/usr/lib/gl-cloud/a.lua" "$work/module"
 	run 1 restore
 	check grep -qxF 'phase=restoring' "$root/$state/state"
 	check test -f "$root$lua/5.4/gl/cloud.so"
-	mv "$work/rtty" "$root/rom/usr/sbin/rtty"
+	check grep -qxF 'bootlink S99gl-cloud deferred' "$work/out"
+	check test ! -L "$root/etc/rc.d/S99gl-cloud"
+	mv "$work/module" "$root/rom/usr/lib/gl-cloud/a.lua"
 	run 0 restore
 	check test ! -e "$root/$state"
 	check test ! -e "$root$lua/5.3"
@@ -968,8 +1280,13 @@ for label in stale-owner missing-owner live-owner foreign-link; do
 	live-owner) sed -i '/init.d/d' "$root$list/aw-s2s.list" ;;
 	foreign-link) ln -s missing "$root$switch"; unchanged 3 restore --keep-duplicates; continue ;;
 	esac
-	unchanged 0 restore --keep-duplicates --dry-run
-	check grep -qxF "WOULD put $switch missing-in-image" "$work/out"
+	unchanged 1 restore --keep-duplicates --dry-run
+	if [ "$label" = live-owner ]; then
+		check grep -qxF 'WOULD bootlink S89mptun skipped unverified' "$work/out"
+		check grep -qxF 'restore incomplete 1' "$work/out"
+	else
+		check grep -qxF "WOULD put $switch missing-in-image" "$work/out"
+	fi
 	unchanged 13 restore --keep-duplicates
 done
 root=$good

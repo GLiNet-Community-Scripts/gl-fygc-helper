@@ -27,7 +27,10 @@ run() {
 	fi
 	case "$want" in
 	refuse) check test "$code" -ne 0 ;;
-	*) check test "$code" = "$want" ;;
+	*) if [ "$code" != "$want" ]; then
+			printf '%s %s expected %s, got %s\n' "$label" "$*" "$want" "$code" >&2
+		fi
+		check test "$code" = "$want" ;;
 	esac
 }
 snapshot() (
@@ -87,7 +90,291 @@ restored() {
 	check test "$(stat -c %a "$tab")" = 644
 	check test ! -e "$held"
 }
+# Replace only the pinned digest in a temporary engine so no vendor
+# schedule is tracked and the production engine has no test override.
+original_engine=$engine
+check grep -qxF 'LEGACY_AW_SHA256=be5bfcc3df139b4aff887260d70eccdaeb1e4a2b6ab71a0af6fcfad4161da250' "$engine"
+legacy() {
+	sed -i '/aw_arp_scan/d' "$lists/mptun-core.list"
+	rm "$root/rom$job"
+	digest=$(sha256sum <"$part")
+	engine=$work/synthetic-engine
+	sed "s/^LEGACY_AW_SHA256=.*/LEGACY_AW_SHA256=${digest%% *}/" "$original_engine" >"$engine"
+}
+# Start each firmware change with an unbound fixture so a binding cannot block boot reapply.
+unbound() {
+	fixture "$1"
+	sed -i '/bindtime/d; /option token/d' "$root/etc/config/gl-cloud" "$root/rom/etc/config/gl-cloud"
+	state=$root/etc/gl-fygc-helper
+}
+one_retirement() {
+	# shellcheck disable=SC2016
+	check awk -v job="$job" '$2==job {n++; kind=$1} END {exit !(n==1 && kind=="X")}' "$state/manifest"
+	check cmp -s "$state/saved$job" "$work/pinned"
+}
 for pm in opkg apk; do
+	for defect in valid sole changed runtime table duplicate permissions link claimed listlink absent interrupted; do
+		fixture retained-$defect
+		legacy
+		case "$defect" in
+		sole)
+			rm "$parts/alpha" "$parts/omega"; cp "$part" "$tab"; : >"$work/clean"
+			# Firmware dropped the tunnel package but retained its UCI file.
+			for tree in "$root" "$root/rom"; do
+				rm "$tree/usr/bin/mptun" "$tree/etc/init.d/mptun" "$tree/etc/rc.d/S89mptun"
+				rm "$tree${lists#"$root"}/mptun-core.list" "$tree${lists#"$root"}/aw-s2s.list"
+			done
+			rm "$root/rom/etc/config/mptun"
+			printf '# CRON-CANARY-preserve\n' >>"$root/etc/config/mptun"
+			cp "$root/etc/config/mptun" "$work/shared"
+			;;
+		changed) echo 'CRON-CANARY-edit' >>"$root$job"; cp "$root$job" "$part"; cat "$parts"/* >"$tab" ;;
+		runtime) echo 'CRON-CANARY-edit' >>"$part"; cat "$parts"/* >"$tab" ;;
+		table) echo 'CRON-CANARY-edit' >>"$tab" ;;
+		duplicate) cp "$part" "$parts/other"; cat "$parts"/* >"$tab" ;;
+		permissions) chmod 775 "$root${job%/*}" ;;
+		link) ln "$root$job" "$root/alias" ;;
+		listlink) ln -s other "$lists/unknown.list" ;;
+		claimed) echo "$job" >>"$lists/other.list" ;;
+		absent) rm "$part"; cp "$work/clean" "$tab" ;;
+		esac
+		chmod 775 "$root/etc" "$root/rom/etc"
+		case "$defect" in
+		valid|sole|interrupted) ;;
+		*)
+			unchanged 3 prepare --dry-run
+			check grep -q 'cannot verify GL schedule' "$work/err"
+			export FYGC_CORE_ONLY=1
+			unchanged 18 prepare --confirm-0755
+			unset FYGC_CORE_ONLY
+			chmod 755 "$root/etc"
+			unchanged 3 remove --yes
+			export FYGC_CORE_ONLY=1
+			unchanged 18 remove --yes
+			unset FYGC_CORE_ONLY
+			continue ;;
+		esac
+		unchanged 0 prepare --dry-run
+		run 0 prepare --confirm-0755
+		unchanged 0 remove --yes --dry-run
+		check grep -q 'retire legacy' "$work/out"
+		run 0 remove --yes
+		saved=$root/etc/gl-fygc-helper/saved$job
+		check test "$(stat -c %a "$saved")" = 600
+		if [ "$defect" = interrupted ]; then
+			cp "$saved" "$root$job"; chmod 755 "$root$job"
+			cp -p "$root$job" "$held"; cp "$work/original" "$tab"
+			run 1 verify
+			run 0 reapply
+		fi
+		check test ! -e "$part"
+		check test ! -e "$held"
+		check test ! -e "$root$job"
+		check cmp -s "$tab" "$work/clean"
+		run 0 verify
+		if [ "$defect" = valid ]; then
+			cat "$saved" >>"$tab"
+			unchanged 1 verify
+			unchanged 3 restore --dry-run
+			unchanged 3 restore
+			export FYGC_CORE_ONLY=1
+			unchanged 18 restore
+			unset FYGC_CORE_ONLY
+			cp "$work/clean" "$tab"
+		fi
+		run 0 remove --yes
+		unchanged 0 restore --dry-run
+		run 0 restore
+		check grep -qxF "retired $job" "$work/out"
+		if [ "$defect" = sole ]; then check cmp -s "$work/shared" "$root/etc/config/mptun"; fi
+		check test ! -e "$root$job"
+		check test ! -e "$part"
+		check cmp -s "$tab" "$work/clean"
+	done
+
+	# Interrupt the actual retirement path at four distinct filesystem states.
+	for cut in stage parked held root; do
+		unbound cut-$cut
+		legacy
+		cp "$part" "$work/pinned"
+		# shellcheck disable=SC2016
+		case "$cut" in
+		stage) anchor='hide_file "$AW" extra stage' ;;
+		parked) anchor='if [ "$legacy_job" = 2 ]; then' ;;
+		held) anchor='[ "$(cron_state)" = parked ] && rm -f "$HELD_AW"' ;;
+		root) anchor='[ "$(cron_state)" = absent ] && legacy_aw && rm -f "$ROOT$AW"' ;;
+		esac
+		awk -v anchor="$anchor" -v cut="$cut" '
+			cut=="parked" && $0==anchor {print "exit 77"; hits++}
+			{print}
+			cut!="parked" && index($0,anchor) {print "exit 77"; hits++}
+			END {exit (hits!=1)}' "$engine" >"$work/interrupted"
+		engine=$work/interrupted
+		run 77 remove --yes
+		engine=$work/synthetic-engine
+		check grep -qxF phase=removing "$state/state"
+		one_retirement
+		if [ "$cut" = parked ]; then check cmp -s "$work/pinned" "$held"
+		else check test ! -e "$held"; fi
+		if [ "$cut" = stage ]; then
+			check cmp -s "$tab" "$work/original"
+			check cmp -s "$part" "$work/pinned"
+			check cmp -s "$root$job" "$work/pinned"
+			echo CRON-CANARY-edit >>"$root$job"
+			unchanged 3 restore
+			cp -p "$part" "$root$job"
+			unchanged 0 restore --dry-run
+			run 0 restore
+			check cmp -s "$root$job" "$work/pinned"
+			check cmp -s "$part" "$work/pinned"
+			check cmp -s "$tab" "$work/original"
+		else
+			check test ! -e "$part"
+			check cmp -s "$tab" "$work/clean"
+			if [ "$cut" != root ]; then
+				check cmp -s "$root$job" "$work/pinned"
+				cp -a "$root" "$root-retry"
+				echo CRON-CANARY-edit >>"$tab"
+				unchanged 3 restore
+				export FYGC_CORE_ONLY=1
+				unchanged 18 restore --dry-run
+				unset FYGC_CORE_ONLY
+				cp "$work/clean" "$tab"
+				unchanged 0 restore --dry-run
+				# Force a race after mutation. Use the dashboard error mapping
+				# only here because recovery from "removing" is CLI-only.
+				# shellcheck disable=SC2016
+				awk '
+					{ print }
+					/if \[ "\$finish_legacy" = 1 \]; then/ {
+						print "FYGC_CORE_ONLY=1"
+						print "echo CRON-CANARY-edit >>\"$ROOT/tmp/gl_crontabs/root\""
+						hits++
+					}
+					END {exit (hits!=1)}' "$engine" >"$work/changed-table"
+				engine=$work/changed-table
+				run 3 restore
+				check grep -qxF phase=restoring "$state/state"
+				check grep -q 'cannot retire .* GL job during restore' "$work/err"
+				check cmp -s "$root$job" "$work/pinned"
+				engine=$work/synthetic-engine
+				cp "$work/clean" "$tab"
+				run 0 restore
+				check test ! -e "$root$job"
+				check test ! -e "$held"
+				check test ! -e "$state"
+				check cmp -s "$tab" "$work/clean"
+				root=$root-retry
+				state=$root/etc/gl-fygc-helper
+				tab=$root/tmp/gl_crontabs/root
+			else check test ! -e "$root$job"; fi
+			run 0 remove --yes
+			one_retirement
+			run 0 verify
+			run 0 restore
+			check test ! -e "$root$job"
+			check cmp -s "$tab" "$work/clean"
+		fi
+		check test ! -e "$state"
+	done
+
+	# A late timer copy is removable only if its bytes, mode, ownership
+	# and complete table still agree with the retired X and other jobs.
+	unbound late
+	legacy
+	cp "$part" "$work/pinned"
+	run 0 remove --yes
+	cp -p "$work/pinned" "$part"
+	cp "$work/original" "$tab"
+	echo CRON-CANARY-edit >>"$part"
+	unchanged 3 remove --yes
+	cp -p "$work/pinned" "$part"
+	echo "$job" >"$lists/foreign.list"
+	unchanged 3 remove --yes
+	rm "$lists/foreign.list"
+	unchanged 1 verify
+	run 0 reapply
+	one_retirement
+	check test ! -e "$held"
+	check test ! -e "$part"
+	check cmp -s "$tab" "$work/clean"
+	cp -p "$work/pinned" "$held"
+	unchanged 1 verify
+	run 0 reapply
+	check test ! -e "$held"
+	one_retirement
+	run 0 verify
+	run 0 restore
+	check test ! -e "$root$job"
+	check cmp -s "$tab" "$work/clean"
+
+	# Carry a completed removal that never saw a scan into a boot before gl_timer.
+	unbound no-scan
+	legacy
+	rm "$root$job" "$part"
+	cp "$work/clean" "$tab"
+	run 0 remove --yes
+	previous=$state
+	unbound early-boot
+	legacy
+	cp -a "$previous" "$state"
+	rm "$tab"
+	unchanged 3 reapply
+	mv "$dir" "$root/tmp/late"
+	run 0 reapply
+	one_retirement
+	check test ! -e "$root$job"
+	check test ! -e "$dir"
+	run 0 verify
+
+	# The scan returns as a package file with new bytes. Only the new ROM can restore it.
+	previous=$state
+	unbound returning
+	printf '*/7 * * * * /dummy/CRON-CANARY-returning\n' >"$root$job"
+	cp -p "$root$job" "$root/rom$job"
+	cp -p "$root$job" "$part"
+	cat "$parts"/* >"$tab"
+	cp "$tab" "$work/original"
+	cp -a "$previous" "$state"
+	run 0 reapply
+	one_retirement
+	removed
+	run 0 remove --yes
+	one_retirement
+	unchanged 0 status
+	check grep -qxF 'state removed' "$work/out"
+	restored
+
+	# A previously shipped scan disappears entirely. An unrelated exact table is safe,
+	# but neither an orphan line nor a renamed fragment containing the old job is safe.
+	unbound shipped
+	run 0 remove --yes
+	previous=$state
+	unbound dropped
+	legacy
+	rm "$root$job" "$part"
+	cp "$work/clean" "$tab"
+	cp -a "$previous" "$state"
+	run 0 reapply
+	check test ! -e "$state/saved$job"
+	cat "$work/pinned" >>"$tab"
+	unchanged refuse restore
+	cp "$work/pinned" "$parts/renamed"
+	cat "$parts"/* >"$tab"
+	unchanged refuse restore
+	rm "$parts/renamed"
+	cp "$work/clean" "$tab"
+	export FYGC_CORE_ONLY=1
+	unchanged 0 restore --dry-run
+	run 0 restore
+	unset FYGC_CORE_ONLY
+	check test ! -e "$state"
+	check test ! -e "$root$job"
+	check test ! -e "$part"
+	check cmp -s "$tab" "$work/clean"
+	check cmp -s "$root/usr/bin/gl-cloud" "$root/rom/usr/bin/gl-cloud"
+
+	engine=$original_engine
 	fixture roundtrip
 	unchanged 0 remove --yes --dry-run
 	check grep -qxF 'WOULD cron aw_arp_scan removed' "$work/out"

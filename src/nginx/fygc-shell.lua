@@ -50,6 +50,16 @@ if not page then return ngx.exit(500) end
 ngx.header.content_type = "text/html"
 page = zerotier(page)
 if not page:find("/fygc.js", 1, true) then
-    page = page:gsub("</body>", '<script defer' .. layout() .. ' src="/fygc.js"></script></body>', 1)
+    local attr = layout()
+    -- The home bundle captures the RPC function when it loads. Install before
+    -- the standard app bootstrap, only inside the body and after the app root.
+    local start = attr == "" and page:find('<div id="app"></div>%s*<script src="/js/app%.[%x]+%.js"></script>')
+    local body = page:find("<body>", 1, true)
+    if start and body and body < start then
+        page = page:gsub('(<div id="app"></div>%s*)(<script src="/js/app%.[%x]+%.js"></script>)',
+            '%1<script data-header="cloud" src="/fygc.js"></script>%2', 1)
+    else
+        page = page:gsub("</body>", '<script defer' .. attr .. ' src="/fygc.js"></script></body>', 1)
+    end
 end
 ngx.print(page)

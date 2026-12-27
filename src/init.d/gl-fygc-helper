@@ -24,6 +24,8 @@ try_reapply() {
 		return 6
 	elif [ "$rc" = 8 ] || [ "$rc" = 9 ]; then
 		return "$rc"
+	elif [ "$rc" = 19 ]; then
+		message='Files for review. FYGC left unrecognized files in place. Run gl-fygc-helper status for paths and SHA-256.'
 	elif [ "$rc" = 5 ]; then
 		message='Removal paused for cloud binding or active mesh. Review gl-fygc-helper remove --yes --dry-run'
 	fi

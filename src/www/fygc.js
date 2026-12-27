@@ -59,6 +59,13 @@
       background:var(--surface); color:var(--ink); border:1px solid var(--edge) }
     .settings button:disabled { opacity:.55; cursor:default }
     .warning { border-left:3px solid #e5a116; padding-left:10px; color:var(--ink) }
+    .evidence { margin-top:12px; overflow-wrap:anywhere }
+    .evidence code { display:block; font-size:13px; font-weight:600 }
+    .evidence textarea { display:block; width:32.5ch; max-width:100%; margin:6px 0;
+      padding:0; border:0; font:12px/1.5 monospace; color:inherit; background:transparent;
+      resize:none; overflow-wrap:anywhere; word-break:break-all }
+    .evidence button { padding:5px 10px; min-height:34px; font-size:12px }
+    .evidence small { display:block; margin-top:4px }
     .credit { font-size:11px }
     .credit a { color:inherit; font-weight:500; text-decoration:none }
     .credit a:hover, .credit a:focus-visible { text-decoration:underline }
@@ -136,6 +143,68 @@
   };
   let state = 'loading';
   let components = [];
+  let evidence = [];
+  let running = false, boot = false, shutdown = false, archiveRequired = false, archived = false;
+  const archiveNotice = 'FYGC found a private recovery path at /etc/gl-fygc-conflicts/. It may contain credentials. Deleting FYGC leaves it on the router. Keep it secure.';
+  function readEvidence(files) {
+    if (files === undefined) return [];
+    if (!files || typeof files !== 'object' || Array.isArray(files)) return null;
+    const results = [];
+    for (const [key,hash] of Object.entries(files)) {
+      if (!['binary','script'].includes(key) || typeof hash !== 'string' ||
+          !(hash === 'unavailable' || /^[0-9a-f]{64}$/.test(hash))) return null;
+      results.push({path:key === 'binary' ? '/usr/bin/mptun' : '/etc/init.d/mptun',hash});
+    }
+    return results.length ? results : null;
+  }
+  function checksumControl(path,hash) {
+    const entry = element('div','','evidence');
+    entry.append(element('code',path));
+    if (hash === 'unavailable') {
+      entry.append(element('small','SHA-256 unavailable'));
+      return entry;
+    }
+    const field = element('textarea');
+    field.readOnly = true;
+    field.value = hash;
+    field.rows = 2;
+    field.spellcheck = false;
+    field.setAttribute('aria-label','SHA-256 for ' + path);
+    const copy = button('Copy SHA-256',async () => {
+      // Router dashboards often use HTTP, where the Clipboard API is unavailable.
+      field.focus();
+      field.select();
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      if (!copied && navigator.clipboard?.writeText) {
+        try { await navigator.clipboard.writeText(hash); copied = true; } catch {}
+      }
+      copy.textContent = copied ? 'Copied' : 'Copy manually';
+    });
+    copy.setAttribute('aria-live','polite');
+    entry.append(field,copy);
+    return entry;
+  }
+  function showEvidence(body) {
+    const plural = evidence.length > 1;
+    const subject = plural ? 'these files' : 'this file';
+    const warning = element('div','','warning');
+    warning.append(element('strong',plural ? 'Unrecognized executables' : 'Unrecognized executable'));
+    if (running) warning.append(element('p','The unrecognized program /usr/bin/mptun is running.'));
+    if (boot) warning.append(element('p','The router has an mptun startup link. Check whether /etc/init.d/mptun exists before rebooting.'));
+    if (shutdown) warning.append(element('p','The router has an mptun shutdown link. Check whether /etc/init.d/mptun exists before shutting down.'));
+    const reason = 'The cloud package lists on this router don’t include ' + subject + '. ';
+    const action = state === 'stock' ? 'FYGC will leave ' + subject + ' in place.'
+      : otherComponentsRemoved ? 'FYGC left ' + subject + ' in place. All other cloud components were removed as intended.'
+      : running || boot || shutdown ? 'Review the activity shown above before taking action.'
+      : 'Other cloud components may still be present. FYGC couldn’t verify that removal finished.';
+    warning.append(element('p',reason + action),
+      element('p','A firmware upgrade may have left ' + subject + ' behind. Another program, including malware, could also have added or changed ' +
+        (plural ? 'them.' : 'it.') + ' Investigate the path and checksum before deciding whether to remove anything manually.'));
+    for (const {path,hash} of evidence) warning.append(checksumControl(path,hash));
+    body.append(warning);
+  }
+  let otherComponentsRemoved = false;
   let preparation = false;
   let recoveryReview = false;
   let brokenRegistration = false;
@@ -236,6 +305,8 @@
     verify_failed:'The helper could not verify the expected state. Check the installation from the command line.',
     runtime_unknown:'Service status could not be verified. Wait a moment and check status again. ' + recovery,
     wrong_state:'The installation changed. Check status before choosing an action.',
+    archive_changed:'Restore now requires a private archive. No files were restored. Check status and review the new confirmation before continuing.',
+    schedule_conflict:'FYGC stopped because it could not verify the AstroWarp scan schedule (aw_arp_scan). Keep your scheduled tasks intact. Contact support with your router model, firmware version and upgrade history.',
     failed:'The helper reported an error. Check the installation from the command line.',
     unavailable:'The helper did not return a complete response. Check your admin connection and try checking status again.',
     invalid_args:'The dashboard request was rejected. Check that the dashboard and helper versions match.',
@@ -253,6 +324,61 @@
       needsCheck = hint;
     }
   } catch {}
+  // The stock header reads cloud.get_config during creation, even when hidden.
+  // Share only the in-flight status read with the dashboard. Never cache a
+  // removal decision across page changes, restores or sign-ins.
+  let loginRead;
+  let loginEpoch = 0;
+  let detachHeader = () => {};
+  function readStatus(client) {
+    if (loginRead) return loginRead;
+    const read = loginRead = Promise.resolve(client.call(window,'call',['sid','fygc','status',{}],
+      {isCancel:false,timeout:90000}));
+    const clear = () => { if (loginRead === read) loginRead = undefined; };
+    read.then(clear,clear);
+    return read;
+  }
+  function installHeaderGuard() {
+    if (applications || document.currentScript?.dataset.header !== 'cloud' ||
+        '$rpcRequest' in window) return;
+    // GL assigns the client once, then the home bundle captures it by value.
+    // Replace this one-shot setter with an ordinary writable property immediately.
+    Object.defineProperty(window,'$rpcRequest',{configurable:true,set(native) {
+      let active = true;
+      function guarded(...args) {
+        const [op,p,options] = args;
+        if (!active || writing || needsCheck || op !== 'call' || !Array.isArray(p) ||
+            p.length !== 4 || p[0] !== 'sid' || p[1] !== 'cloud' || p[2] !== 'get_config' ||
+            !p[3] || Object.getPrototypeOf(p[3]) !== Object.prototype || Object.keys(p[3]).length ||
+            options?.isCancel !== false || Object.keys(options).length !== 1)
+          return native.apply(this,args);
+        const forward = () => native.apply(this,args);
+        const epoch = loginEpoch;
+        const current = () => active && epoch === loginEpoch && !writing && !needsCheck;
+        // A stock header must never wait for a helper scan. Only a missing
+        // factory handler warrants waiting for a verified removal status.
+        async function checkHeader() {
+          const probe = await native.call(window,'call',['sid','fygc','header',{}],
+            {isCancel:false,timeout:5000});
+          if (!current() || probe?.ok !== true || probe.missing !== true) return;
+          return readStatus(native);
+        }
+        return checkHeader().then(info => {
+          if (current() && info?.ok === true && info.cloud_missing === true &&
+              (info.state === 'removed' || (info.state === 'partial' && info.review_only === true)))
+            return {cloud_enable:false};
+          return forward();
+        },forward);
+      }
+      Object.defineProperty(window,'$rpcRequest',{configurable:true,enumerable:true,writable:true,
+        value:typeof native === 'function' ? guarded : native});
+      detachHeader = () => {
+        active = false;
+        if (window.$rpcRequest === guarded) window.$rpcRequest = native;
+      };
+    }});
+  }
+  installHeaderGuard();
   function markCheck(value) {
     needsCheck = value;
     try {
@@ -274,13 +400,16 @@
       ['notify','automatic'].includes(updates.mode);
     const installed = updates.installed;
     if (saving && !optingOut && (!updatable || !updates.mode || !Object.keys(modes).includes(choice) || (choice === updates.mode && !updates.overdue))) return;
-    const confirm = deleting ? 'delete_' + state : saving ? choice : method;
+    const confirm = deleting ? 'delete_' + state : saving ? choice :
+      method === 'restore' && archiveRequired ? 'restore_archive' : method;
     if (pending || writing || !dashboard || state === 'updated' || (!reading && needsCheck)) return;
     const token = ++generation;
     pending = true;
     notice = '';
     recoveryNotice = '';
     components = [];
+    evidence = [];
+    otherComponentsRemoved = false;
     preparation = false;
     recoveryReview = false;
     brokenRegistration = false;
@@ -306,8 +435,8 @@
       try {
         const args = reading ? {} : {confirm};
         // Update allows 180 seconds plus two 75-second snapshots and proxy overhead.
-        data = await client.call(window,'call',['sid','fygc',method,args],
-          {isCancel:false,timeout:reading ? 90000 : updating ? 350000 : 260000});
+        data = await (reading ? readStatus(client) : client.call(window,'call',['sid','fygc',method,args],
+          {isCancel:false,timeout:updating ? 350000 : 260000}));
       } catch {
         // Transport errors leave the outcome unknown. Never resubmit a write.
       }
@@ -315,6 +444,7 @@
     if (!reading) writing = false;
     if (deleting && data?.ok === true && data.state === 'deleted') {
       markCheck('');
+      detachHeader();
       observer.disconnect();
       themeObserver.disconnect();
       document.head.removeEventListener('load',syncTheme,true);
@@ -348,6 +478,16 @@
       return;
     }
     const code = data?.ok === false ? data.code : null;
+    // This refusal precedes all restore writes, even if the page remounted.
+    if (method === 'restore' && code === 'archive_changed') {
+      markCheck('');
+      pending = false;
+      archiveRequired = false;
+      state = 'error';
+      notice = messages.archive_changed;
+      render();
+      return;
+    }
     if (updating && typeof code === 'string' && Object.prototype.hasOwnProperty.call(updateStops,code)) {
       markCheck(code);
       pending = false;
@@ -366,7 +506,19 @@
       return;
     }
     pending = false;
-    if (data?.ok === true && ['removed','stock','partial','none'].includes(data.state)
+    const files = readEvidence(data?.unrecognized);
+    running = data?.running === true;
+    boot = data?.boot === true;
+    shutdown = data?.shutdown === true;
+    archived = data?.archived === true;
+    archiveRequired = data?.archive_required === true;
+    if (method === 'remove' && data?.ok === false && code === 'incomplete_removal' && files?.length) {
+      otherComponentsRemoved = !running && !boot && !shutdown && data.review_only === true;
+      markCheck('');
+      state = 'partial';
+      evidence = files;
+    } else if (data?.ok === true && ['removed','stock','partial','none'].includes(data.state)
+        && files && (!files.length || ['stock','partial'].includes(data.state))
         && (data.recovery_review === undefined ||
           (data.recovery_review === true && data.state === 'removed'))
         && (data.preparation === undefined ||
@@ -378,6 +530,8 @@
           : updating ? validUpdate && data.update === 'current'
           : data.state === (method === 'remove' ? 'removed' : 'stock')))) {
       state = data.state;
+      otherComponentsRemoved = !running && !boot && !shutdown && state === 'partial' && files.length > 0 && data.review_only === true;
+      evidence = files;
       preparation = data.preparation === true;
       recoveryReview = data.recovery_review === true;
       packaged = data.packaged === true;
@@ -404,7 +558,7 @@
       if (reading && updateStops[needsCheck]) {
         notice += ' ' + updateStops[needsCheck];
       } else if (needsCheck && !['forbidden','invalid_args','confirmation_required',
-          'unsupported','wrong_state','busy','preflight_unavailable','preparation_required','recovery_review'].includes(code)) {
+          'unsupported','wrong_state','busy','preflight_unavailable','preparation_required','recovery_review','schedule_conflict'].includes(code)) {
         state = 'uncertain';
         notice = needsCheck === 'update' ? updateUnknown : notice + ' ' + uncertain;
       }
@@ -627,9 +781,12 @@
     body.append(row);
     const back = () => show('manage');
     if (next === 'manage' || next === 'quick') {
-      title.textContent = labels[state];
+      title.textContent = state === 'partial' && otherComponentsRemoved ? 'Files for review' : labels[state];
       title.setAttribute('aria-live','polite');
       if (notice) body.append(element('p',notice));
+      if (evidence.length) showEvidence(body);
+      if (archived) body.append(element('p',archiveNotice,'warning'));
+      if (archiveRequired && archived) body.append(element('p','Restore cannot overwrite an existing archive. Contact support before moving or deleting it.','warning'));
       if (recoveryNotice && state !== 'error') body.append(element('p',recoveryNotice,'warning'));
       updateSummary(body);
       if (removed || state === 'stock') {
@@ -681,7 +838,7 @@
       } else if (state === 'updated') {
         footer.append(button('Reload admin page',() => location.reload(),'primary'));
       } else if (!pending) {
-        if (state === 'partial') body.append(element('p','The dashboard cannot complete this change. Use the command line to finish removal or restore the files.'));
+        if (state === 'partial' && !otherComponentsRemoved) body.append(element('p','The dashboard cannot complete this change. Use the command line to finish removal or restore the files.'));
         if (state === 'none') body.append(element('p','Review the installation from the command line before making changes.'));
         footer.append(button('Check status',() => request('status'),'primary'));
       } else {
@@ -693,6 +850,7 @@
       help.open = !!panel.querySelector('details[open]');
       body.append(help);
     } else if (next === 'delete') {
+      if (archived) body.append(element('p',archiveNotice,'warning'));
       const original = state;
       title.textContent = 'Delete FYGC Helper?';
       body.append(element('p','This removes the FYGC menu, dashboard controls, scheduled update checks and startup protection.'),
@@ -726,6 +884,8 @@
           : 'This removes ' + (components.join(', ') || 'cloud management') +
             '. Continue only if you can reach the router locally. After a supported upgrade with Keep Settings, FYGC can repeat removal and may remove group write access from /etc only (0775 to 0755). Files and folders inside keep their permissions. Restoring GoodCloud leaves 0755 in place. A binding or active mesh can pause automatic removal.'));
       }
+      if (restore && archiveRequired) body.append(element('p','FYGC will keep your current tunnel settings and save the old recovery files in /etc/gl-fygc-conflicts/. They may contain credentials and will remain after you delete FYGC.','warning'));
+      if (next === 'remove' && evidence.length) showEvidence(body);
       const confirm = prepare ? 'Confirm permissions' : restore ? 'Confirm restore' : 'Confirm removal';
       footer.append(button('Cancel',back),button(confirm,() => {
         if (!panel.open || screen !== next || pending || recoveryReview || prepare !== preparation || state !== (restore ? 'removed' : 'stock')) return;
@@ -816,11 +976,18 @@
     const nav = home?.querySelector('.menu-container .aside-wrapper > .el-menu');
     const current = (nav || (!applications && header)) ? home : null;
     if (dashboard !== current) {
+      if (dashboard) {
+        loginEpoch++;
+        loginRead = undefined;
+      }
       dashboard = current;
       statusFrom = '';
       generation++;
       pending = writing;
       components = [];
+      evidence = [];
+      otherComponentsRemoved = false;
+      running = boot = shutdown = archived = archiveRequired = false;
       preparation = false;
       recoveryReview = false;
       brokenRegistration = false;

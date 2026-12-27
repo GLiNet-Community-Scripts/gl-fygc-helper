@@ -67,3 +67,15 @@ both[hook] = tag
 both[conf] = "# " .. both[conf]
 render(nil, nil, false, base, both, single)
 print("17 dashboard layout and coexistence checks passed")
+
+local bootstrap = '<script src="/js/app.5d830700.js"></script>'
+local opening = '<body><div id="app"></div>'
+local modern = opening .. bootstrap .. '</body>'
+local guarded = opening .. '<script data-header="cloud" src="/fygc.js"></script>' .. bootstrap .. '</body>'
+render(nil, nil, false, modern, nil, guarded)
+render(nil, nil, false, guarded, nil, guarded)
+render("legacy", legacy, true, modern, nil, opening .. bootstrap ..
+    '<script defer data-layout="applications" src="/fygc.js"></script></body>')
+render(nil, nil, false, '<head>' .. bootstrap .. '</head><body></body>', nil,
+    '<head>' .. bootstrap .. '</head><body><script defer src="/fygc.js"></script></body>')
+print("4 header bootstrap checks passed")

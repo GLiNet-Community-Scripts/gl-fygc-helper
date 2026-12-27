@@ -10,7 +10,7 @@ end
 
 local commands = {
     status = "status", verify = "verify", prepare = "prepare --confirm-0755 >/dev/null",
-    remove = "remove >/dev/null", restore = "restore >/dev/null",
+    remove = "remove >/dev/null", restore = "restore",
     preview = "purge --dry-run", delete_stock = "purge --confirm-stock",
     delete_removed = "purge --confirm-removed",
     update_stock = "update --confirm-stock", update_removed = "update --confirm-removed",
@@ -33,10 +33,11 @@ local update_failures = {
     ["3"] = "update_preflight", ["4"] = "refused", ["9"] = "busy", ["13"] = "recovery_review", ["17"] = "invalid_preferences",
     ["14"] = "update_preflight", ["15"] = "update_repair", ["16"] = "update_uncertain"
 }
-local function run(action)
+local function run(action, archive_confirmed)
     -- GL oui-init.lua implements wait() as read_all(). Only a complete
     -- trailing marker establishes that the engine actually returned.
-    local cmd = "FYGC_ROOT='' FYGC_CORE_ONLY=1 /usr/bin/gl-fygc-helper " ..
+    local guard = action == "restore" and not archive_confirmed and "FYGC_NO_ARCHIVE=1 " or ""
+    local cmd = guard .. "FYGC_ROOT='' FYGC_CORE_ONLY=1 /usr/bin/gl-fygc-helper " ..
         commands[action] .. " </dev/null 2>/dev/null; printf '\\nFYGC_RC=%s\\n' \"$?\""
     local proc = ngx.pipe.spawn({"/bin/sh", "-c", cmd}, {
         stdout_read_timeout = limits[action]
@@ -56,6 +57,13 @@ local function run(action)
     end
     if rc == "15" and (action == "prepare" or action == "remove" or action == "restore"
         or action == "delete_stock" or action == "delete_removed") then return nil, "update_repair" end
+    if rc == "18" and (action == "prepare" or action == "remove" or action == "restore") then
+        return nil, "schedule_conflict"
+    end
+    if rc == "20" and action == "restore" and not archive_confirmed and out == "" then
+        return nil, "archive_changed"
+    end
+    if rc == "19" and action == "remove" then return nil, "incomplete_removal" end
     if failures[rc] then return nil, failures[rc] end
     if rc ~= "0" then return nil, "failed" end
     return out
@@ -100,11 +108,26 @@ local function updates(line)
     return info
 end
 
+-- GL may ship the handler as a Lua script or a native module. Prefer
+-- either live handler, even if the firmware originally used the other.
+local function missing_handler()
+    local fs = require "oui.fs"
+    local path = "/usr/lib/oui-httpd/rpc/cloud"
+    return not fs.access(path) and not fs.access(path .. ".so")
+        and (fs.access("/rom" .. path) or fs.access("/rom" .. path .. ".so"))
+end
+
+local function missing_cloud()
+    local checked, missing = pcall(missing_handler)
+    return checked and missing == true
+end
+
 local function status()
     local data, err = run("status")
     if not data then return nil, err end
     local state, phase, preparation, review, packaged, keyed, settings
-    local cache, registration, manager
+    local cache, registration, manager, unrecognized, review_only
+    local running, boot, shutdown, archived, archive_required
     local components = {}
     for line in data:gmatch("[^\n]+") do
         if line:sub(1, 4) == "pkg " then
@@ -113,6 +136,30 @@ local function status()
             if name and (disposition == "present" or disposition == "removed") then
                 components[name] = true
             end
+        elseif line == "archive present" and not archived then
+            archived = true
+        elseif line == "archive required" and not archive_required then
+            archive_required = true
+        elseif line:sub(1, 7) == "archive" then
+            return nil, "failed"
+        elseif line == "unrecognized running" and not running then
+            running = true
+        elseif line == "unrecognized boot" and not boot then
+            boot = true
+        elseif line == "unrecognized shutdown" and not shutdown then
+            shutdown = true
+        elseif line:sub(1, 12) == "unrecognized" then
+            local path, digest = line:match("^unrecognized (%S+) (%S+)$")
+            local key = path == "/usr/bin/mptun" and "binary" or path == "/etc/init.d/mptun" and "script"
+            if not key or (digest ~= "unavailable" and (#digest ~= 64 or not digest:match("^[0-9a-f]+$"))) then
+                return nil, "failed"
+            end
+            unrecognized = unrecognized or {}
+            if unrecognized[key] then return nil, "failed" end
+            unrecognized[key] = digest
+        elseif line:sub(1, 6) == "review" then
+            if review_only or line ~= "review only" then return nil, "failed" end
+            review_only = true
         elseif line:sub(1, 6) == "purge " then
             if packaged or line ~= "purge supported" then return nil, "failed" end
             packaged = true
@@ -157,7 +204,17 @@ local function status()
         return nil, "failed"
     end
     if review and (state ~= "removed" or phase ~= "removed") then return nil, "failed" end
-    local info = {state = state, components = components}
+    if unrecognized and state ~= "partial" and state ~= "stock" then return nil, "failed" end
+    if review_only and (state ~= "partial" or phase ~= "removed" or not unrecognized) then
+        return nil, "failed"
+    end
+    if (running or boot or shutdown) and (review_only or not unrecognized or
+        (running and not unrecognized.binary)) then return nil, "failed" end
+    if archive_required and (state ~= "removed" or phase ~= "removed" or (archived and not review)) then
+        return nil, "failed"
+    end
+    local info = {state = state, components = components, unrecognized = unrecognized, review_only = review_only,
+        running = running, boot = boot, shutdown = shutdown, archived = archived, archive_required = archive_required}
     local function capable()
         if packaged and manager == "apk" and registration == "absent" then
             info.registration_required = true
@@ -213,8 +270,10 @@ end
 
 local function manage(method, args)
     if type(args) ~= "table" then return nil, "invalid_args" end
-    if method == "status" then
+    if method == "status" or method == "header" then
         if next(args) ~= nil then return nil, "invalid_args" end
+        -- Never spawn a helper or take the writer lock for the login probe.
+        if method == "header" then return {missing = missing_cloud()} end
         return status()
     end
     if next(args) ~= "confirm" or next(args, "confirm") ~= nil then
@@ -223,6 +282,8 @@ local function manage(method, args)
     local confirm = args.confirm
     if method == "delete" then
         if confirm ~= "delete_removed" and confirm ~= "delete_stock" then return nil, "invalid_args" end
+    elseif method == "restore" then
+        if confirm ~= "restore" and confirm ~= "restore_archive" then return nil, "invalid_args" end
     elseif method == "preferences" then
         if not modes[confirm] then return nil, "invalid_args" end
     elseif confirm ~= method then return nil, "invalid_args" end
@@ -275,12 +336,21 @@ local function manage(method, args)
     if method == "prepare" and not needed then return nil, "wrong_state" end
     if method == "restore" and review then return nil, "recovery_review" end
     if removing and needed then return nil, "preparation_required" end
-    local out, failure = run(method)
-    if not out then return nil, failure end
+    local archive_confirmed = confirm == "restore_archive"
+    if method == "restore" and archive_confirmed ~= (info.archive_required == true) then return nil, "wrong_state" end
+    local out, failure = run(method, archive_confirmed)
+    if not out and failure ~= "incomplete_removal" then return nil, failure end
     local after, read_error = status()
     if read_error then return nil, read_error end
+    if failure == "incomplete_removal" then
+        if after.state ~= "partial" or not after.unrecognized then return nil, "verify_failed" end
+        return nil, failure, after.unrecognized, after.review_only, after.running, after.boot, after.shutdown, after.archived
+    end
     if after.state ~= (removing and "removed" or "stock") then return nil, "verify_failed" end
     if method == "prepare" and after.preparation then return nil, "verify_failed" end
+    if method == "restore" and ("\n" .. out):find("\narchived recovery\n", 1, true) then
+        after.archived = true
+    end
     return after
 end
 
@@ -289,14 +359,19 @@ local function endpoint(method)
         -- On GL's Lua 5.1 both session and command sockets yield. A pcall
         -- around either prevents the yield. Let nginx abort on exceptions.
         if not is_root() then return {ok = false, code = "forbidden"} end
-        local result, code = manage(method, args)
-        if not result then return {ok = false, code = code} end
+        local result, code, unrecognized, review_only, running, boot, shutdown, archived = manage(method, args)
+        if not result then return {ok = false, code = code, unrecognized = unrecognized, review_only = review_only,
+            running = running, boot = boot, shutdown = shutdown, archived = archived} end
+        if method == "status" and (result.state == "removed" or result.review_only) then
+            if missing_cloud() then result.cloud_missing = true end
+        end
         result.ok = true
         return result
     end
 end
 
 return {
+    header = endpoint("header"),
     status = endpoint("status"), prepare = endpoint("prepare"), remove = endpoint("remove"),
     restore = endpoint("restore"), delete = endpoint("delete"), update = endpoint("update"),
     preferences = endpoint("preferences")
