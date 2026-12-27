@@ -80,10 +80,10 @@ for pm in ("opkg", "apk"):
         [ "${FAIL_RELOAD:-}" != 1 ] && [ "${FAULT:-}" != reload ] ;;
     'opkg --noaction remove gl-fygc-helper') return 0 ;;
     'apk --no-network info -L gl-fygc-helper')
-        echo 'gl-fygc-helper-1.0.5-r1 contains:'
+        echo 'gl-fygc-helper-1.0.6-r1 contains:'
         sed 's|^/||' "$LISTDIR/gl-fygc-helper.list" ;;
     'apk --no-network --simulate del gl-fygc-helper')
-        echo '(1/1) Purging gl-fygc-helper (1.0.5-r1)'
+        echo '(1/1) Purging gl-fygc-helper (1.0.6-r1)'
         if [ "${EXTRA:-}" = 1 ]; then echo '(2/2) Purging unrelated (1)'; fi ;;
     'apk --no-network del gl-fygc-helper'|'opkg remove gl-fygc-helper')
         if [ "${INTERRUPT:-}" = registered ]; then
@@ -327,7 +327,7 @@ for pm in ("opkg", "apk"):
             env["FYGC_ROOT"] = str(base)
             script = base / engine
             pref = base / "etc/gl-fygc-updates"
-            pref.write_text("FYGC1 manual 1.0.5 1800000000 repair 1800000000\n")
+            pref.write_text("FYGC1 manual 1.0.6 1800000000 repair 1800000000\n")
             pref.chmod(0o600)
             env["FYGC_CORE_ONLY"] = "0"
             before = snapshot(base)
@@ -383,11 +383,19 @@ for pm in ("opkg", "apk"):
             archive = migrated / "etc/gl-fygc-conflicts"
             assert (archive / "saved/etc/config/mptun.fygc-1").read_bytes() == generated
             assert config.read_bytes() == original == (archive / "saved/etc/config/mptun").read_bytes()
+            backups = [migrated / "etc/gl-fygc-scan/aw_arp_scan", migrated / "etc/gl-fygc-disabled/startup"]
+            for file in backups:
+                file.parent.mkdir(mode=0o700)
+                file.write_bytes(b"private")
+                file.chmod(0o600)
+            plan = run(0, "purge", "--dry-run")
+            assert b"/etc/gl-fygc-scan/" in plan and b"/etc/gl-fygc-disabled/" in plan
             retained = snapshot(archive)
             env["FYGC_CORE_ONLY"] = "1"
             assert b"state stock" in run(0, "status")
             assert b"purge FYGC only, cloud state stock" in run(0, "purge", "--dry-run")
             assert run(0, "purge", "--confirm-stock").endswith(b"purge done\n")
+            assert all(file.read_bytes() == b"private" for file in backups)
             assert snapshot(archive) == retained and ddns.read_bytes() == prior_ddns
             assert not script.exists() and not (migrated / "etc/gl-switch.d/GoodPAS.sh").exists()
             script = base / engine

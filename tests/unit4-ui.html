@@ -90,7 +90,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
   window.$rpcRequest = async (op,[sid,obj,method,args],opts) => {
     assert(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
-    assert(opts.timeout===(method==='status' ? 90000 : method==='update' ? 350000 : 260000),'timeout');
+    assert(opts.timeout===(method==='status' ? 120000 : (method==='update'||method==='recover') ? 410000 : 350000),'timeout');
     if (method === 'status') {
       reads++;
       if (errorCode) return {ok:false,code:errorCode};
@@ -99,6 +99,16 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
       if (state==='error') throw Error('private');
       return status();
     }
+    if (method==='recover') {
+      const [name,token]=args.confirm.split(':');
+      assert(token==='ab'.repeat(32),'bad confirmation');
+      actions.push(name);
+      if (mode==='scan_isolated') return {ok:false,code:'scan_isolated'};
+      state=['rollback-removal','retry-restore'].includes(name)?'stock':'removed';
+      settings={};
+      return {...status(),recovered:name};
+    }
+    if (method==='remove' && mode==='scan_review') return {ok:false,code:'scan_review',scan:'ab'.repeat(32)};
     if (method==='preferences') {
       assert(Object.keys(args).length===1 && ['manual','automatic','notify'].includes(args.confirm),'preferences args');
       actions.push(args.confirm);
@@ -114,7 +124,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     if (method==='restore' && settings.archive_required) {
       assert(args.confirm==='restore_archive','explicit archive consent');
       settings={archived:true};
-    } else assert(JSON.stringify(args)===JSON.stringify({confirm:method}),'confirm');
+    } else assert(JSON.stringify(args)===JSON.stringify({confirm:method==='remove'?'remove_scan_v1':method}),'confirm');
     actions.push(method);
     if (mode==='pause') return new Promise(resolve=>{hold=resolve});
     if (mode==='timeout') throw Error('private');
@@ -137,6 +147,61 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     return status();
   };
   await redraw();
+  if (location.hash==='#recovery') {
+    const token='ab'.repeat(32), binary='01'.repeat(32);
+    for (const [verb,label,phase,number] of [
+      ['resume-removal','Resume removal','removing',102],
+      ['rollback-removal','Restore GoodCloud','removing',102],
+      ['retry-restore','Retry restoration','restoring',103],
+      ['finish-disable','Finish disabling startup','stopped',106],
+      ['stop-review','Stop program','active',105],
+      ['disable-review','Stop and disable startup','active',105]
+    ]) {
+      dialog.close(); state='partial';
+      settings={actions:{[verb]:token,invalid:token},device:{model:'GL-MT3000',firmware:'4.11.5',helper:'1.0.6',extra:'SECRET'},
+        ...(phase==='stopped'?{boot:true,unrecognized:{binary}}:phase==='active'?{running:true,boot:true,unrecognized:{binary}}:{interrupted:phase})};
+      manage(); await settle(); check('FYGC-'+number);
+      const report=dialog.querySelector('.diagnostic textarea').value;
+      assert(report.includes('GL-MT3000') && !report.includes('SECRET') && !report.includes(token),'private diagnostics');
+      assert(dialog.querySelector('.diagnostic a').href.endsWith('#fygc-'+number),'guide anchor');
+      const count=actions.length;
+      click(label);
+      const old=Array.from(dialog.querySelectorAll('button')).find(b=>b.textContent==='Confirm action');
+      click('Cancel'); old.click(); await settle();
+      assert(actions.length===count,'stale confirmation');
+      click(label); click('Confirm action'); await settle();
+      assert(actions.length===count+1 && actions[count]===verb,'recovery mismatch '+verb);
+    }
+    dialog.close(); state='partial'; settings={interrupted:'removing',actions:{'resume-removal':'bad'}};
+    manage(); await settle(); assert(!dialog.textContent.includes('Resume removal'),'invalid token');
+    dialog.close(); state='stock'; settings={}; mode='scan_review';
+    manage(); await settle(); click('Remove GoodCloud'); click('Confirm removal'); await settle();
+    check('FYGC-108'); click('Disable task and continue'); check(token); click('Confirm action'); await settle();
+    assert(actions.at(-1)==='isolate-scan','missing scan consent'); check('GoodCloud removed');
+    dialog.close(); state='stock'; manage(); await settle();
+    click('Remove GoodCloud'); click('Confirm removal'); await settle();
+    click('Disable task and continue'); mode='scan_isolated'; click('Confirm action'); await settle();
+    check('FYGC-119'); check('saved a private copy'); check('Check status');
+    assert(!dialog.textContent.includes('may still be running'),'known isolation outcome');
+    assert(!sessionStorage.getItem('fygc.checkRequired'),'stale uncertainty after isolation');
+    state='partial'; settings={interrupted:'removing',scan_backup:'retired'};
+    dialog.close(); await redraw(); await settle(); manage(); await settle();
+    check('original task file is absent'); check('FYGC-102');
+    settings.scan_backup='retained'; click('Check status'); await settle(); check('original task file remains');
+    state='removed'; click('Check status'); await settle(); check('ask the FYGC maintainers');
+    assert(!dialog.textContent.includes('Select Remove GoodCloud'),'removed state suggests unavailable action');
+    settings={scan_backup:'retired'}; state='removed'; dialog.close(); manage(); await settle();
+    check('GoodCloud removed'); check('original task file is absent');
+    settings={}; click('Restore GoodCloud'); click('Cancel'); dialog.close(); manage(); await settle();
+    assert(!dialog.textContent.includes('private AstroWarp scan backup'),'stale backup warning');
+    const before=reads, prior=actions.length;
+    mode='timeout'; dialog.close(); manage(); await settle();
+    click('Restore GoodCloud'); click('Confirm restore'); await settle(); check('FYGC-204');
+    await new Promise(resolve=>setTimeout(resolve,5100));
+    assert(reads===before+2 && actions.length===prior+1,'single transport recheck');
+    check('GoodCloud removed');
+    document.body.dataset.result='pass'; return;
+  }
   if (['#reload','#update-reload'].includes(location.hash)) {
     manage(); check('may still be running');
     if (location.hash==='#update-reload') check('gl-fygc-helper status');
@@ -330,7 +395,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   settings.review_only=true;
   click('Check status'); await settle(); check('Files for review'); check('All other cloud components');
   delete settings.review_only;
-  click('Check status'); await settle(); check('Incomplete installation');
+  click('Check status'); await settle(); check('GoodCloud state needs review');
   check('Other cloud components may still be present'); check('finish removal or restore');
   assert(!dialog.textContent.includes('All other cloud components'),'stale removal claim');
   assert(dialog.querySelector('textarea').value===digest,'missing status checksum');
@@ -343,7 +408,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   assert(!dialog.textContent.includes('All other cloud components'),'active warning reassured');
   settings={unrecognized:{binary:'private'}};
   click('Check status'); await settle();
-  assert(!dialog.textContent.includes('private') && !dialog.querySelector('textarea') && !dialog.textContent.includes(digest),'untrusted or stale report');
+  assert(!dialog.textContent.includes('private') && !dialog.querySelector('.evidence textarea') && !dialog.textContent.includes(digest),'untrusted or stale report');
   settings={};
   mode='archive_changed'; state='removed';
   dialog.close(); manage(); await settle();
@@ -388,7 +453,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     }
     click('Check status'); await settle();
     if (state==='partial') {
-      check('Incomplete installation'); check('finish removal or restore'); branded();
+      check('GoodCloud state needs review'); check('finish removal or restore'); branded();
       assert(!dialog.textContent.includes('Remove GoodCloud') &&
         !dialog.textContent.includes('Restore GoodCloud'),'incomplete state allows writes');
     } else check('GoodCloud installed');
@@ -397,7 +462,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   for (const [code,msg] of Object.entries({
     busy:'FYGC is busy', refused:'preview', forbidden:'Sign in', failed:'reported an error',
     runtime_unknown:'could not be verified', wrong_state:'installation changed',
-    verify_failed:'could not verify', confirmation_required:'Automatic removal can pause', invalid_preferences:'gl-fygc-helper preferences manual', unavailable:'complete response',
+    verify_failed:'could not confirm', confirmation_required:'Automatic removal can pause', invalid_preferences:'gl-fygc-helper preferences manual', unavailable:'complete response',
     invalid_args:'versions match', unsupported:'does not support', constructor:'complete response'
   })) {
     errorCode=code; dialog.close(); manage(); await settle(); check(msg); branded();
@@ -542,7 +607,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     assert(!select() && !dialog.textContent.includes('Update FYGC'),'unregistered APK actions');
     click(optOut); await settle(); check('settings saved');
     settings.cache='stale';
-    await reload(); check('support');
+    await reload(); check('FYGC maintainers');
     assert(!dialog.textContent.includes('register-local'),'stale cache recovery');
     settings.registration_required=undefined; updatable=true;
     await reload(); check('Update FYGC'); check('Delete plugin');
@@ -624,7 +689,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     const controls=addHeaderCloud(); await settle();
     assert(controls.every(c=>!c.checkVisibility()),'pre-deletion header');
     const before=actions.length;
-    click('Delete plugin'); check('even with Keep Settings enabled');
+    click('Delete plugin'); check('even with Keep Settings enabled'); check('/etc/gl-fygc-scan/'); check('/etc/gl-fygc-disabled/');
     check('Restore GoodCloud first'); check('Private recovery files');
     check('first-install script refuses to overwrite them');
     click('Cancel'); assert(actions.length===before,'cancelled delete');

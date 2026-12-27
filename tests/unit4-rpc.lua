@@ -41,6 +41,11 @@ local function expect(method, args, desired, ...)
     local fields = {mode=true, installed=true, available=true, warning=true, notice_id=true, last_check=true}
     for k in pairs(result) do
         check(k == "ok" or k == key or
+            (k == "device" and success and type(result.device) == "table") or
+            (k == "interrupted" and desired == "partial" and (result[k]=="removing" or result[k]=="restoring")) or
+            (k == "actions" and success and type(result.actions) == "table") or
+            (k == "recovered" and method == "recover" and success) or
+            (k == "scan" and desired == "scan_review") or (k == "scan_backup" and success) or
             ((k == "running" or k == "boot" or k == "shutdown") and result[k] == true and result.unrecognized and not result.review_only) or
             (k == "archive_required" and desired == "removed" and result[k] == true) or
             (k == "cloud_missing" and method == "status" and result[k] == true and
@@ -86,9 +91,10 @@ local function expect(method, args, desired, ...)
             checked = checked:gsub("%-%-confirm%-0755 ", "", 1)
         end
         check(not checked:find("--", 1, true) and checked:find("FYGC_CORE_ONLY=1", 1, true), "unsafe options")
-        local limits = {status=30000, verify=45000, prepare=90000, remove=120000, restore=90000}
+        local limits = {status=60000, verify=45000, prepare=90000, remove=120000, restore=90000}
         limits.preview, limits.delete_stock, limits.delete_removed = 60000, 90000, 90000
         limits.update_stock, limits.update_removed = 180000, 180000
+        if method=="recover" and item.action:find("-",1,true) then limits[item.action]=120000 end
         if item.action:match("^preferences ") then limits[item.action] = 90000 end
         check(opts.stdout_read_timeout == limits[item.action], "invalid timeout")
     end
@@ -100,7 +106,7 @@ local stock = step("status", "private\nfygc none\nstate stock\n")
 local removed = step("status", "fygc removed\nstate removed\n")
 local clean = step("verify", "verify clean\n")
 local partial = step("status", "fygc removing\nstate partial\n")
-for _, method in ipairs({"header", "status", "prepare", "remove", "restore", "delete", "update", "preferences"}) do
+for _, method in ipairs({"recover","header", "status", "prepare", "remove", "restore", "delete", "update", "preferences"}) do
     session = {aclgroup = "guest"}
     expect(method, {}, "forbidden")
     session = {aclgroup = "root"}
@@ -585,5 +591,71 @@ if fixture then
     local _, _, _, warning = expect("remove", remove, "incomplete_removal", unknown,
         actual("remove", "partial-result", 19), actual("status", "partial"))
     check(warning.review_only and #warning.unrecognized.binary == 64, "missing helper digest")
+end
+do
+    local token = string.rep("ab", 32)
+    local function request(name) return {confirm=name .. ":" .. token} end
+    local function interrupted(name, phase, extra)
+        return step("status", "fygc " .. phase .. "\ncan " .. name .. " " .. token .. "\n" ..
+            (extra or "") .. "state partial\n")
+    end
+    for name, phase in pairs({["resume-removal"]="removing", ["rollback-removal"]="removing",
+                               ["retry-restore"]="restoring"}) do
+        local before = interrupted(name,phase)
+        local _,_,_,info = expect("status", {}, "partial", before)
+        check(info.actions[name]==token and info.interrupted==phase,"missing recovery option")
+        local resume = name=="resume-removal"
+        if resume then _,_,_,info = expect("recover",request(name),"removed",before,step(name),removed,clean) else
+            _,_,_,info = expect("recover",request(name),"stock",before,step(name),stock) end
+        check(info.recovered==name,"missing recovery acknowledgement")
+        expect("recover",request(name),"wrong_state",stock)
+        expect("recover",{confirm=name .. ":" .. string.rep("0",64)},"wrong_state",before)
+        expect("recover",request(name),"wrong_state",interrupted(name,phase,"cron aw_arp_scan unresolved\n"))
+        expect("recover",request(name),"verify_failed",before,step(name),partial)
+        expect("recover",request(name),"busy",before,step(name,"",9))
+    end
+    for _,name in ipairs({"stop-review","disable-review"}) do
+        local active=interrupted(name,"removed","unrecognized /usr/bin/mptun "..token.."\nunrecognized running\nunrecognized boot\n")
+        expect("recover",request(name),"verify_failed",active,step(name),active)
+        expect("recover",request(name),"wrong_state",partial)
+        expect("recover",request(name),"partial",active,step(name),
+            step("status","fygc removed\nunrecognized /usr/bin/mptun "..token.."\nreview only\nstate partial\n"))
+    end
+    for _,bad in ipairs({"remove:"..token,"stop-review:"..token..";ls","retry-restore:bad",
+                          "isolate-scan:"..token:upper(),"rollback-removal:"..token.."0"}) do
+        expect("recover",{confirm=bad},"invalid_args")
+    end
+    local newRemove = {confirm="remove_scan_v1"}
+    expect("remove",remove,"schedule_conflict",stock,step("remove","scan "..token.."\n",21))
+    expect("remove",newRemove,"removed",stock,step("remove"),removed,clean)
+    expect("remove",{confirm="remove_scan_v2"},"invalid_args")
+    expect("status",{},"failed",interrupted("isolate-scan","removing"))
+    local _,_,_,scan = expect("remove", newRemove,"scan_review",stock,step("remove","scan "..token.."\n",21))
+    check(scan.scan == token, "missing job digest")
+    expect("remove", remove,"schedule_conflict",stock,step("remove","scan abc\n",21))
+    expect("recover",request("isolate-scan"),"wrong_state",removed,clean)
+    for _, kind in ipairs({"retained","retired"}) do
+        local _,_,_,info = expect("status",{},"partial",
+            step("status","fygc removing\nscan backup "..kind.."\nstate partial\n"))
+        check(info.scan_backup==kind,"scan backup state")
+    end
+    expect("status",{},"failed",step("status","fygc none\nscan backup retired\nscan backup retained\nstate stock\n"))
+    expect("status",{},"failed",step("status","fygc none\nscan backup invalid\nstate stock\n"))
+    local marker = "scan isolated\n"
+    for _,rc in ipairs({3,4}) do
+        expect("recover", request("isolate-scan"), "scan_isolated", stock,
+            step("isolate-scan",marker.."check service failed\n",rc))
+        expect("recover", request("isolate-scan"), rc==4 and "refused" or "failed", stock,
+            step("isolate-scan","not "..marker,rc))
+    end
+    expect("recover",request("isolate-scan"),"verify_failed",stock,step("isolate-scan"))
+    expect("recover",request("isolate-scan"),"scan_isolated",stock,step("isolate-scan",marker),partial)
+    expect("recover",request("isolate-scan"),"removed",stock,step("isolate-scan",marker),removed,clean)
+    local startup="unrecognized /usr/bin/mptun "..token.."\nunrecognized boot\n"
+    local stopped=interrupted("finish-disable","removed",startup)
+    expect("recover",request("finish-disable"),"wrong_state",interrupted("finish-disable","removed",startup.."unrecognized running\n"))
+    expect("recover",request("finish-disable"),"wrong_state",partial)
+    expect("recover",request("finish-disable"),"verify_failed",stopped,step("finish-disable"),stopped)
+    expect("recover",request("finish-disable"),"partial",stopped,step("finish-disable"),partial)
 end
 print("Unit 4 RPC checks passed", checks)

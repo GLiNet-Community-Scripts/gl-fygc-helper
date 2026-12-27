@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C
 CDPATH=
 # Restore before downgrading. Older builds without parent-mode support reject that record.
-VERSION="1.0.5"
+VERSION="1.0.6"
 CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
 gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
 COND_PKGS="v2ray-core:/usr/bin/mptun"
@@ -41,9 +41,26 @@ exists() { [ -e "$1" ] || [ -L "$1" ]; }
 action() { printf '%s%s\n' "$PREFIX" "$*"; }
 usage_error() { usage >&2; exit 2; }
 
+ISOLATE_SCAN=0
+RECOVERY_ACTION=
 CMD=${1:-}
 case "$CMD" in
+resume-removal|retry-restore|rollback-removal)
+	[ "$#" = 1 ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ] || usage_error
+	RECOVERY_ACTION=$CMD; shift
+	case "$CMD" in
+	resume-removal) CMD=remove ;;
+	*) CMD=restore; FYGC_NO_ARCHIVE=1 ;;
+	esac ;;
+isolate-scan)
+	[ "$#" = 1 ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ] || usage_error
+	ISOLATE_SCAN=1; CMD=remove; shift ;;
 help|-h|--help) usage; exit 0 ;;
+stop-review|disable-review|finish-disable)
+	[ "$#" = 1 ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ] || usage_error
+	case "${FYGC_REVIEW:-}" in ''|*[!a-f0-9]*) usage_error ;; esac
+	[ "${#FYGC_REVIEW}" = 64 ] || usage_error
+	shift ;;
 refresh-cache|cache-release|register-local|guard-ui|watch-updates|resume-updates|scheduled|verify-package|check-update) [ "$#" = 1 ] || usage_error; shift ;;
 preferences|update|purge|prepare) [ "$#" = 2 ] || usage_error; shift ;;
 status|verify|remove|restore|reapply) shift ;;
@@ -110,7 +127,9 @@ regular() { [ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ]; }
 # components also give each saved file just one spelling in the journal.
 valid_path() {
 	case "$1" in
+	/etc/gl-fygc-disabled|/etc/gl-fygc-disabled/*) return 1 ;;
 	/|*/|*//*|*/./*|*/.|*/../*|*/..|*[[:space:][:cntrl:]]*) return 1 ;;
+	/etc/gl-fygc-scan|/etc/gl-fygc-scan/*|\
 	/etc/gl-fygc-cache|/etc/gl-fygc-cache/*|/etc/gl-fygc-updates|/etc/gl-fygc-updates.*|/etc/gl-fygc-conflicts|/etc/gl-fygc-conflicts/*|\
 	/etc/.gl-fygc-restored|/etc/.gl-fygc-restored/*|/etc/gl-fygc-helper|/etc/gl-fygc-helper/*|/rom|/rom/*|/proc/*|/sys/*|/dev/*|/overlay/*|\
 	/.fygc-synthetic-fixture|/usr/lib/opkg/*|/lib/apk/*|/etc/rc.d/*) return 1 ;;
@@ -884,7 +903,7 @@ recover_switch() {
 }
 # Released engines with identical state serialization. Extend only after checking
 # state_fields and journal_digest against each new release.
-RELEASED_STATE_WRITERS="1.0.4 1.0.3 1.0.2 1.0.1 1.0.0"
+RELEASED_STATE_WRITERS="1.0.5 1.0.4 1.0.3 1.0.2 1.0.1 1.0.0"
 # Match exact prefixes only. Before the first rename there is no published parent mode.
 # Either spelling of the initial record can be a leftover, but neither authorizes a repair.
 # Keep the candidate version and mode local to this subshell.
@@ -1242,12 +1261,120 @@ cron_owned() (
 		$3==uid && substr($1,6,1)!="w" && substr($1,9,1)!="w" {ok=1}
 		END {exit !ok}'
 )
-legacy_aw() (
+aw_source_safe() (
 	safe_file "$IMAGE$AW" && ! exists "$IMAGE$AW" || exit 1
 	cron_uid=$(id -u) || exit 1
 	cron_owned "$ROOT/etc/gl_crontabs" && cron_owned "$ROOT${AW%/*}" &&
-		cron_owned "$ROOT$AW" && [ "$(mode_of "$ROOT$AW")" = 0755 ] &&
-		aw_digest_ok "$ROOT$AW"
+		cron_owned "$ROOT$AW" && [ "$(mode_of "$ROOT$AW")" = 0755 ]
+)
+legacy_aw() (
+	aw_source_safe && aw_digest_ok "$ROOT$AW"
+)
+# Only the explicit dashboard confirmation can retire an unknown job. A
+# matching digest identifies the chosen bytes, never a trusted restore source.
+SCAN_PATH=/etc/gl-fygc-scan
+SCAN_DIR=$ROOT$SCAN_PATH
+SCAN_COPY=$SCAN_DIR/aw_arp_scan
+scan_digest() (
+	aw_source_safe && single_file "$ROOT$AW" || exit 1
+	sum=$(sha256sum <"$ROOT$AW") || exit 1
+	sum=${sum%% *}
+	case "$sum" in "$LEGACY_AW_SHA256"|*[!0-9a-f]*) exit 1 ;; esac
+	[ "${#sum}" = 64 ] || exit 1
+	printf '%s\n' "$sum"
+)
+scan_private_file() (
+	cron_uid=$(id -u) && exact_dir "$SCAN_DIR" drwx------ &&
+		single_file "$1" && cron_owned "$1" &&
+		[ "$(mode_of "$1")" = 0600 ]
+)
+scan_backup_ok() (
+	scan_private_file "$SCAN_COPY" && cmp -s "$SCAN_COPY" "$ROOT$AW"
+)
+# Only the final name denotes a complete backup. The staging name binds
+# interrupted writes to this exact task, never to a previous scan version.
+scan_copy_ready() (
+	! exists "$SCAN_DIR" && exit 0
+	exact_dir "$SCAN_DIR" drwx------ || exit 1
+	for path in "$SCAN_DIR"/* "$SCAN_DIR"/.[!.]* "$SCAN_DIR"/..?*; do
+		exists "$path" || continue
+		case "$path" in
+		"$SCAN_COPY") scan_backup_ok || exit 1 ;;
+		"$SCAN_COPY.$scan_sha.part")
+			! exists "$SCAN_COPY" && scan_private_file "$path" &&
+				[ "$(wc -c <"$path")" -le "$(wc -c <"$ROOT$AW")" ] || exit 1 ;;
+		*) exit 1 ;;
+		esac
+	done
+	exit 0
+)
+scan_report() (
+	scan_private_file "$SCAN_COPY" && [ -s "$SCAN_COPY" ] || exit 0
+	if exists "$ROOT$AW"; then
+		single_file "$ROOT$AW" && cmp -s "$SCAN_COPY" "$ROOT$AW" || exit 0
+		printf 'scan backup retained\n'
+	else
+		printf 'scan backup retired\n'
+	fi
+)
+scan_check() (
+	paths="$AW $SCAN_PATH $SCAN_PATH/aw_arp_scan $SCAN_PATH/aw_arp_scan.$scan_sha.part"
+	[ "$PHASE" = none ] && ! exists "$STATE" && ! exists "$CLEAN" &&
+		[ "$N_PACKAGES" -gt 0 ] && [ "$N_PRESENT" = "$N_PACKAGES" ] &&
+		update_idle && [ "$(scan_digest)" = "$scan_sha" ] &&
+		list_owner_is "$paths" none && list_owner_is "$paths" none "$IMAGE" &&
+		safe_dir "$IMAGE$SCAN_PATH" && ! exists "$IMAGE$SCAN_PATH" &&
+		[ -d "$PARTS" ] && safe_dir "$PARTS" || exit 1
+	# A single delimited cron job, never a setting or a continuation
+	# of a preceding fragment. Require a byte-exact live table as well.
+	[ "$(wc -c <"$ROOT$AW")" -le 4096 ] &&
+		awk 'NR!=1 || NF<6 || /[^ -~]/ {exit 1}
+			{for(i=1;i<=5;i++) if($i !~ /^[0-9*,\/-]+$/) exit 1}
+			END {if(NR!=1) exit 1}' "$ROOT$AW" || exit 1
+	for frag in "$PARTS"/*; do
+		exists "$frag" || continue
+		single_file "$frag" && awk '{print}' "$frag" | cmp -s - "$frag" || exit 1
+	done
+	stage=$(cron_state isolate) || exit 1
+	case "$stage" in
+	active) scan_copy_ready || exit 1 ;;
+	pending|parked|absent) scan_backup_ok || exit 1 ;;
+	*) exit 1 ;;
+	esac
+	printf '%s\n' "$stage"
+)
+isolate_scan() (
+	exact_dir "$ROOT/etc" drwxr-xr-x && [ "$scan_sha" = "${FYGC_SCAN_SHA256:-}" ] &&
+		stage=$(scan_check) || exit 1
+	if ! exists "$SCAN_DIR"; then
+		mkdir -m 700 "$SCAN_DIR" || exit 1
+	fi
+	if [ "$stage" = active ]; then
+		scan_copy_ready && exact_dir "$SCAN_DIR" drwx------ || exit 1
+		if ! exists "$SCAN_COPY"; then
+			tmp=$SCAN_COPY.$scan_sha.part
+			# Only a confirmed active job can replace its own private staging file.
+			if exists "$tmp"; then
+				[ "$(scan_check)" = active ] && scan_private_file "$tmp" && rm "$tmp" || exit 1
+			fi
+			(set -C; cat "$ROOT$AW" >"$tmp") && sync &&
+				scan_private_file "$tmp" && cmp -s "$tmp" "$ROOT$AW" &&
+				[ "$(scan_check)" = active ] && ! exists "$SCAN_COPY" &&
+				mv "$tmp" "$SCAN_COPY" || exit 1
+		fi
+		scan_backup_ok && sync || exit 1
+	fi
+	if [ "$stage" != absent ]; then
+		scan_backup_ok && [ "$(scan_check)" = "$stage" ] &&
+			cron_change remove "$stage" isolate &&
+			[ "$(scan_check)" = parked ] && scan_backup_ok &&
+			rm "$HELD_AW" || exit 1
+	fi
+	# A retry after unlinking the held copy still requires the private
+	# backup, complete remaining table, unchanged digest and no owners.
+	[ "$(scan_check)" = absent ] && [ "$(scan_digest)" = "$scan_sha" ] &&
+		rm "$ROOT$AW" && sync &&
+		[ "$(cron_state)" = absent ]
 )
 # Reproduce only the vendor layout. Never parse jobs as commands or print
 # their contents. The active table must match the entire input byte for byte.
@@ -1308,13 +1435,16 @@ returning_aw() (
 	! exists "$ROOT$AW" || { single_file "$ROOT$AW" && same "$ROOT$AW" "$IMAGE$AW"; }
 )
 cron_state() (
+	if [ "${1:-}" = isolate ]; then
+		[ "$(scan_digest)" = "$scan_sha" ] && [ -d "$GLTAB" ] || exit 1
+	fi
 	if ! exists "$IMAGE$AW" && ! exists "$ROOT$AW" &&
 		regular "$MAN" && grep -qxF "F$TAB$AW" "$MAN"; then
 		aw_transition || exit 1
 		echo absent; exit 0
 	fi
 	if ! exists "$IMAGE$AW" && exists "$ROOT$AW"; then
-		legacy_aw || exit 1
+		[ "${1:-}" = isolate ] || legacy_aw || exit 1
 		AW_SOURCE=$ROOT$AW
 	fi
 	[ "$MODE" = image ] || safe_dir "$GLTAB" || exit 1
@@ -1329,7 +1459,8 @@ cron_state() (
 			aw_digest_ok "$SAVED$AW" && list_owner_is "$AW" none || exit 1
 		AW_SOURCE=$SAVED$AW
 	fi
-	if ! exists "$LIVE_AW" && ! exists "$HELD_AW" && [ "${1:-}" != restore ]; then
+	if ! exists "$LIVE_AW" && ! exists "$HELD_AW" &&
+		[ "${1:-}" != restore ] && [ "${1:-}" != isolate ]; then
 		# An orphaned line is evidence of a problem, not permission to
 		# rewrite a schedule without its source fragment.
 		if exists "$TABLE" && regular "$AW_SOURCE"; then
@@ -1364,7 +1495,7 @@ cron_state() (
 	done
 	if [ -z "$job" ]; then
 		cron_matches without || exit 1
-		echo rebuild
+		if [ "${1:-}" = isolate ]; then echo absent; else echo rebuild; fi
 	elif cron_matches with; then
 		if [ "$job" = "$LIVE_AW" ]; then echo active; else echo pending; fi
 	elif [ "$job" = "$HELD_AW" ] && cron_matches without; then
@@ -1435,12 +1566,12 @@ cron_change() (
 			trap - EXIT
 			set -- restore parked
 		fi
-		[ "$(cron_state)" = "$2" ] || exit 1
+		[ "$(cron_state "${3:-}")" = "$2" ] || exit 1
 		stage=$(mktemp "$GLTAB/.fygc.XXXXXX") || exit 1
 		trap 'rm -f "$stage"' EXIT
 		mode=$(mode_of "$TABLE") && cron_render "$layout" >"$stage" &&
 			chmod "$mode" "$stage" || exit 1
-		[ "$(cron_state)" = "$2" ] && cron_matches "$layout" "$stage" &&
+		[ "$(cron_state "${3:-}")" = "$2" ] && cron_matches "$layout" "$stage" &&
 			[ "$(mode_of "$TABLE")" = "$mode" ] || exit 1
 		if [ "$2" = active ]; then mv "$LIVE_AW" "$HELD_AW" || exit 1; fi
 		# Publish by rename so crond sees the directory mtime change.
@@ -1448,7 +1579,7 @@ cron_change() (
 		mv "$stage" "$TABLE" || exit 1
 		trap - EXIT
 		if [ "$1" = restore ]; then mv "$HELD_AW" "$LIVE_AW" || exit 1; fi
-		after=$(cron_state) || exit 1
+		after=$(cron_state "${3:-}") || exit 1
 		case "$1:$after" in remove:parked|restore:active) ;; *) exit 1 ;; esac
 	fi
 	action "cron aw_arp_scan $label"
@@ -1526,7 +1657,9 @@ boot_payload_ready() (
 restore() {
 	safe_parent || die 'unsafe configuration directory permissions'
 	[ "$PHASE" != none ] || die 'restore needs a state file'
-	check_recovery
+	# Only a dashboard preview inherits the already checked journal. Every
+	# write, including a confirmed recovery, validates it from scratch.
+	if [ "$DRY" != 1 ] || [ "${1:-}" != recovery-preview ]; then check_recovery; fi
 	if [ "${FYGC_NO_ARCHIVE:-0}" = 1 ] && [ "$ARCHIVE_MPTUN" = 1 ]; then
 		printf '%s\n' 'restore now requires a private archive; check status again' >&2
 		exit 20
@@ -1552,10 +1685,11 @@ restore() {
 	fi
 	# Only the CLI can deliberately perform a partial recovery. Recheck while locked,
 	# even when an earlier dashboard status reported all sources available.
-	if [ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$DRY" = 0 ] &&
-		{ [ "$PHASE" != removed ] || [ "$RECOVERY_REVIEW" = 1 ]; }; then
-		printf 'check recovery review\n'
-		exit 13
+	if [ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$DRY" = 0 ]; then
+		case "$RECOVERY_ACTION:$PHASE:$RECOVERY_REVIEW" in
+		:removed:0|retry-restore:restoring:0|rollback-removal:removing:0) ;;
+		*) printf 'check recovery review\n'; exit 13 ;;
+		esac
 	fi
 	retired_links=$NL
 	errors=0
@@ -2203,6 +2337,8 @@ finish_check() {
 UPDATE_DIGEST=''
 APK_KEY=''
 case "$CMD" in
+stop-review|disable-review|finish-disable)
+	case "$MODE" in live) export PATH=/usr/sbin:/usr/bin:/sbin:/bin ;; fixture) ;; *) exit 4 ;; esac ;;
 status)
 	if [ "$MODE" = live ] && [ -n "$PACKAGE_DIGEST" ]; then export PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi ;;
 refresh-cache|cache-release|register-local|watch-updates|resume-updates|scheduled|preferences|update|check-update)
@@ -2288,7 +2424,7 @@ fi
 # from the first journal read until exit. Child init scripts do not inherit its descriptor.
 # Dashboard reads must not observe a half-written transaction.
 case "$CMD/$DRY/${FYGC_CORE_ONLY:-0}" in
-guard-ui/*/*|resume-updates/*/*|preferences/*/*|update/*/*|purge/*/*|prepare/*/*|remove/0/*|restore/0/*|reapply/0/*|status/0/1|verify/0/1)
+stop-review/*/*|disable-review/*/*|finish-disable/*/*|guard-ui/*/*|resume-updates/*/*|preferences/*/*|update/*/*|purge/*/*|prepare/*/*|remove/0/*|restore/0/*|reapply/0/*|status/0/1|verify/0/1)
 	safe_dir "$ROOT/etc" && [ -d "$ROOT/etc" ] || die 'unsafe configuration directory'
 	command -v flock >/dev/null 2>&1 || die 'flock unavailable'
 	# The installer can hand its lock to guard-ui or cache-release. Verify the descriptor's
@@ -2457,7 +2593,7 @@ if [ "$CMD" = reapply ]; then
 		if ! exists "$SAVED"; then mkdir "$SAVED" || die 'cannot create saved directory'; fi
 	fi
 fi
-if [ "$CMD" = restore ]; then
+if [ "$CMD" = restore ] && [ -z "$RECOVERY_ACTION" ]; then
 	[ "$DRY" = 1 ] || [ "$HAS_UCI" = 1 ] || die 'uci unavailable'
 	restore
 fi
@@ -2561,6 +2697,141 @@ target_lists() {
 unknown_program() {
 	case " $UNKNOWN " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
+# An argv match is evidence for a warning only. Never send a signal to a
+# numeric PID, call an unrecognized init script or act on a service name alone.
+# Use only procd's single, explicitly identified instance. Ignore arguments
+# after argv[0] and keep procd's reply (potentially secret) out of diagnostics.
+review_instance() (
+	reply=$(ubus -S -t 3 call service list '{"name":"mptun","verbose":true}' 9<&- 2>/dev/null) || exit 1
+	case "$reply" in *'"triggers"'*|*'"watch"'*|*'"jail"'*|*'"respawn"'*) exit 1 ;; esac
+	instances=$(printf '%s\n' "$reply" | jsonfilter -e '@.mptun.instances') || exit 1
+	instance=$(printf '%s\n' "$instances" | jsonfilter -e '@.instance1') || exit 1
+	[ "$instances" = "{ \"instance1\": $instance }" ] || exit 1
+	fields=$(printf '%s\n' "$instance" | jsonfilter -e '@.running' -e '@.pid' -e '@.command[0]') || exit 1
+	[ "$fields" = "true$NL$1$NL$ROOT/usr/bin/mptun" ]
+)
+review_start() (
+	# Only an exact kernel executable, never a deleted file or interpreter.
+	# shellcheck disable=SC3013
+	[ "/proc/$1/exe" -ef "$ROOT/usr/bin/mptun" ] &&
+		exe=$(readlink "/proc/$1/exe" && printf .) &&
+		[ "$exe" = "$ROOT/usr/bin/mptun$NL." ] || exit 1
+	awk -v pid="$1" -v fixture="$MODE" '
+		NR==1 && $1==pid && $2=="(mptun)" && ($4==1 || fixture=="fixture") &&
+			$22~/^[0-9]+$/ {print $22; ok=1}
+		END {exit (!ok || NR!=1)}' "/proc/$1/stat"
+)
+review_boot() (
+	cron_uid=$(id -u) && cron_owned "$ROOT/etc/init.d" || exit 1
+	[ "$UNKNOWN_BOOT" = 1 ] && [ "$UNKNOWN_SHUTDOWN" = 0 ] &&
+		exact_dir "$ROOT/etc/rc.d" drwxr-xr-x || exit 1
+	set -- "$ROOT"/etc/rc.d/S*mptun
+	[ "$#" = 1 ] && [ -L "$1" ] || exit 1
+	name=${1##*/}
+	target=$(readlink "$1" && printf .) || exit 1
+	target=${target%"$NL."}
+	valid_boot "$name" "$target" && [ "${name#???}" = mptun ] || exit 1
+	paths="/etc/init.d/mptun /etc/rc.d/$name"
+	list_owner_is "$paths" none && list_owner_is "$paths" none "$IMAGE" &&
+		! exists "$IMAGE/etc/rc.d/$name" && ! exists "$IMAGE/etc/init.d/mptun" || exit 1
+	if exists "$ROOT/etc/init.d/mptun"; then
+		single_file "$ROOT/etc/init.d/mptun" && cron_owned "$ROOT/etc/init.d/mptun" || exit 1
+		script=$(sha256sum <"$ROOT/etc/init.d/mptun") || exit 1
+	else script=absent; fi
+	printf '%s\t%s\t%s\n' "$name" "$target" "${script%% *}"
+)
+review_backup() (
+	dir=$ROOT/etc/gl-fygc-disabled
+	if ! exists "$dir"; then
+		[ "$1" = check ] && exit 0
+		[ "$1" = save ] || exit 1
+		mkdir -m 700 "$dir" || exit 1
+	fi
+	exact_dir "$dir" drwx------ || exit 1
+	if ! exists "$dir/startup"; then
+		[ "$1" = check ] && exit 0
+		[ "$1" = save ] || exit 1
+		(set -C; printf '%s\n' "$2" >"$dir/startup") && sync || exit 1
+	fi
+	cron_uid=$(id -u) && single_file "$dir/startup" && cron_owned "$dir/startup" &&
+		[ "$(mode_of "$dir/startup")" = 0600 ] &&
+		printf '%s\n' "$2" | cmp -s - "$dir/startup"
+)
+review_idle() (
+	rc=0
+	procd_state mptun || rc=$?
+	[ "$rc" = 1 ] || exit 1
+	scan_procs
+	case "$NL$PROCS" in *"${NL}/usr/bin/mptun "*) exit 1 ;; esac
+	exit 0
+)
+review_token() (
+	[ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$MODE" != image ] &&
+		[ "$INVALID" = 0 ] &&
+		[ "$N_PACKAGES" -gt 0 ] && [ -z "$DEPREC" ] &&
+		! exists "$CLEAN" && ! exists "$ROOT$plugin_engine.purging" &&
+		read_preferences && [ "$advisory" != repair ] && update_idle || exit 1
+	case "$PHASE" in none|removed) ;; *) exit 1 ;; esac
+	if [ "$MODE" = live ]; then package_ok || exit 1; fi
+	! exists "$ROOT/sys/class/net/mptun0" && safe_file "$ROOT/etc/config/mptun" || exit 1
+	if exists "$ROOT/etc/config/mptun"; then
+		[ "$(uc get mptun.global.enable)" = 0 ] || exit 1
+	fi
+	bin=/usr/bin/mptun
+	cron_uid=$(id -u) && unknown_program "$bin" && ! exists "$IMAGE$bin" &&
+		cron_owned "$ROOT/usr" && cron_owned "$ROOT/usr/bin" &&
+		single_file "$ROOT$bin" && cron_owned "$ROOT$bin" &&
+		list_owner_is "$bin" none && list_owner_is "$bin" none "$IMAGE" || exit 1
+	link=-
+	if [ "$1" = finish-disable ]; then
+		[ "$UNKNOWN_RUNNING" = 0 ] && safe_parent && link=$(review_boot) &&
+			review_backup required "$link" && review_idle || exit 1
+		number=-
+		start=-
+	else
+		[ "$UNKNOWN_RUNNING" = 1 ] || exit 1
+		if [ "$1" = disable-review ]; then
+			safe_parent && link=$(review_boot) && review_backup check "$link" || exit 1
+		fi
+		number=$(printf '%s' "$PROCS" | awk '$1=="/usr/bin/mptun" {print $2; n++} END {exit (n!=1)}') || exit 1
+		start=$(review_start "$number") || exit 1
+	fi
+	file=$(ls -id "$ROOT$bin") && sum=$(sha256sum <"$ROOT$bin") || exit 1
+	if [ "$1" != finish-disable ]; then
+		review_instance "$number" && [ "$(review_start "$number")" = "$start" ] || exit 1
+	fi
+	token=$(printf '%s\n' "$1" "$PHASE" "$number" "$start" "$file" "$sum" "$link" | sha256sum) || exit 1
+	printf '%s\n' "${token%% *}"
+)
+review_stop() (
+	[ "$(review_token "$CMD")" = "$FYGC_REVIEW" ] || exit 4
+	if [ "$CMD" = disable-review ]; then
+		link=$(review_boot) && review_backup save "$link" || exit 4
+	elif [ "$CMD" = finish-disable ]; then
+		link=$(review_boot) && review_backup required "$link" || exit 4
+	fi
+	# The backup can take time. Rescan and bind the exact confirmation again.
+	scan_procs
+	[ "$(review_token "$CMD")" = "$FYGC_REVIEW" ] || exit 4
+	if [ "$CMD" != finish-disable ]; then
+		ubus -S -t 3 call service delete '{"name":"mptun","instance":"instance1"}' 9<&- >/dev/null || exit 3
+		stopped mptun || exit 3
+		# procd can forget an instance before its executable exits.
+		for attempt in 0 1 2 3 4 5; do
+			scan_procs
+			case "$NL$PROCS" in
+			*"${NL}/usr/bin/mptun "*) [ "$attempt" != 5 ] && sleep 1 || exit 3 ;;
+			*) break ;;
+			esac
+		done
+	fi
+	if [ "$CMD" != stop-review ]; then
+		path=$ROOT/etc/rc.d/${link%%"$TAB"*}
+		review_idle && update_idle && safe_parent && [ "$(review_boot)" = "$link" ] &&
+			review_backup required "$link" && rm "$path" && sync && ! exists "$path" || exit 3
+	fi
+	exit 0
+)
 # Only these fixed paths may reach the dashboard. Never follow a link, read a
 # special file, or print a config value. A digest identifies bytes, not intent.
 report_unknown() (
@@ -2929,6 +3200,8 @@ purge() (
 	read_preferences && [ "$advisory" != repair ] || purge_refuse preferences
 	cache_safe || purge_refuse cache
 	action "purge FYGC only, cloud state $current"
+	if exists "$SCAN_DIR"; then action "keep private scan backup in /etc/gl-fygc-scan/"; fi
+	if exists "$ROOT/etc/gl-fygc-disabled"; then action "keep startup link backup in /etc/gl-fygc-disabled/"; fi
 	if exists "$CACHE"; then action 'remove offline installer cache'; fi
 	if [ "$update_mode" != manual ]; then action 'stop FYGC update checks and remove preferences'; fi
 	if [ "$current" = removed ]; then
@@ -3207,6 +3480,7 @@ END
 )
 
 collect
+case "$CMD" in stop-review|disable-review|finish-disable) review_stop; exit $? ;; esac
 if [ "$CMD" = preferences ]; then set_preferences; exit $?; fi
 if [ "$CMD" = update ]; then
 	if [ "$offline" = 1 ]; then
@@ -3265,11 +3539,13 @@ if [ "$HAS_UCI" = 1 ]; then
 		if [ "$CVAL" = GoodPAS ]; then HW=goodpas; else HW=other; fi
 	fi
 fi
-case "$CMD" in
-verify) [ "$INVALID" = 0 ] || exit 3; verify_final; exit $? ;;
-status)
+report_status() {
 	[ "$INVALID" = 0 ] || exit 3
 	printf 'gl-fygc-helper %s\nroot %s %s\nfirmware %s\npackage-manager %s\n' "$VERSION" "${ROOT:-/}" "$MODE" "$FW" "$PM"
+	# Report only the product identifier, never a hostname or serial.
+	if [ "$MODE" = live ] && [ ! -L /tmp/sysinfo ] && [ ! -L /tmp/sysinfo/model ] && [ -f /tmp/sysinfo/model ]; then
+		awk 'NR==1 {if ($1=="GL.iNet" && $2 ~ /^GL-[A-Z]+[0-9]+[A-Z]*$/ && length($2)<=20) print "model", $2; exit}' /tmp/sysinfo/model
+	fi
 	while read -r line; do [ -z "$line" ] || printf 'pkg %s\n' "$line"; done <<END
 $PKGREC
 END
@@ -3299,6 +3575,14 @@ END
 	else aggregate=partial; fi
 	if [ -n "$UNKNOWN" ]; then
 		report_unknown
+		if [ "$UNKNOWN_RUNNING" = 1 ]; then
+			for option in stop-review disable-review; do
+				if token=$(review_token "$option" 2>/dev/null); then printf 'can %s %s\n' "$option" "$token"; fi
+			done
+		elif [ "$UNKNOWN_BOOT" = 1 ] && exists "$ROOT/etc/gl-fygc-disabled/startup" &&
+			token=$(review_token finish-disable 2>/dev/null); then
+			printf 'can finish-disable %s\n' "$token"
+		fi
 		# Only a sealed, recoverable removal and a fresh verification can
 		# distinguish leftover files alone from a second, unrelated problem.
 		if [ "$PHASE" = removed ] && [ -n "$OLD_DIGEST" ] && [ "$MODE" != image ] &&
@@ -3318,6 +3602,14 @@ END
 			fi ;;
 		esac
 	fi
+	if [ "${FYGC_CORE_ONLY:-0}" = 1 ]; then
+		case "$PHASE" in
+		removing|restoring)
+			aggregate=partial
+			recovery_choices 2>/dev/null || : ;;
+		esac
+	fi
+	if exists "$SCAN_DIR"; then scan_report; fi
 	if exists "$CONFLICTS"; then printf 'archive present\n'; fi
 	if [ "$aggregate" = stock ] && preparable_parent; then printf 'preparation required\n'; fi
 	if [ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$PHASE" = removed ] && [ "$aggregate" = removed ]; then
@@ -3333,8 +3625,8 @@ END
 		fi
 	fi
 	offline_status || die 'cannot check native registration'
-	printf 'state %s\n' "$aggregate"; exit 0 ;;
-esac
+	printf 'state %s\n' "$aggregate"; exit 0
+}
 
 if [ "$CMD" = reapply ]; then
 	[ "$INVALID" = 0 ] || exit 3
@@ -3373,8 +3665,10 @@ confirm() {
 }
 if [ "$PHASE" = restoring ]; then bad 'restore in progress'; fi
 if [ "$PHASE" != none ] && [ "$CMD" != reapply ]; then
-	validate_manifest
-	check_digest
+	if [ "$DRY" != 1 ] || [ "${1:-}" != recovery-preview ]; then
+		validate_manifest
+		check_digest
+	fi
 	# A retry must not turn an unauthenticated startup copy into a trusted
 	# backup. Check the manifest even when the live file is already absent.
 	if [ -z "$OLD_DIGEST" ]; then
@@ -3482,7 +3776,9 @@ for svc in $SVCS; do
 		if [ "$svc" = mptun ] && [ -n "$UNKNOWN" ]; then refuse runtime "$svc"
 		else regular "$ROOT/etc/init.d/$svc" || refuse runtime "$svc"; fi ;;
 	1) ;;
-	3) transient=1; printf 'check runtime unavailable %s\n' "$svc" ;;
+	3)
+		if [ "$DRY" = 1 ] && [ "${1:-}" = recovery-preview ]; then exit 11; fi
+		transient=1; printf 'check runtime unavailable %s\n' "$svc" ;;
 	*) refuse runtime "$svc" ;;
 	esac
 done
@@ -3495,14 +3791,33 @@ preflight_unavailable() {
 	exit 4
 }
 [ "$transient" != 1 ] || preflight_unavailable
-cron_before=$(cron_state) || schedule_error
+scan_pending=0
+if cron_before=$(cron_state); then
+	[ "$ISOLATE_SCAN" = 0 ] || schedule_error
+else
+	[ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$DRY" = 0 ] &&
+		{ [ "$CMD" = remove ] || [ "$CMD" = prepare ]; } &&
+		scan_sha=$(scan_digest) && scan_check >/dev/null || schedule_error
+	if [ "$CMD" = remove ]; then
+		exact_dir "$ROOT/etc" drwxr-xr-x || schedule_error
+		if [ "$ISOLATE_SCAN" = 0 ]; then
+			printf 'scan %s\n' "$scan_sha"
+			exit 21
+		fi
+		[ "$scan_sha" = "${FYGC_SCAN_SHA256:-}" ] || schedule_error
+	fi
+	scan_pending=1
+fi
 legacy_job=0
 returned_job=0
 if exists "$IMAGE$AW" && regular "$MAN" && grep -qxF "X$TAB$AW" "$MAN"; then
 	returning_aw || schedule_error
 	returned_job=1
 fi
-if ! exists "$IMAGE$AW" && exists "$ROOT$AW"; then
+if [ "$scan_pending" = 1 ]; then
+	# Preparation only tightens /etc. Removal needs separate scan consent.
+	cron_before=absent
+elif ! exists "$IMAGE$AW" && exists "$ROOT$AW"; then
 	legacy_aw || schedule_error
 	list_owner_is "$AW" none || schedule_error
 	case "$cron_before" in
@@ -3533,6 +3848,9 @@ elif [ "$cron_before" = active ] || [ "$cron_before" = pending ]; then
 	fi
 fi
 recover_temps check || die 'unresolved journal temporary'
+# The remainder renders a detailed CLI plan and queries every service a
+# second time. Status only needs the preflight decision, never that plan.
+if [ "$DRY" = 1 ] && [ "${1:-}" = recovery-preview ]; then exit 0; fi
 if [ "$CMD" = prepare ]; then
 	[ "$N_PACKAGES" -gt 0 ] && [ "$N_PRESENT" = "$N_PACKAGES" ] || die 'stock installation required'
 	(
@@ -3716,6 +4034,10 @@ hide_file() {
 	[ "${3:-}" != stage ] || return 0
 	[ "$DRY" = 1 ] || rm -f "$ROOT$p" || die "cannot hide $p"
 }
+if [ "$ISOLATE_SCAN" = 1 ]; then
+	[ "$scan_pending" = 1 ] && isolate_scan || die 'cannot isolate AstroWarp schedule'
+	printf 'scan isolated\n'
+fi
 write_state removing
 for path in $UNKNOWN; do action "keep unrecognized $path"; done
 DEFAULTS=$NL
@@ -3862,8 +4184,130 @@ else
 	return 1
 fi
 }
-if [ "$CMD" = reapply ]; then
-	remove >&2 && printf 'reapplied\n'
-else
+# An interruption can precede the first seal. Accept only a complete, private
+# journal for this firmware, with no duplicate backups or unlisted payloads.
+# Never make an unsealed script trusted just because the retry would seal it.
+# Share this pass only within a single locked status read. A request to
+# recover always starts again with its own lock and its own journal read.
+recovery_choices() (
+	case "${1:-}:$PHASE" in
+	:removing) choices='resume-removal rollback-removal' ;;
+	:restoring) choices=retry-restore ;;
+	resume-removal:removing|rollback-removal:removing|retry-restore:restoring) choices=$1 ;;
+	*) exit 1 ;;
+	esac
+	[ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$MODE" != image ] &&
+		[ "$OLD_ENGINE" = "$VERSION" ] && [ "$OLD_FW" = "$FW" ] &&
+		[ "$INVALID" = 0 ] && [ "$HAS_UCI" = 1 ] && [ "$N_PACKAGES" -gt 0 ] &&
+		[ "$BOUND:$MESH:$HW" = no:off:other ] && [ -z "$UNKNOWN$DEPREC" ] &&
+		! exists "$CLEAN" && ! exists "$ROOT$plugin_engine.purging" &&
+		safe_parent && read_preferences && [ "$advisory" != repair ] && update_idle || exit 1
+	if [ "$MODE" = live ]; then
+		package_ok && native_count=$(registration_count) || exit 1
+		case "$PM:$native_count" in opkg:0|opkg:1|apk:1) ;; *) exit 1 ;; esac
+	fi
+	check_archive retry
+	check_recovery >/dev/null
+	[ "$ARCHIVE_MPTUN:$RECOVERY_REVIEW" = 0:0 ] || exit 1
+	recorded=$NL
+	while IFS="$TAB" read -r kind path extra; do
+		case "$kind" in
+		B) target_lists "/etc/init.d/${path#???}" || exit 1; continue ;;
+		X) for allowed in $EXTRA_PATHS; do [ "$allowed" != "$path" ] || continue 2; done; exit 1 ;;
+		F|U|C) target_lists "$path" || exit 1 ;;
+		*) exit 1 ;;
+		esac
+		case "$kind:$path" in
+		C:/etc/config/gl-cloud|C:/etc/config/rtty|C:/etc/config/mptun|C:/etc/config/gl_s2s) ;;
+		*:/etc/config/*) exit 1 ;;
+		C:*) [ -n "$OLD_DIGEST" ] || saved_matches_image "$path" || exit 1 ;;
+		esac
+		case "$kind" in C|F) recorded="$recorded$path$NL" ;; esac
+	done <"$MAN"
+	# Do not consume the only recovery record for a partially missing
+	# installation. First-boot scripts can already be absent on stock devices.
+	while IFS= read -r path; do
+		case "$path" in ''|/etc/uci-defaults/*) continue ;; esac
+		if ! exists "$ROOT$path"; then
+			case "$recorded" in *"$NL$path$NL"*) ;; *) exit 1 ;; esac
+		fi
+	done <<END
+$FILES
+END
+	for cfg in "$ROOT/etc/config/gl-cloud" "$SAVED/etc/config/gl-cloud"; do
+		exists "$cfg" || continue
+		single_file "$cfg" || exit 1
+		grep -qi bindtime "$cfg"
+		[ "$?" = 1 ] || exit 1
+	done
+	for key in $CORE_SWITCHES; do
+		path=/etc/config/${key%%.*}
+		if exists "$SAVED$path"; then
+			value=$(uci -q -c "$SAVED/etc/config" get "$key") && [ "$value" = 0 ] || exit 1
+		fi
+	done
+	if [ "$#" != 0 ]; then
+		recovery_token "$1"
+		exit $?
+	fi
+	# check_recovery already computed and compared a sealed digest.
+	digest=$OLD_DIGEST
+	if [ -z "$digest" ]; then
+		digest=$(journal_digest "$PHASE" "$OLD_ENGINE" "$OLD_FW" "$OLD_OPTIONS") || exit 1
+	fi
+	for option in $choices; do
+		if token=$(recovery_token "$option" recovery-preview); then printf 'can %s %s\n' "$option" "$token"; fi
+	done
+)
+# shellcheck disable=SC2030
+recovery_token() (
+	case "$1" in
+	resume-removal)
+		CMD=remove
+		for entry in "$STATE"/pending*; do ! exists "$entry" || exit 1; done ;;
+	rollback-removal|retry-restore)
+		CMD=restore
+		[ -s "$MAN" ] && [ -z "$PROCS" ] || exit 1
+		for key in $CORE_SWITCHES; do
+			path=/etc/config/${key%%.*}
+			if exists "$ROOT$path"; then
+				single_file "$ROOT$path" && value=$(uc get "$key") && [ "$value" = 0 ] || exit 1
+			fi
+		done ;;
+	*) exit 1 ;;
+	esac
+	(
+		DRY=1; PREFIX='WOULD '
+		case "$CMD" in
+		remove) remove "${2:-}" ;;
+		restore) restore "${2:-}" ;;
+		esac
+	) >/dev/null || exit 1
+	if [ "$#" = 1 ]; then
+		# Recheck the digest after the full action preflight.
+		digest=$(journal_digest "$PHASE" "$OLD_ENGINE" "$OLD_FW" "$OLD_OPTIONS") || exit 1
+	fi
+	identity=$(ls -id "$STATE/state") &&
+		sum=$(printf '%s\n' "$1" "$digest" "$identity" "$FILES" "$PKGREC" "$BOOT" | sha256sum) || exit 1
+	hash=${sum%% *}
+	case "$hash" in *[!0-9a-f]*) exit 1 ;; esac
+	[ "${#hash}" = 64 ] && printf '%s\n' "$hash"
+)
+# CMD and DRY above are confined to the recovery_token preview.
+# shellcheck disable=SC2031
+dispatch() {
+	case "$CMD" in
+	verify) [ "$INVALID" = 0 ] || exit 3; verify_final; exit $? ;;
+	status) report_status ;;
+	reapply) remove >&2 && printf 'reapplied\n'; return ;;
+	esac
+	if [ -n "$RECOVERY_ACTION" ]; then
+		expected=$(recovery_choices "$RECOVERY_ACTION") && [ -n "$expected" ] &&
+			[ "$expected" = "${FYGC_REVIEW:-}" ] || exit 13
+		if [ "$CMD" = restore ]; then restore; fi
+	elif [ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$CMD" = remove ] && [ "$DRY" = 0 ] && [ "$PHASE" != none ]; then
+		exit 13
+	fi
 	remove
-fi
+}
+dispatch
