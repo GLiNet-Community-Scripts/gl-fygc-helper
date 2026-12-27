@@ -32,6 +32,21 @@ for pm in opkg apk; do
 	cmp "$work/before" "$work/after"
 	"$@" src/scripts/gl-fygc-helper status >"$work/restored"
 	! grep -q 'gl_ddns stop' "$FYGC_ROOT/tmp/fygc-calls" 2>/dev/null || exit 1
+	# Feed the real partial-removal output to the RPC parser. The unknown
+	# file must survive unchanged even when the other components are gone.
+	case "$pm" in apk) lists=lib/apk/packages ;; opkg) lists=usr/lib/opkg/info ;; esac
+	sed -i '\|^/usr/bin/mptun$|d' "$FYGC_ROOT/$lists/mptun-core.list"
+	sum=$(sha256sum <"$FYGC_ROOT/usr/bin/mptun")
+	"$@" src/scripts/gl-fygc-helper status >"$work/unknown"
+	rc=0
+	"$@" src/scripts/gl-fygc-helper remove >"$work/partial-result" || rc=$?
+	[ "$rc" = 19 ]
+	[ ! -e "$FYGC_ROOT/usr/bin/gl-cloud" ]
+	[ "$sum" = "$(sha256sum <"$FYGC_ROOT/usr/bin/mptun")" ]
+	"$@" src/scripts/gl-fygc-helper status >"$work/partial"
+	grep -qxF "unrecognized /usr/bin/mptun ${sum%% *}" "$work/partial"
+	check_ddns >"$work/after"
+	cmp "$work/before" "$work/after"
 	FYGC_CONTRACT="$work" texlua tests/unit4-rpc.lua
 	echo "$pm $* helper contract and enabled DDNS passed"
 done

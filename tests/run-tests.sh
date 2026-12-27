@@ -351,6 +351,15 @@ predicted() {
 	sed '/^verify /,$d; /^proc /d; s/ rc=[0-9]*$//' "$2" >"$TMP/done"
 	cmp -s "$TMP/proposed" "$TMP/done"; check "$pm $v ordered preview actions" $?
 }
+preview_review() {
+	snap "$t" >"$TMP/before"
+	run remove --yes --dry-run; want 0 preview
+	line "WOULD keep unrecognized $1"
+	line 'WOULD stop mptun skipped unrecognized'
+	line 'WOULD state partial (unrecognized files kept for review)'
+	! has "$out" 'WOULD state removed'; check "$pm $v preview does not promise complete removal" $?
+	snapshot_check 'preview with unrecognized files'
+}
 # Build the expected tree with disabled configs and the effects of successful stops.
 expected_roundtrip() {
 	expect=$TMP/expected-$pm-$v-core
@@ -583,12 +592,70 @@ for pm in $PMS; do
 		half-removed) half=$(wc -l <"$st/manifest") ;;
 		v2ray-mptun) line 'pkg v2ray-core present 3/3' ;;
 		v2ray-other) ! grep -Eq 'v2ray-core|/usr/bin/v2ray' "$out"; check "$pm unrelated v2ray omitted" $? ;;
-		stray) run verify; line 'FOUND file /usr/bin/mptun' ;;
+		stray)
+			hash=$(sha256sum <"$t/usr/bin/mptun")
+			run verify; want 1 verify; line "unrecognized /usr/bin/mptun ${hash%% *}"
+			preview_review /usr/bin/mptun ;;
 		changed-etc) cp -p "$t/etc/init.d/rtty" "$TMP/orig-init"; cp -p "$t/etc/uci-defaults/50_rtty" "$TMP/orig-first" ;;
 		extra) active_service gl-cloud; cp -Rp "$t/etc/mptun" "$TMP/extra-$pm"; run verify; line 'FOUND extra /etc/mptun/mp_token' ;;
 		esac
 		run remove --yes
-		if [ "$v" = stray ]; then want 1 remove; line 'FOUND file /usr/bin/mptun'; continue; fi
+		if [ "$v" = stray ]; then
+			want 19 remove
+			line "unrecognized /usr/bin/mptun ${hash%% *}"
+			# This fixture has a startup link but no mptun init script.
+			line 'unrecognized boot'
+			[ -L "$t/etc/rc.d/S89mptun" ] && [ ! -e "$t/etc/init.d/mptun" ] &&
+				! grep -q 'All targeted cloud components were removed' "$out"
+			check "$pm dangling startup link is reported" $?
+			run status; want 0 status; line 'unrecognized boot'
+			! has "$out" 'review only'; check "$pm startup link prevents reassurance" $?
+			mv "$t/etc/rc.d/S89mptun" "$t/etc/rc.d/K89mptun"
+			run remove --yes; want 19 remove; line 'unrecognized shutdown'
+			[ -L "$t/etc/rc.d/K89mptun" ] && ! grep -q 'All targeted cloud components were removed' "$out"
+			check "$pm dangling shutdown link is reported" $?
+			run status; want 0 status; line 'unrecognized shutdown'
+			! has "$out" 'review only' && ! has "$out" 'unrecognized boot'
+			check "$pm shutdown link prevents reassurance without implying startup" $?
+			rm "$t/etc/rc.d/K89mptun"
+			run remove --yes; want 19 remove
+			line 'All targeted cloud components were removed. FYGC left the unrecognized files in place for review.'
+			[ ! -e "$t/usr/bin/gl-cloud" ] && [ "$hash" = "$(sha256sum <"$t/usr/bin/mptun")" ]
+			check "$pm removed cloud and preserved unknown program" $?
+			run status; want 0 status; line 'state partial'; line "unrecognized /usr/bin/mptun ${hash%% *}"
+			line 'review only'
+			active_service gl-cloud
+			run status; want 0 status; line 'state partial'
+			! has "$out" 'review only'; check "$pm active service blocks review-only status" $?
+			rm "$t/tmp/procd-gl-cloud"
+			cp -p "$st/state" "$TMP/sealed"
+			sed -i 's/^sha256=.*/sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$st/state"
+			run status; want 0 status; line 'state partial'
+			! has "$out" 'review only'; check "$pm invalid seal blocks review-only status" $?
+			cp -p "$TMP/sealed" "$st/state"
+			run verify; want 1 verify
+			! grep -q 'All targeted cloud components were removed' "$out"
+			check "$pm verification does not claim successful removal" $?
+			# The verified subset retains boot protection even before manual review.
+			grep -qx 'phase=removed' "$st/state" && grep -q '^sha256=' "$st/state"
+			check "$pm sealed verified subset" $?
+			cp -p "$t/rom/usr/bin/gl-cloud" "$t/usr/bin/gl-cloud"
+			run status; want 0 status; line 'state partial'
+			! has "$out" 'review only'; check "$pm returning cloud blocks review-only status" $?
+			run reapply; want 19 reapply
+			[ ! -e "$t/usr/bin/gl-cloud" ] && [ "$hash" = "$(sha256sum <"$t/usr/bin/mptun")" ]
+			check "$pm reapply removed returning cloud and preserved unknown program" $?
+			run remove --yes; want 19 remove
+			inode=$(stat -c '%i' "$st/state")
+			run reapply; want 19 reapply
+			[ "$(stat -c '%i' "$st/state")" = "$inode" ]
+			check "$pm warning alone did not rewrite sealed state" $?
+			run status; want 0 status; line 'state partial'
+			rm "$t/usr/bin/mptun"
+			run reapply; want 0 reapply
+			run verify; want 0 verify
+			continue
+		fi
 		want 0 remove
 		case "$v" in
 		v2ray-mptun) [ ! -e "$t/usr/bin/mptun" ]; check "$pm conditional program removed" $? ;;
@@ -647,6 +714,43 @@ for pm in $PMS; do
 		half-removed|half-restored) run status; line 'state stock'; line 'firstboot 2/2' ;;
 		esac
 	done
+	# An interrupted journal cannot authenticate an edited startup script.
+	newtree changed-etc unsealed-init; run remove --yes; want 0 remove
+	sed -i '/^sha256=/d; /^format=/d; s/^phase=removed/phase=removing/' "$st/state"
+	printf '# changed again\n' >>"$st/saved/etc/init.d/rtty"
+	snap "$t" >"$TMP/before"
+	run restore --dry-run; want 1 preview; line 'WOULD bootlink S99rtty skipped unverified'
+	run restore; want 1 restore; line 'bootlink S99rtty skipped unverified'
+	run remove --yes; want 4 retry; line 'check unsealed refuse /etc/init.d/rtty'
+	snapshot_check 'unsealed startup script refused before writes'
+	cat "$t/rom/etc/init.d/rtty" >"$st/saved/etc/init.d/rtty"
+	run remove --yes; want 4 'unsealed mode differs'
+	sed -i '/rtty$/s/^0751/0755/' "$st/modes"
+	run remove --yes; want 0 'firmware init and mode accepted'
+	grep -q '^sha256=' "$st/state"; check "$pm verified retry sealed" $?
+
+	# A supporting file can fail after preflight. Defer all links until retry.
+	newtree stock module-conflict
+	case "$pm" in apk) lists=lib/apk/packages ;; opkg) lists=usr/lib/opkg/info ;; esac
+	module=/usr/local/lib/lua/5.3/gl/cloud.so
+	for tree in "$t" "$t/rom"; do
+		mkdir -p "$tree${module%/*}"
+		echo synthetic >"$tree$module"
+		echo "$module" >>"$tree/$lists/gl-sdk4-cloud.list"
+	done
+	run remove --yes; want 0 remove
+	echo changed >"$t$module"
+	snap "$t" >"$TMP/before"
+	run restore --dry-run; want 1 preview; line 'WOULD bootlink S99gl-cloud deferred'
+	snapshot_check 'module conflict preview'
+	run restore; want 1 restore; line 'bootlink S99gl-cloud deferred'
+	[ ! -L "$t/etc/rc.d/S99gl-cloud" ] && [ ! -L "$t/etc/rc.d/S99rtty" ] &&
+		has "$st/state" phase=restoring && has "$t$module" changed
+	check "$pm no links after supporting file conflict" $?
+	rm "$t$module"; run restore; want 0 retry
+	[ -L "$t/etc/rc.d/S99gl-cloud" ] && [ -L "$t/etc/rc.d/S99rtty" ]
+	check "$pm retry restores links" $?
+
 	# Keep a second tree's private state throughout corruption/recovery exercises.
 	newtree stock guard; run remove --yes; want 0 remove; guard=$st; snap "$guard" >"$TMP/guard"
 	newtree extra conflicts; run remove --yes; want 0 remove
@@ -682,7 +786,7 @@ for pm in $PMS; do
 	snap "$t" >"$TMP/before"; run remove --yes; want 3 'unsafe boot target'; snapshot_check 'unsafe boot target'
 	newtree stock missing-image; run remove --yes; want 0 remove
 	rm "$t/rom/usr/sbin/rtty"
-	run restore; want 1 'missing image'; line 'put /usr/sbin/rtty missing-in-image'
+	run restore; want 1 'missing image'; line 'bootlink S99rtty skipped unverified'
 	[ -f "$st/manifest" ]; check "$pm missing image retains journal" $?
 	newtree stock failures
 	mkdir -p "$TMP/fault-$pm"
@@ -755,7 +859,7 @@ CHANGE
 	for file in /usr/bin/gl-cloud /etc/uci-defaults/50_rtty; do
 		cp -p "$t/rom$file" "$t$file"; chmod 700 "$t$file"
 	done
-	run restore; want 1 'present file mode conflicts'; line 'restore incomplete 2'
+	run restore; want 1 'present file mode conflicts'; line 'bootlink S99gl-cloud skipped unverified'; line 'restore incomplete 1'
 	for file in /usr/bin/gl-cloud /etc/uci-defaults/50_rtty; do
 		[ -f "$st/manifest" ] && [ "$(stat -c %a "$t$file")" = 700 ]
 		check "$pm present mode conflict retained $file" $?
@@ -1026,6 +1130,79 @@ mkdir -p "$TMP/bin"
 ln -s "$(command -v sh)" "$TMP/bin/eco"
 ln -s "$(command -v sh)" "$TMP/bin/notlisted"
 for pm in $PMS; do
+	# Never let an unrecognized init script exempt a recognized daemon.
+	# Only synthetic sleep processes under this fixture root are used here.
+	newtree v2ray-mptun mixed
+	case "$pm" in apk) lists=lib/apk/packages ;; opkg) lists=usr/lib/opkg/info ;; esac
+	sed -i '\|^/etc/init.d/mptun$|d' "$t/$lists/v2ray-core.list"
+	cp -p "$(command -v sleep)" "$t/usr/bin/mptun"
+	cp -p "$t/usr/bin/mptun" "$t/rom/usr/bin/mptun"
+	"$t/usr/bin/mptun" 30 & pids=$!
+	snap "$t" >"$TMP/before"
+	run verify; want 1 verify; line "FOUND proc /usr/bin/mptun pid=$pids"
+	run remove --yes; want 4 remove; line 'check runtime refuse mptun'
+	snapshot_check 'active mptun, unlisted init'
+	kill -0 "$pids"; check "$pm active daemon untouched on refusal" $?
+	cleanup; pids=
+	mkdir -p "$t/sys/class/net/mptun0"
+	run remove --yes; want 4 remove; line 'check runtime refuse mptun'
+	rmdir "$t/sys/class/net/mptun0"
+	active_service mptun
+	run remove --yes; want 4 remove; line 'check runtime refuse mptun'
+	rm "$t/tmp/procd-mptun"
+	preview_review /etc/init.d/mptun
+	line 'WOULD bootlink S89mptun kept'
+	run remove --yes; want 19 remove
+	[ -f "$t/etc/init.d/mptun" ] && [ ! -e "$t/usr/bin/mptun" ] && [ ! -e "$t/tmp/fygc-calls" ]
+	check "$pm idle listed binary removed without executing unlisted script" $?
+	line 'unrecognized boot'
+	! grep -q 'All targeted cloud components were removed' "$out"; check "$pm no reassurance for enabled unknown startup" $?
+	run status; want 0 status; line 'state partial'; line 'unrecognized boot'
+	! has "$out" 'review only' && ! has "$out" 'unrecognized running'
+	check "$pm enabled startup is not an idle file or a running process" $?
+	mv "$t/etc/rc.d/S89mptun" "$t/etc/rc.d/K89mptun"
+	run status; want 0 status; line 'state partial'; line 'unrecognized shutdown'
+	! has "$out" 'review only' && ! has "$out" 'unrecognized boot'; check "$pm shutdown link alone does not imply startup" $?
+	run remove --yes; want 19 remove; line 'unrecognized shutdown'
+	line 'state partial (unrecognized files kept for review)'
+	! has "$out" 'state removed' && has "$st/state" phase=removed
+	check "$pm protected journal without false CLI success" $?
+	[ -L "$t/etc/rc.d/K89mptun" ] && ! grep -q 'All targeted cloud components were removed' "$out"
+	check "$pm shutdown hook retained without reassurance" $?
+	ln -sfn ../init.d/gl-cloud "$t/etc/rc.d/S89mptun"
+	run status; want 0 status; line 'state partial'
+	! has "$out" 'review only' && ! has "$out" 'unrecognized boot'
+	check "$pm redirected boot link blocks review-only status without claiming a known target" $?
+
+	# Conversely, an unlisted program must survive, even if the init is listed.
+	newtree stock unlisted-running
+	sed -i '\|^/usr/bin/mptun$|d' "$t/$lists/mptun-core.list"
+	cp -p "$(command -v sleep)" "$t/usr/bin/mptun"
+	"$t/usr/bin/mptun" 30 & pids=$!
+	run status; line "proc /usr/bin/mptun pid=$pids"; line 'unrecognized boot'
+	run remove --yes; want 19 remove
+	kill -0 "$pids" && [ -f "$t/usr/bin/mptun" ] && [ ! -e "$t/etc/init.d/mptun" ] &&
+		[ ! -e "$t/tmp/fygc-calls" ] && [ ! -e "$t/usr/bin/gl-cloud" ]
+	check "$pm unknown running binary untouched and listed components removed" $?
+	line 'unrecognized running'
+	! grep -q 'All targeted cloud components were removed' "$out"; check "$pm no reassurance for active unknown binary" $?
+	run status; want 0 status; line 'state partial'; line 'unrecognized running'
+	! has "$out" 'review only' && ! has "$out" 'unrecognized boot'
+	check "$pm unknown process without startup blocks review-only status" $?
+	cleanup; pids=
+	run status; want 0 status; line 'review only'
+	! has "$out" 'unrecognized running'; check "$pm stopped unknown process clears activity" $?
+
+	newtree stock unlisted-both
+	sed -i '\|^/usr/bin/mptun$|d; \|^/etc/init.d/mptun$|d' "$t/$lists/mptun-core.list"
+	cp -p "$(command -v sleep)" "$t/usr/bin/mptun"
+	"$t/usr/bin/mptun" 30 & pids=$!
+	run remove --yes; want 19 remove
+	run status; want 0 status; line 'state partial'; line 'unrecognized boot'; line 'unrecognized running'
+	! has "$out" 'review only' && kill -0 "$pids" && [ -L "$t/etc/rc.d/S89mptun" ] && [ ! -e "$t/usr/bin/gl-cloud" ]
+	check "$pm both unknown startup and running process preserved and reported" $?
+	cleanup; pids=
+
 	newtree stock processes
 	cat >"$t/usr/bin/gl-cloud" <<'SCRIPT'
 #!/bin/sh

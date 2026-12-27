@@ -80,10 +80,10 @@ for pm in ("opkg", "apk"):
         [ "${FAIL_RELOAD:-}" != 1 ] && [ "${FAULT:-}" != reload ] ;;
     'opkg --noaction remove gl-fygc-helper') return 0 ;;
     'apk --no-network info -L gl-fygc-helper')
-        echo 'gl-fygc-helper-1.0.4-r1 contains:'
+        echo 'gl-fygc-helper-1.0.5-r1 contains:'
         sed 's|^/||' "$LISTDIR/gl-fygc-helper.list" ;;
     'apk --no-network --simulate del gl-fygc-helper')
-        echo '(1/1) Purging gl-fygc-helper (1.0.4-r1)'
+        echo '(1/1) Purging gl-fygc-helper (1.0.5-r1)'
         if [ "${EXTRA:-}" = 1 ]; then echo '(2/2) Purging unrelated (1)'; fi ;;
     'apk --no-network del gl-fygc-helper'|'opkg remove gl-fygc-helper')
         if [ "${INTERRUPT:-}" = registered ]; then
@@ -180,6 +180,27 @@ for pm in ("opkg", "apk"):
         env["FYGC_CORE_ONLY"] = "1"
         assert b"purge supported\n" in run(0, "status")
         if phase == "removed":
+            # The archived configuration will never overwrite a foreign
+            # owner's settings. Removal of FYGC must preserve the journal.
+            lists = base / ("usr/lib/opkg/info" if pm == "opkg" else "lib/apk/packages")
+            unknown = lists / "unknown.list"
+            unknown.symlink_to("missing")
+            try:
+                assert b"recovery review\n" in run(0, "status")
+                run(4, *apply)
+                run(13, "restore")
+            finally:
+                unknown.unlink()
+            assert baseline == snapshot(base)
+            owner = lists / "mptun-core.list"
+            content = owner.read_bytes()
+            owner.write_bytes(content.replace(b"/etc/config/mptun\n", b""))
+            try:
+                assert b"recovery review\n" not in run(0, "status")
+                assert b"keep private recovery data" in run(0, "purge", "--dry-run")
+            finally:
+                owner.write_bytes(content)
+            assert baseline == snapshot(base)
             required = base / "rom/usr/sbin/rtty"
             held = required.with_suffix(".held")
             required.rename(held)
@@ -306,7 +327,7 @@ for pm in ("opkg", "apk"):
             env["FYGC_ROOT"] = str(base)
             script = base / engine
             pref = base / "etc/gl-fygc-updates"
-            pref.write_text("FYGC1 manual 1.0.4 1800000000 repair 1800000000\n")
+            pref.write_text("FYGC1 manual 1.0.5 1800000000 repair 1800000000\n")
             pref.chmod(0o600)
             env["FYGC_CORE_ONLY"] = "0"
             before = snapshot(base)
