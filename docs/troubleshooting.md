@@ -1,218 +1,383 @@
 # FYGC troubleshooting
 
-Select the code in FYGC Helper to open its explanation. Connect locally before changing cloud services. If a change might still be running, wait and select **Check status** before repeating it.
+Select the **Troubleshooting** link next to your error code in FYGC Helper to jump to the matching code below.
+If you see **Manage GoodCloud**, select it to open the full controls. Connect to the router by Wi-Fi or Ethernet
+before changing cloud services. **Check status** reads the current state without repeating an action.
 
-For help from RemoteToHome, open **Need help with FYGC?**, review the details and use [FYGC issues on GitHub](https://github.com/RemoteToHome-io/gl-fygc-helper/issues). Include what you selected and any recent firmware changes. GitHub issues are public. Keep passwords, keys, configuration files and recovery archives private. FYGC does not submit reports automatically.
+You can also [get step-by-step help with ChatGPT or Claude](troubleshooting.md#step-by-step-help-with-chatgpt-or-claude).
+
+## Getting help from RemoteToHome
+
+For help from the FYGC maintainers, use the [GitHub support form][report].
+A GitHub issue is a public support request. You can submit one without using SSH.
+
+1. In FYGC Helper, expand **Need help with FYGC?** and select **Copy diagnostic details** if available.
+   If you see **Copy manually**, select and copy the text in the box. If you cannot open FYGC, skip this step.
+2. [Open the support form][report] and sign in to GitHub or create a free account.
+   If you see a list of forms, choose **FYGC Helper support**.
+3. Enter a short title, router model, firmware version, FYGC version and error code.
+   Describe what happened and paste the reviewed text into **Dashboard details**.
+4. Remove any private information, check the privacy box and submit the issue. Return to that page for replies.
+
+Never post passwords, keys, configuration files or recovery archives. Nothing is sent automatically.
+
+[report]: https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new?template=fygc-help.yml
+
+## Step-by-step help with ChatGPT or Claude
+
+This is optional. Copy the prompt below into a new chat. Add your error code, what you were
+trying to do and the buttons you see. If the assistant cannot open this guide, paste just the
+section for your code. Leave out passwords, keys, network addresses, serial numbers and backups.
+
+<details>
+<summary>Show the prompt</summary>
+
+```text
+Help me use FYGC Helper in my GL.iNet router’s admin panel.
+I want to use the dashboard only. Please guide me one step at a time.
+
+Use the section for my exact error code in the FYGC troubleshooting guide.
+https://github.com/RemoteToHome-io/gl-fygc-helper/blob/main/docs/troubleshooting.md
+If you cannot read it, ask me to paste that section. Ask for my code,
+goal, message and visible buttons if I left anything out.
+
+Explain in plain language what FYGC confirmed and what is still unknown.
+Tell me what to click and what to expect, then wait for my reply.
+If I have a choice, explain what each option changes before I confirm.
+If a button is missing or the code changes, stop and check the guide again.
+Do not assume removal, restoration or an update succeeded.
+
+Do not run commands, change my router, suggest workarounds or ask for secrets.
+If the guide says to get help or there is no documented next step, stop.
+Help me draft a public report for the FYGC maintainers using the form below.
+Ask for the model, firmware and FYGC version if known. Include the error code,
+what I tried and what happened. Leave out personal details. I will submit it.
+https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new?template=fygc-help.yml
+```
+
+</details>
+
+For example, “I was removing GoodCloud. I see FYGC-102 and only **Check status**.
+I still want to remove GoodCloud. What should I do first?”
+
+If the advice conflicts with the dashboard or this guide, pause and [ask the FYGC maintainers][report].
 
 ## FYGC-101
 
 **GoodCloud state needs review**
 
-FYGC found a mix of installed and missing cloud components. Keep your recovery files. Select **Check status**. If no recovery option appears, run `gl-fygc-helper status` over SSH and ask the FYGC maintainers to review the result before reinstalling.
+FYGC could not confirm whether all cloud components are installed or removed. This can happen after
+an interrupted change or a firmware upgrade.
+
+1. Select **Check status**.
+2. If FYGC offers a recovery action, review it and follow the on-screen instructions.
+3. If the warning remains and no recovery action appears, [submit a GitHub issue to the FYGC maintainers][report].
+   [How to submit a report](troubleshooting.md#getting-help-from-remotetohome)
+
+Leave FYGC installed. Uninstalling or reinstalling it could interfere with recovery.
 
 ## FYGC-102
 
 **GoodCloud removal did not finish**
 
-Removal started but FYGC has no record of it finishing. Some services may still be present. From a local connection, choose **Resume removal** to finish or **Restore GoodCloud** to put the saved files back. FYGC only offers actions it can verify. If neither appears, keep the backup and follow [interrupted operations](../packaging/README.md#interrupted-operations).
+Some cloud services may still be installed. Connect directly to the router by Wi-Fi or Ethernet. Choose one of the buttons you see.
+
+- **Resume removal** continues removing GoodCloud.
+- **Restore GoodCloud** puts the saved components back and stops automatic removal.
+  A separately disabled AstroWarp scan stays disabled.
+
+Review the confirmation before proceeding. If neither option appears, select **Check status**.
+If still blocked, [open a GitHub issue][report]. Leave FYGC installed and postpone firmware upgrades
+until recovery finishes.
 
 ## FYGC-103
 
 **GoodCloud restoration did not finish**
 
-FYGC started restoring cloud files but could not confirm completion. Use **Retry restoration** if offered, then check remote access settings. Otherwise keep the recovery files and follow [interrupted operations](../packaging/README.md#interrupted-operations) before changing firmware.
+Some cloud components may still be missing. Connect by Wi-Fi or Ethernet and select **Retry restoration** if
+offered. After restoration, review remote access settings before enabling any services.
+
+If the button is missing, select **Check status**. If restoration remains incomplete, leave FYGC
+installed and [open a GitHub issue][report] before upgrading firmware.
 
 ## FYGC-104
 
 **Files for review**
 
-FYGC verified removal of the other components and left the listed files in place. Compare their SHA-256 values with trusted firmware for your model. A mismatch can come from an older installation or another modification. It does not establish malware. Avoid running unknown files.
+FYGC removed the other cloud components and left the listed files alone. A previous firmware
+upgrade or other software could have left them behind. This warning alone does not establish malware.
+
+Do not run or delete unfamiliar files. Open **Need help with FYGC?** and share the listed paths
+and available SHA-256 checksums in a [GitHub issue][report]. You do not need to upload the files.
 
 ## FYGC-105
 
 **Unrecognized program running**
 
-FYGC detected an active program at `/usr/bin/mptun`. Stopping it can disconnect a tunnel. Connect locally first. **Stop program** leaves the file and future startup unchanged. **Stop and disable startup** also backs up the verified startup link information under `/etc/gl-fygc-disabled/` and removes that link. Other mechanisms may restart the program. If the service stopped but its startup link remains, **Finish disabling startup** can remove the link after checking it against FYGC’s backup. These options may be unavailable on your firmware if FYGC cannot verify the service or link. Record the path and checksum for review.
+An unrecognized program is running at `/usr/bin/mptun`. **Stopping it can disconnect a tunnel.**
+Connect directly to the router by Wi-Fi or Ethernet first. FYGC only shows options it can verify.
+
+- **Stop program** stops the current process and leaves startup unchanged.
+- **Stop and disable startup** also saves and removes the verified startup link.
+
+Both leave the executable in place. Another service could start it again. If no stop option appears
+or you rely on the tunnel, [open a GitHub issue][report] before proceeding. If the program stopped but
+its startup link remains, see [FYGC-106](troubleshooting.md#fygc-106).
 
 ## FYGC-106
 
 **Unrecognized startup or shutdown link**
 
-A startup or shutdown link points to an unrecognized service. A link alone does not show that the program is running. If FYGC previously stopped the program and the link still matches its backup, **Finish disabling startup** removes just that link. Keep the files for review. Avoid running the linked script to test it. Share the paths and checksums with the FYGC maintainers.
+A startup or shutdown link points to an unrecognized service. This alone does not mean it is running.
+
+If offered, **Finish disabling startup** removes the startup link that matches the backup FYGC made
+when stopping the program. It leaves the program itself in place. If you do not recognize the link,
+[open a GitHub issue][report] before restarting or shutting down. Do not run the linked script to test it.
 
 ## FYGC-107
 
 **AstroWarp schedule needs review**
 
-FYGC could not verify the AstroWarp scan schedule. Leave the scheduled tasks intact. Check status and record the previous and current firmware versions. If this persists, ask the FYGC maintainers to review the schedule. Do not clear the router’s scheduler.
-
-If the original task remains and **Remove GoodCloud** is unavailable, or FYGC refuses a backup from an earlier firmware version, leave both the task and `/etc/gl-fygc-scan/` intact. A `.part` file can indicate an interrupted copy. Do not rename it or run it. Tell the FYGC maintainers which firmware versions were involved and whether the dashboard reports a retained backup. Keep the backup contents private.
+FYGC could not verify the AstroWarp scan schedule. Select **Check status**. If the warning
+persists, leave scheduled tasks unchanged and [open a GitHub issue][report]. Include your previous and
+current firmware versions and whether FYGC mentioned a saved scan. Do not clear the schedule,
+rename files or share the backup. If FYGC offers to disable the task, see [FYGC-108](troubleshooting.md#fygc-108).
 
 ## FYGC-108
 
 **AstroWarp scheduled task detected**
 
-FYGC found an unrecognized `aw_arp_scan` outside the current firmware and package lists. **Cancel** leaves it alone. **Disable task and continue** saves a private copy under `/etc/gl-fygc-scan/`, disables future scheduled runs and continues removal. A run already in progress may finish. Restoring GoodCloud will not reactivate this job. Deleting FYGC leaves the backup in place.
+FYGC found an AstroWarp scan (`aw_arp_scan`) it cannot match to the current firmware or packages.
+A previous attempt may already have disabled it.
+
+- **Cancel** leaves the current state unchanged.
+- **Disable task and continue** opens a confirmation. If you select **Confirm action**, FYGC saves
+  a private copy, disables future scheduled runs and continues removing GoodCloud.
+
+A scan already running may finish. Restoring GoodCloud will not restart this schedule.
+Deleting FYGC leaves the private copy on the router. If unsure, select **Cancel** and [open a GitHub issue][report].
 
 ## FYGC-109
 
 **Restore needs your confirmation**
 
-The restore plan changed and now needs a private archive. No files were restored by this request. Check status and review the new confirmation before continuing.
+No files were restored. FYGC now needs to save a separate copy of the old settings to avoid
+overwriting your current tunnel settings. Select **Check status**, then **Restore GoodCloud** if
+available. Read the new confirmation. If the choice is unclear, cancel and [open a GitHub issue][report].
 
 ## FYGC-110
 
 **Recovery files need review**
 
-FYGC cannot use the saved recovery files automatically. Keep them private. Preview `gl-fygc-helper restore --dry-run` over SSH. If the plan is unclear, ask for help before restoring or deleting anything.
+Some original files may be missing from this firmware, or saved settings may conflict.
+Select **Check status** if available. If this warning remains, leave FYGC installed and
+[open a GitHub issue][report] before restoring, reinstalling or upgrading firmware.
+Do not upload saved settings.
 
 ## FYGC-111
 
 **FYGC stopped the requested change**
 
-A safety check blocked the requested change. Check status first. Review the relevant command-line preview in [Changing the setting](../README.md#changing-the-setting). Keep the recovery files in place.
+A safety check blocked the action. Select **Check status** and follow any new prompt.
+If the same warning returns, leave FYGC installed and [open a GitHub issue][report]. Include which action
+you selected. Do not repeatedly confirm it.
 
 ## FYGC-112
 
 **Cloud binding or mesh needs review**
 
-The router has a cloud binding or active mesh. Removing cloud services may disconnect devices. Connect locally and preview `gl-fygc-helper remove --yes --dry-run`. Keep `--dry-run` in the command.
+Your router is linked to a cloud account or is using mesh. Removal could disconnect devices.
+Connect by Wi-Fi or Ethernet and select **Check status**. If you rely on these services, pause removal.
+After a firmware upgrade, cloud services may already be running again. If you are unsure
+which devices would be affected, [open a GitHub issue][report] before proceeding.
 
 ## FYGC-113
 
 **Prepare permissions first**
 
-The router allows group writes to `/etc`. Review the permissions prompt. Preparing the directory restricts writes to its owner and leaves child permissions alone. Removal requires a separate confirmation.
+Select **Check status**, then **Prepare permissions** if offered. Review the prompt before confirming.
+This restricts who can change the router’s configuration directory without changing permissions on
+the files inside. It stays in effect after restoration. You must confirm removal separately.
+If the button is missing or the warning returns, [open a GitHub issue][report].
 
 ## FYGC-114
 
 **Router state changed**
 
-The current state no longer matches the confirmation. Check status and review the new choices. A previously offered action may disappear if the files or service changed.
+The router’s state changed after you reviewed the action. Select **Check status** and review
+the new choices. If the option you wanted has disappeared, [open a GitHub issue][report] before proceeding.
 
 ## FYGC-115
 
 **FYGC could not confirm the result**
 
-The final check did not confirm the expected result. Check status before retrying. If the state is unclear, keep your backup and run `gl-fygc-helper status` over SSH.
+The change may already have happened. Select **Check status** before repeating it.
+If the result still does not match what you expected, leave FYGC installed and [open a GitHub issue][report]. Include
+what you selected and what the dashboard now shows.
 
 ## FYGC-116
 
 **No supported cloud packages found**
 
-FYGC did not identify supported cloud packages. Check the router model, firmware and package registration. A missing package list alone cannot confirm removal.
+FYGC did not find supported cloud packages. That alone does not confirm removal.
+Select **Check status**. If the message remains, report your model, firmware and any previous
+cloud removal in a [GitHub issue][report] before trying another installation.
 
 ## FYGC-117
 
 **Unrecognized executable found**
 
-FYGC found a file outside its recognized set. Save the path and SHA-256 for comparison with trusted firmware. FYGC leaves the file in place. Check whether a running program or startup link is also reported.
+FYGC cannot match the listed file to the cloud packages on this router. It leaves it in place.
+Do not run or manually delete it. Open **Need help with FYGC?** and share the path and available
+checksum in a [GitHub issue][report]. Report any [running program](troubleshooting.md#fygc-105) or [startup warning](troubleshooting.md#fygc-106) too.
 
 ## FYGC-118
 
 **Private recovery files retained**
 
-FYGC found a private archive under `/etc/gl-fygc-conflicts/`. It may contain credentials. Keep it secure and out of public reports. Deleting FYGC leaves this archive in place.
+FYGC saved a copy of older settings. You can leave it alone while using this firmware.
+The archive may contain credentials and stays on the router after FYGC is deleted. Do not share it.
+A firmware upgrade can erase it even with **Keep Settings** enabled. If you need those settings
+or are unsure, [open a GitHub issue][report] before upgrading. If a restore is blocked, cancel and
+ask for help using the same form.
 
 ## FYGC-119
 
 **Scan disabled, removal unconfirmed**
 
-FYGC disabled the AstroWarp scan and saved a private copy under `/etc/gl-fygc-scan/`. It could not confirm that GoodCloud removal finished. Select **Check status**. If offered, resume removal or restore GoodCloud. Restoring GoodCloud leaves the scan disabled.
+FYGC saved a private copy and disabled the AstroWarp scan. GoodCloud removal may still be unfinished.
+Connect by Wi-Fi or Ethernet and select **Check status**. If offered, choose **Resume removal** to finish or **Restore GoodCloud**
+to undo the removal. Neither choice reactivates the scan. If removal remains unfinished with no
+recovery options, leave FYGC installed and [open a GitHub issue][report].
 
 ## FYGC-201
 
 **FYGC is busy**
 
-Another operation holds the router lock. Let it finish, then select **Check status**. Leave lock files alone.
+Another operation is using the router. Wait for it to finish, then select **Check status**.
+If FYGC stays busy after other operations finish, [open a GitHub issue][report]. Do not start another update.
 
 ## FYGC-202
 
 **Sign in as administrator**
 
-Your session could not authorize the request. Sign in again as the router administrator and check status.
+The router could not authorize your request. Sign back in to the admin panel as the router
+administrator and reopen FYGC Helper. Check the current state before repeating the action.
+If you can sign in but FYGC still shows this code, [open a GitHub issue][report].
 
 ## FYGC-203
 
 **No complete response from the router**
 
-The dashboard did not receive a complete reply. Recovery checks can take longer on some routers. Check the local connection and sign in again if needed. Select **Check status** to read the current state.
+The router did not send a complete reply. Check your local connection and sign back in if needed.
+Recovery checks can take time. Wait a moment, then select **Check status** or reopen FYGC Helper.
+If there is still no reply, [open a GitHub issue][report] before repeating the action.
 
 ## FYGC-204
 
 **Waiting for confirmation**
 
-The dashboard lost confirmation of a change. The router may still be working. Wait, then select **Check status** if needed. A status check never repeats the change.
+FYGC lost the reply to a change. The router may still be working. Wait, then select **Check status**.
+This will not repeat the change. If the result remains unclear, [open a GitHub issue][report] before retrying.
 
 ## FYGC-205
 
 **Service status could not be verified**
 
-FYGC could not verify which services are active. Wait for the router to settle and check status again. Keep your recovery files if the warning persists.
+FYGC could not tell which services are running. Wait for the router to finish starting up,
+then select **Check status**. If this persists, leave FYGC installed and [open a GitHub issue][report].
 
 ## FYGC-206
 
 **Could not check services before making changes**
 
-FYGC could not check service activity before starting this operation. Wait for startup or other operations to finish and check status before retrying.
+FYGC stopped before changing anything because it could not check service activity.
+Wait for startup and other operations to finish. Select **Check status**. Retry only once
+the dashboard shows a clear state and offers the action again. If still blocked, [open a GitHub issue][report].
 
 ## FYGC-207
 
 **FYGC could not complete the request**
 
-The helper returned an error without a more specific result. Check status. If it repeats, run `gl-fygc-helper status` over SSH and record the last action.
+FYGC received an error without a specific cause. Select **Check status**. If the error repeats,
+[open a GitHub issue][report]. Describe what you selected immediately before it appeared.
 
 ## FYGC-208
 
 **Dashboard request rejected**
 
-The router rejected the dashboard request. Reload the admin page. Check that the dashboard and installed helper versions match before retrying.
+The router rejected the request. Reload the admin page and reopen FYGC Helper to load the
+current controls. If the request is rejected again, report the action and FYGC version in a [GitHub issue][report].
 
 ## FYGC-209
 
 **Action unavailable on this version**
 
-The installed helper cannot perform this action. Reload the admin page and check the installed version and available options.
+The installed helper does not support that action. Reload the admin page and reopen FYGC Helper.
+If the option still fails, [open a GitHub issue][report]. Include which option you selected and the version shown.
 
 ## FYGC-301
 
 **Update settings need review**
 
-FYGC could not validate its update settings. Keep your backup and check the installed package before following the [update settings instructions](../README.md#updating-fygc).
+FYGC could not verify your update preferences. Select **Check status**. If the warning returns,
+do not assume the displayed schedule is active. [Open a GitHub issue][report] before changing it.
 
 ## FYGC-302
 
 **Update checks did not pass**
 
-An update check failed before installation. Check internet access, free space and package manager availability. Retry once those checks pass. Keep signature verification enabled.
+No update was installed. Check **Internet** in the admin panel and wait for any other installs
+to finish. Select **Check status**. If the connection is back and FYGC shows no other warning,
+try **Update FYGC** once if offered.
+
+If it fails again, [open a GitHub issue][report]. Include any download, storage or verification
+message you saw. Do not delete other packages or turn off signature checks.
 
 ## FYGC-303
 
 **Update result unknown**
 
-The dashboard did not receive a confirmed update result. Wait for the update to finish, then run `gl-fygc-helper status` over SSH. Follow [update recovery](../packaging/README.md#recovering-an-interrupted-fygc-update) before repeating the update.
+The dashboard lost the update result. The router may still be installing FYGC.
+
+1. Wait a few minutes. Select **Check status**, reload the admin page and reopen FYGC Helper.
+2. If you still see a warning or cannot confirm the update finished, [open a GitHub issue][report].
+   Include any version shown. A version number alone cannot confirm the installation finished.
+
+Until you know the result, avoid **Update FYGC**, **Delete plugin**, reinstalling FYGC and firmware upgrades.
 
 ## FYGC-304
 
 **FYGC installation needs repair**
 
-FYGC flagged a package repair. Keep your backup and avoid **Update FYGC** and **Delete plugin**. Check the installed version and follow [update recovery](../packaging/README.md#recovering-an-interrupted-fygc-update).
+FYGC could not verify the installation. Select **Check status**. If the warning remains,
+[open a GitHub issue][report] and include the version shown, if available. The maintainers can
+help check whether any files need replacing.
+
+Leave FYGC installed. Wait for help before updating FYGC, reinstalling it or upgrading firmware.
 
 ## FYGC-305
 
 **Offline recovery files need attention**
 
-The offline installer files are missing, outdated or could not be verified. [Check recovery readiness](offline-registration.md#check-recovery-readiness) before upgrading firmware.
+FYGC needs a valid offline installer to restore package registration after a firmware upgrade.
+Postpone the firmware upgrade. If prompted, select **Reload admin page** and reopen FYGC Helper.
+
+If FYGC says the cache is missing or outdated and offers **Update FYGC**, select it even if
+your version is current. This can also install a newer release. Reopen FYGC to check the warning.
+If verification failed, the button is unavailable or the warning remains, [open a GitHub issue][report].
 
 ## FYGC-306
 
 **Package registration needs attention**
 
-The package manager registration needs attention. Keep your recovery files and follow [offline registration](offline-registration.md) before attempting a fresh installation.
+The router’s package manager does not list FYGC correctly. After a reboot, wait a few minutes
+and reopen FYGC Helper. If the warning remains, leave FYGC installed and [open a GitHub issue][report]
+before updating, deleting or reinstalling it. Include any warning about the offline installer if you see one.
 
 ## FYGC-307
 
 **Update stopped before installation**
 
-FYGC refused the update before installation. Check status and the installed package. Review [update recovery](../packaging/README.md#recovering-an-interrupted-fygc-update) if the refusal persists.
-
+FYGC stopped before installing the update. Select **Check status** and resolve any warnings.
+If FYGC refuses the update again, leave it installed and [open a GitHub issue][report].

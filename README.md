@@ -86,6 +86,13 @@ On the Beryl AX, we tested automatic removal after these firmware upgrades with
 - 4.6.8 → 4.7.4
 - 4.7.4 → 4.8.1 → 4.11.5
 
+### Community success reports
+
+Community members on Discord and Reddit report that FYGC works on **Flint 2, Flint 3,
+Flint 3e, Flint 4, Slate Plus and Slate 7**.
+
+FYGC collects no telemetry. These results are self-reported and may vary by firmware version.
+
 ## First installation
 
 Installing FYGC adds controls to your router’s admin panel. **GoodCloud stays
@@ -281,12 +288,17 @@ Select the **FYGC code** in the dashboard to see what happened and what to do ne
 You can also [browse all error codes and recovery steps](docs/troubleshooting.md).
 
 For example, [FYGC-102](docs/troubleshooting.md#fygc-102) means GoodCloud removal was interrupted.
-Keep your backup until recovery is complete.
+Leave FYGC installed and select **Check status** if no recovery options appear.
 
 [![FYGC Helper showing the FYGC-102 troubleshooting link below the recovery buttons](docs/images/fygc-102.png)](docs/troubleshooting.md#fygc-102)
 
-If you need help, open **Need help with FYGC?** to review and copy details for the FYGC maintainers.
-Nothing is sent automatically.
+For help, open **Need help with FYGC?** and select **Copy diagnostic details**.
+[Submit a GitHub issue to the FYGC maintainers](https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new?template=fygc-help.yml).
+[See how to fill out the form](docs/troubleshooting.md#getting-help-from-remotetohome).
+Reports are public. Review the details before posting. Nothing is sent automatically.
+
+Prefer a walkthrough? [Copy a prompt for ChatGPT or Claude](docs/troubleshooting.md#step-by-step-help-with-chatgpt-or-claude)
+to get help with the buttons you see on your screen.
 
 ## What changes
 
@@ -569,7 +581,7 @@ After updating from an older FYGC version with a retained scan, check
 `fygc removed` appears alongside `cron aw_arp_scan unresolved` or `state removed`,
 reboot to let FYGC check and retire the old job. Check status and
 `gl-fygc-helper verify` again. If the warning persists or FYGC reports a repair
-is needed, keep your recovery files and [ask the FYGC maintainers](https://github.com/RemoteToHome-io/gl-fygc-helper/issues).
+is needed, leave FYGC installed and [submit a GitHub issue](https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new?template=fygc-help.yml).
 
 </details>
 

@@ -1,0 +1,79 @@
+name: FYGC Helper support
+description: Get help installing, updating or using FYGC Helper on a GL.iNet router.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form goes to the RemoteToHome FYGC maintainers. Give your issue a short title,
+        such as “GL-MT3000 shows FYGC-102 after a firmware upgrade”.
+
+        **Your report will be public.** Leave out passwords, keys, serial numbers, network addresses,
+        account details, configuration files and backups. You can submit this form without SSH.
+  - type: input
+    id: model
+    attributes:
+      label: Router model
+      description: Look for the GL model number on the router label or in the admin panel.
+      placeholder: GL-MT3000
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Router firmware version
+      description: Copy the version at the top of the GL.iNet admin panel, including any beta or OP25 suffix. Enter “Unknown” if you cannot sign in.
+      placeholder: 4.11.5
+    validations:
+      required: true
+  - type: input
+    id: helper
+    attributes:
+      label: FYGC Helper version
+      description: Open FYGC Helper and look for the installed version. Enter “Unknown” or “Not installed” if needed.
+      placeholder: 1.0.6
+    validations:
+      required: true
+  - type: input
+    id: code
+    attributes:
+      label: FYGC error code
+      description: Look beside Troubleshooting in FYGC Helper. Enter “None” if no code appeared.
+      placeholder: FYGC-102
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What did you select, what did you expect, and what did the dashboard show? Include the result of Check status if available. Do not repeat a change just to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: history
+    attributes:
+      label: Installation and recent changes
+      description: If known, include how you installed FYGC, the previous firmware version, whether Keep Settings was on and any other cloud removal tools you used.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Dashboard details
+      description: Open “Need help with FYGC?” and select “Copy diagnostic details”. Paste the text here and remove anything sensitive.
+      render: text
+  - type: textarea
+    id: status
+    attributes:
+      label: SSH status (optional)
+      description: |
+        Skip this if you do not use SSH. On your local network, open a terminal and run
+        `ssh root@192.168.8.1` (replace the address if you changed it). After signing in,
+        run `gl-fygc-helper status`. This checks the current state without repeating a change.
+        Paste just the lines starting with `state`, `fygc`, `cache` and `registration`, or the error
+        message. Leave out the login prompt and anything that identifies you or your network.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before submitting
+      options:
+        - label: I reviewed my report and removed sensitive information. I understand it will be public.
+          required: true
