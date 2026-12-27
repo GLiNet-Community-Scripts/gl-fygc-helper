@@ -275,6 +275,19 @@ If verification fails, stop and check the files and release version.
 
 </details>
 
+## Troubleshooting
+
+Select the **FYGC code** in the dashboard to see what happened and what to do next.
+You can also [browse all error codes and recovery steps](docs/troubleshooting.md).
+
+For example, [FYGC-102](docs/troubleshooting.md#fygc-102) means GoodCloud removal was interrupted.
+Keep your backup until recovery is complete.
+
+[![FYGC Helper showing the FYGC-102 troubleshooting link below the recovery buttons](docs/images/fygc-102.png)](docs/troubleshooting.md#fygc-102)
+
+If you need help, open **Need help with FYGC?** to review and copy details for the FYGC maintainers.
+Nothing is sent automatically.
+
 ## What changes
 
 The helper manages GL.iNet Account, GoodCloud, the remote terminal, Site-to-Site and GoodPAS
@@ -285,10 +298,6 @@ The helper manages GL.iNet Account, GoodCloud, the remote terminal, Site-to-Site
 - **GoodCloud installed** means the files are present. Individual services may be disabled.
 - If a change was interrupted, wait and select **Check status**. FYGC offers recovery
   actions when it can verify the saved files and current router state.
-
-Select a **FYGC code** in the dashboard to open the [troubleshooting guide](docs/troubleshooting.md).
-Under **Need help with FYGC?**, you can review and copy details for the FYGC maintainers.
-Nothing is sent automatically.
 
 ### Targeted packages
 
