@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.4"><img src="docs/images/badge-release.svg" alt="Release v1.0.4"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.5"><img src="docs/images/badge-release.svg" alt="Release v1.0.5"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -187,13 +187,13 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.0.4 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.4/gl-fygc-helper_1.0.4-1_all.ipk) to your computer.
+1. [Download the v1.0.5 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.5/gl-fygc-helper_1.0.5-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
 #### Install through LuCI (OP25 routers, APK)
 
 1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
-   [v1.0.4 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.4/gl-fygc-helper-1.0.4-r1.apk).
+   [v1.0.5 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.5/gl-fygc-helper-1.0.5-r1.apk).
    Use **Download raw file** on the key page, or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -217,8 +217,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.4/install-gl-fygc-helper.sh -o "$f" &&
-  echo "96bdae3bf0331efa340444b58f2eee7b1401468f4f87cbd9d7364d0d43119b75  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.5/install-gl-fygc-helper.sh -o "$f" &&
+  echo "f4ec7ec0dd154bc3f69d62f46cf962faf19c67f1a49eebbb94b448b27103d1ab  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -249,7 +249,7 @@ This can also install a newer stable release. On v1.0.0, see
 For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
 
 ```text
-e3540bbaac45053f2a2e89b1ed74ebdf2a4c7e64002c344877639997a897aaff
+1510e8c85586f7484abc408fefa8a17468412d3a26b00a432354647e38d425bd
 ```
 
 For the SSH installer, you can also verify its signature yourself.
@@ -309,6 +309,28 @@ On some firmware, `v2ray-core` supplies the GoodPAS executable. FYGC targets tha
 
 This list combines paths from multiple firmware
 versions, so your router may have different files or startup link numbers.
+Starting with FYGC 1.0.5, if no targeted package lists `/etc/config/mptun`,
+FYGC leaves that file alone. Some firmware still uses it for network interfaces
+after dropping AstroWarp. FYGC stops removal if the retained tunnel setting
+(`mptun.global.enable`) is unreadable or has any value other than `0` (off).
+
+**Files for review.** If FYGC finds `/usr/bin/mptun` or `/etc/init.d/mptun`
+outside the targeted packages’ file lists, it leaves the unrecognized file in place.
+When the safety checks pass, FYGC removes the other cloud components and continues
+protecting them across supported upgrades with **Keep Settings** enabled.
+
+A firmware upgrade may have left the file behind. Another program, including malware,
+could also have added or changed it. Use **Copy SHA-256** in the dashboard or
+`gl-fygc-helper status` over SSH to get the current checksum when available.
+FYGC also warns you if it sees the unrecognized program running or finds an
+mptun startup or shutdown link, even if the linked script is missing. Investigate before taking action,
+then select **Check status**.
+
+If the saved tunnel configuration no longer belongs to a single recognized cloud package,
+FYGC leaves the live configuration alone and preserves the old recovery journal
+privately in `/etc/gl-fygc-conflicts/` during restore. The dashboard tells you
+before you confirm. The archive may contain credentials and stays on the
+router after you delete FYGC. FYGC won't overwrite an existing archive.
 
 To preview your router’s list over SSH before removal, run
 `gl-fygc-helper remove --yes --dry-run`. **Keep `--dry-run` in the command.**
@@ -517,6 +539,23 @@ FYGC moves the active `/tmp/gl_crontabs/crontabs.d/aw_arp_scan` file aside and r
 its entry from `/tmp/gl_crontabs/root`. If the file was already moved during an interrupted
 removal, FYGC can finish updating the schedule.
 
+Keep Settings can carry an old AstroWarp scan into firmware that no longer includes it.
+Starting with FYGC 1.0.5, removal can clean up that leftover if the firmware image lacks
+the file and no installed package lists it. FYGC checks the known GL checksum, file and
+directory ownership and permissions, and the active schedule before removing it.
+Restoring GoodCloud leaves that obsolete job out. **Restore GoodCloud before downgrading FYGC.**
+Restoring with FYGC 1.0.4 or earlier can bring the old scan back.
+
+If FYGC reports a schedule conflict, leave the scheduled tasks intact and include your model,
+firmware and upgrade history when asking for help.
+
+After updating from an older FYGC version with a retained scan, check
+`gl-fygc-helper status` before retrying the update. If 1.0.5 is installed and
+`fygc removed` appears alongside `cron aw_arp_scan unresolved` or `state removed`,
+reboot to let FYGC check and retire the old job. Check status and
+`gl-fygc-helper verify` again. If the warning persists or FYGC reports a repair
+is needed, keep your recovery files and contact support.
+
 </details>
 
 ## Changing the setting
@@ -579,7 +618,7 @@ before enabling services. Reload the dashboard to refresh the vendor menus.
 If your firmware includes the GoodPAS scan job, FYGC restores it to the schedule.
 If the schedule check fails, keep the recovery record and inspect the schedule before retrying.
 
-**Upgrading older firmware?** Update FYGC first. Version 1.0.4 recognizes changes to
+**Upgrading older firmware?** Update FYGC first. FYGC recognizes changes to
 the cloud, MQTT and AstroWarp files across firmware upgrades. See the
 [tested upgrade paths](#firmware-compatibility-and-testing).
 Check the FYGC panel after each upgrade. If FYGC reports a

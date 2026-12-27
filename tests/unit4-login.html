@@ -1,0 +1,87 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<meta charset="utf-8">
+<title>FYGC login request checks</title>
+<div id="app"></div>
+<script data-header="cloud" src="../src/www/fygc.js"></script>
+<script>
+(async () => {
+  const assert = (ok,message) => { if (!ok) throw Error(message); };
+  const calls = [];
+  let reads = 0, probes = 0, result, probe;
+  const failure = Error('native error');
+  function native(op,params,options) {
+    if (params[1] === 'fygc' && params[2] === 'header') {
+      probes++;
+      if (probe === 'throw') throw Error('probe failed');
+      return Promise.resolve(probe);
+    }
+    if (params[1] === 'fygc' && params[2] === 'status') {
+      reads++;
+      return Promise.resolve(result);
+    }
+    calls.push([this,op,params,options]);
+    return Promise.reject(failure);
+  }
+  window.$rpcRequest = native;
+  const captured = window.$rpcRequest;
+  const context = {};
+  const read = () => ['sid','cloud','get_config',{}];
+  const opts = {isCancel:false};
+  const header = () => captured('call',read(),opts);
+  const removed = {ok:true,state:'removed',cloud_missing:true};
+  async function forwarded(params=read(),options=opts,op='call') {
+    const count = calls.length;
+    let caught;
+    try { await captured.call(context,op,params,options); } catch (e) { caught=e; }
+    const call = calls[count];
+    assert(caught===failure && calls.length===count+1 && call[0]===context &&
+      call[1]===op && call[2]===params && call[3]===options,'lost native request or error');
+  }
+  result = removed;
+  for (probe of [{ok:true,missing:false}, {ok:false,missing:true}, {ok:true}, null, 'throw'])
+    await forwarded();
+  probe = Promise.reject(Error('header unavailable'));
+  await forwarded();
+  assert(probes===6 && reads===0,'stock or failed probe waited for helper');
+  calls.length = 0;
+  probe = {ok:true,missing:true};
+  let settle;
+  result = new Promise(resolve=>{settle=resolve;});
+  const first = header();
+  document.querySelector('#app').innerHTML =
+    '<div class="home-wrapper"><div class="header-container"><div class="hd-wrapper"><div class="hd-right"></div></div></div></div>';
+  const concurrent = header();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert(reads===1 && !calls.length,'duplicate or premature request');
+  settle(removed);
+  assert((await first).cloud_enable===false && !calls.length,'removed login');
+  assert((await concurrent).cloud_enable===false && reads===1,'status not shared');
+  result = {ok:true,state:'partial',review_only:true,cloud_missing:true};
+  assert((await header()).cloud_enable===false,'verified file review');
+  for (result of [{ok:true,state:'stock'}, {ok:true,state:'removed'}, {ok:true,state:'partial'},
+                  {ok:false,code:'forbidden'},null]) await forwarded();
+  result = Promise.reject(Error('status failed'));
+  await forwarded();
+  result = removed;
+  const count = reads, oldProbes = probes;
+  await forwarded(['sid','cloud','set_config',{}]);
+  await forwarded(['sid','other','get_config',{}]);
+  await forwarded(['sid','cloud','get_config',{extra:true}]);
+  await forwarded(['','cloud','get_config',{}]);
+  await forwarded(read(),{isCancel:false,timeout:100});
+  await forwarded(read(),opts,'other');
+  assert(reads===count && probes===oldProbes,'non-header requests touched FYGC');
+  assert((await header()).cloud_enable===false,'second removal');
+  result = {ok:true,state:'stock'};
+  await forwarded();
+  probe = {ok:true,missing:false};
+  const stockReads = reads;
+  await forwarded();
+  assert(stockReads===reads,'restored login waited for helper');
+  document.body.dataset.result='pass';
+})().catch(e => {document.body.dataset.result='failed '+e.message+' '+e.stack;});
+</script>
+</html>

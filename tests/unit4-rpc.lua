@@ -40,7 +40,12 @@ local function expect(method, args, desired, ...)
           method .. " expected " .. desired .. ", got " .. tostring(result[key]))
     local fields = {mode=true, installed=true, available=true, warning=true, notice_id=true, last_check=true}
     for k in pairs(result) do
-        check(k == "ok" or k == key or (success and (k == "components" or (k == "packaged" and result[k] == true) or
+        check(k == "ok" or k == key or
+            ((k == "running" or k == "boot" or k == "shutdown") and result[k] == true and result.unrecognized and not result.review_only) or
+            (k == "archive_required" and desired == "removed" and result[k] == true) or
+            (k == "cloud_missing" and method == "status" and result[k] == true and
+             (desired == "removed" or result.review_only)) or ((k == "unrecognized" or (k == "review_only" and result[k] == true)) and
+            (desired == "stock" or desired == "partial" or desired == "incomplete_removal")) or (success and (k == "components" or (k == "packaged" and result[k] == true) or
             (k == "updatable" and result[k] == true and result.packaged == true and not result.recovery_review
                 and (desired == "stock" or desired == "removed")) or
             (k == "cache" or k == "registration") or
@@ -51,6 +56,7 @@ local function expect(method, args, desired, ...)
             (fields[k] and result.updatable and type(result[k]) == "string" and result[k] ~= "-") or
             (method == "update" and (k == "update" or k == "version")) or
             (k == "recovery_review" and desired == "removed" and result[k] == true) or
+            (k == "archived" and (desired == "stock" or desired == "removed") and result[k] == true) or
             (k == "preparation" and desired == "stock" and result[k] == true))), "unexpected field")
     end
     if success and desired ~= "deleted" then
@@ -71,6 +77,9 @@ local function expect(method, args, desired, ...)
         if update[item.action] then expected = update[item.action] end
         check(argv[3]:find("/usr/bin/gl-fygc-helper " .. expected .. " ", 1, true), "wrong command")
         local checked = argv[3]
+        if item.action == "restore" then
+            check((checked:find("FYGC_NO_ARCHIVE=1 ",1,true) ~= nil) == (args.confirm ~= "restore_archive"), "archive guard")
+        end
         if purge[item.action] or update[item.action] then checked = checked:gsub("%-%-[a-z%-]+ ", "", 1) end
         if item.action == "prepare" then
             check(checked:find("prepare --confirm-0755 >/dev/null </dev/null", 1, true), "prepare command")
@@ -91,7 +100,7 @@ local stock = step("status", "private\nfygc none\nstate stock\n")
 local removed = step("status", "fygc removed\nstate removed\n")
 local clean = step("verify", "verify clean\n")
 local partial = step("status", "fygc removing\nstate partial\n")
-for _, method in ipairs({"status", "prepare", "remove", "restore", "delete", "update", "preferences"}) do
+for _, method in ipairs({"header", "status", "prepare", "remove", "restore", "delete", "update", "preferences"}) do
     session = {aclgroup = "guest"}
     expect(method, {}, "forbidden")
     session = {aclgroup = "root"}
@@ -105,6 +114,100 @@ for _, method in ipairs({"status", "prepare", "remove", "restore", "delete", "up
     check(not pcall(api[method], {}) and #commands == 0, "abort on session failure")
 end
 session = {aclgroup = "root"}
+do
+    local path = "/usr/lib/oui-httpd/rpc/cloud"
+    local files, lookups = {}, 0
+    package.loaded["oui.fs"] = {access=function(p)
+        lookups = lookups + 1
+        return files[p] or false
+    end}
+    session = {aclgroup = "guest"}
+    expect("header", {}, "forbidden")
+    session = {aclgroup = "root"}
+    expect("header", nil, "invalid_args")
+    expect("header", {path=path}, "invalid_args")
+    check(lookups == 0, "unauthorized or malformed probe touched filesystem")
+    local function probe(missing)
+        commands, queue = {}, {}
+        local result = api.header({})
+        check(result.ok and result.missing == missing, "incorrect cloud probe")
+        check(#commands == 0, "header probe spawned engine")
+    end
+    local function missing()
+        local _, _, _, r = expect("status", {}, "removed", removed, clean)
+        return r.cloud_missing
+    end
+    for _, factory in ipairs({path, path .. ".so"}) do
+        files["/rom" .. factory] = true
+        probe(true)
+        check(missing(), "absent cloud handler")
+        for _, name in ipairs({path, path .. ".so"}) do
+            files[name] = true
+            probe(false)
+            check(not missing(), "native handler shadowed")
+            files[name] = nil
+        end
+        files["/rom" .. factory] = nil
+    end
+    probe(false)
+    check(not missing(), "missing firmware evidence")
+    package.loaded["oui.fs"] = {access=function() error("unknown") end}
+    probe(false)
+    check(not missing(), "failed filesystem check")
+    package.loaded["oui.fs"] = nil
+end
+session = {aclgroup = "root"}
+do
+    local digest = string.rep("1a", 32)
+    local binary = "unrecognized /usr/bin/mptun " .. digest .. "\n"
+    local script = "unrecognized /etc/init.d/mptun unavailable\n"
+    local initial = step("status", "fygc none\n" .. binary .. "state stock\n")
+    local incomplete = step("status", "fygc removing\n" .. binary .. script .. "state partial\n")
+    local _, _, _, info = expect("status", {}, "stock", initial)
+    check(info.unrecognized.binary == digest and not info.unrecognized.script, "binary warning")
+    _, _, _, info = expect("status", {}, "partial", incomplete)
+    check(info.unrecognized.script == "unavailable", "unsafe path warning")
+    check(not info.review_only, "interrupted removal misreported")
+    local reviewed = step("status", "fygc removed\n" .. binary .. "review only\nstate partial\n")
+    _, _, _, info = expect("status", {}, "partial", reviewed)
+    check(info.review_only, "verified remainder")
+    for _, bad in ipairs({"fygc removing\n" .. binary, "fygc removed\n", "fygc removed\n" .. binary .. "review only\n"}) do
+        expect("status", {}, "failed", step("status", bad .. "review only\nstate partial\n"))
+    end
+    local blocked = step("remove", "", 19)
+    local shutdown = "unrecognized shutdown\n"
+    local stopping = step("status", "fygc removed\n" .. script .. shutdown .. "state partial\n")
+    _, _, _, info = expect("remove", remove, "incomplete_removal", initial, blocked, stopping)
+    check(info.shutdown and not info.boot and not info.running and not info.review_only, "shutdown only")
+    for _, bad in ipairs({"",script .. shutdown,script .. "review only\n"}) do
+        expect("status", {}, "failed", step("status", "fygc removed\n" .. bad .. shutdown .. "state partial\n"))
+    end
+    local flags = "unrecognized running\nunrecognized boot\n"
+    _, _, _, info = expect("status", {}, "stock", step("status","fygc none\n" .. binary .. "unrecognized boot\nstate stock\n"))
+    check(info.boot and not info.running and not info.unrecognized.script, "listed startup with unrecognized program")
+    local active = step("status", "fygc removed\n" .. binary .. script .. flags .. "state partial\n")
+    _, _, _, info = expect("status", {}, "partial", active)
+    check(info.running and info.boot and not info.review_only, "active files")
+    _, _, _, info = expect("remove", remove, "incomplete_removal", initial, blocked, active)
+    check(info.running and info.boot and not info.review_only, "active removal")
+    for _, bad in ipairs({"",script,binary .. script .. flags,binary .. script .. "review only\n"}) do
+        expect("status", {}, "failed", step("status","fygc removed\n" .. bad .. flags .. "state partial\n"))
+    end
+    _, _, _, info = expect("remove", remove, "incomplete_removal", initial, blocked, reviewed)
+    check(info.review_only, "verified removal with files for review")
+    _, _, _, info = expect("remove", remove, "incomplete_removal", initial, blocked, incomplete)
+    check(info.unrecognized.binary == digest and info.unrecognized.script == "unavailable", "incomplete report")
+    expect("remove", remove, "verify_failed", initial, blocked, partial)
+    expect("remove", remove, "verify_failed", initial, blocked, removed, clean)
+    expect("remove", remove, "verify_failed", initial, step("remove"), incomplete)
+    expect("remove", remove, "busy", initial, blocked, step("status", "", 9))
+    expect("restore", restore, "failed", removed, clean, step("restore", "", 19))
+    expect("status", {}, "failed", step("status", binary .. "fygc removed\nstate removed\n"))
+    for _, malformed in ipairs({binary .. binary, binary:gsub("1a","G1"), binary:gsub("1a","f"),
+            script:gsub("mptun","other"), script:gsub("unavailable","unavailable extra"), "unrecognized\n"}) do
+        expect("status", {}, "failed", step("status", malformed .. "fygc none\nstate stock\n"))
+    end
+end
 expect("delete", {}, "invalid_args")
 expect("delete", {confirm="delete"}, "invalid_args")
 expect("delete", {confirm="delete_stock",force=true}, "invalid_args")
@@ -300,7 +403,7 @@ for rc, code in pairs({[3]="update_preflight", [4]="refused", [9]="busy", [13]="
     expect("update", update, code, locked, clean, step("update_removed", "", rc))
 end
 expect("status", {}, "invalid_preferences", step("status", "", 17))
-for _, rc in ipairs({3, 14, 15, 16}) do
+for _, rc in ipairs({3, 14, 15, 16, 18}) do
     expect("status", {}, "failed", step("status", "", rc))
 end
 expect("update", update, "busy", ready, step("update_stock", "check busy refuse writer-lock\n", 9))
@@ -312,7 +415,7 @@ expect("update", update, "update_uncertain", ready, applied, packaged)
 expect("update", update, "update_uncertain", locked, clean, current, conflict, clean)
 expect("update", update, "update_uncertain", locked, clean, current, locked, step("verify", "", 1))
 expect("update", update, "update_uncertain", ready, applied, {action="status"})
-for _, rc in ipairs({3, 4, 9, 13, 14, 15}) do
+for _, rc in ipairs({1, 3, 4, 9, 13, 14, 15}) do
     expect("update", update, "update_uncertain", ready, applied, step("status", "", rc))
     expect("update", update, "update_uncertain", locked, clean, step("update_removed", "installed 1.2.3\n"),
            locked, step("verify", "", rc))
@@ -330,6 +433,11 @@ expect("prepare", prepare, "wrong_state", partial)
 expect("prepare", prepare, "verify_failed", required, step("prepare"), required)
 expect("prepare", prepare, "verify_failed", required, step("prepare"), partial)
 expect("prepare", prepare, "unavailable", required, {action="prepare",output=""})
+expect("prepare", prepare, "schedule_conflict", required, step("prepare", "", 18))
+expect("remove", remove, "schedule_conflict", stock, step("remove", "", 18))
+expect("restore", restore, "archive_changed", removed, clean, step("restore", "", 20))
+expect("remove", remove, "failed", stock, step("remove", "", 20))
+expect("restore", restore, "schedule_conflict", removed, clean, step("restore", "", 18))
 expect("prepare", prepare, "busy", required, step("prepare"), step("status","",9))
 expect("prepare", prepare, "preflight_unavailable", required, step("prepare","",11))
 expect("prepare", prepare, "confirmation_required", required, step("prepare","",5))
@@ -389,7 +497,31 @@ expect("remove", remove, "verify_failed", stock, step("remove"), stock)
 expect("remove", remove, "verify_failed", stock, step("remove"), removed, step("verify", "", 1))
 expect("remove", remove, "removed", stock, step("remove"), removed, clean)
 expect("restore", restore, "verify_failed", removed, clean, step("restore"), partial)
-expect("restore", restore, "stock", removed, clean, step("restore"), stock)
+do
+    local _, _, _, result = expect("restore", restore, "stock", removed, clean, step("restore"), stock)
+    check(result.archived == nil, "unexpected archive")
+    local needed = step("status","fygc removed\narchive required\nstate removed\n")
+    local kept = step("status","fygc none\narchive present\nstate stock\n")
+    local consent = {confirm="restore_archive"}
+    expect("restore", restore, "wrong_state", needed, clean)
+    expect("restore", consent, "wrong_state", removed, clean)
+    _, _, _, result = expect("restore", consent, "stock", needed, clean, step("restore"), kept)
+    check(result.archived, "archive after restore")
+    _, _, _, result = expect("status", {}, "stock", kept)
+    check(result.archived, "archive after reload")
+    _, _, _, result = expect("status", {}, "removed",
+        step("status","fygc removed\narchive present\narchive required\nrecovery review\nstate removed\n"),clean)
+    check(result.archived and result.archive_required and result.recovery_review,"archive blocked")
+    for _,bad in ipairs({"archive required","archive present\narchive present","archive private"}) do
+        expect("status", {}, "failed", step("status","fygc none\n" .. bad .. "\nstate stock\n"))
+    end
+    _, _, _, result = expect("restore", restore, "stock", removed, clean,
+        step("restore", "archived recovery\nrestored\n"), stock)
+    check(result.archived == true, "missing archive")
+    _, _, _, result = expect("restore", restore, "stock", removed, clean,
+        step("restore", "not archived recovery\n"), stock)
+    check(result.archived == nil, "malformed archive marker")
+end
 for rc, code in pairs({[8]="runtime_unknown", [9]="busy"}) do
     expect("status", {}, code, step("status", "", rc))
     expect("restore", restore, code, removed, step("verify", "verify clean\n", rc))
@@ -436,11 +568,11 @@ for _, pkg in ipairs({"gl-sdk4-ui-goodpas", "gl-sdk4-ui-astrowarp", "aw-s2s", "m
 end
 local fixture = os.getenv("FYGC_CONTRACT")
 if fixture then
-    local function actual(action, name)
+    local function actual(action, name, rc)
         local file = assert(io.open(fixture .. "/" .. name, "r"))
         local output = file:read("*a")
         file:close()
-        return step(action, output)
+        return step(action, output, rc)
     end
     local before = actual("status", "stock")
     local after = actual("status", "removed")
@@ -449,5 +581,9 @@ if fixture then
     inventory(expect("remove", remove, "removed", before, step("remove"), after, verified), expected)
     local restored = actual("status", "restored")
     inventory(expect("restore", restore, "stock", after, verified, step("restore"), restored), expected)
+    local unknown = actual("status", "unknown")
+    local _, _, _, warning = expect("remove", remove, "incomplete_removal", unknown,
+        actual("remove", "partial-result", 19), actual("status", "partial"))
+    check(warning.review_only and #warning.unrecognized.binary == 64, "missing helper digest")
 end
 print("Unit 4 RPC checks passed", checks)

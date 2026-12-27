@@ -111,7 +111,10 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
       if (mode==='timeout') throw Error('unknown');
       return {ok:true,state:'deleted'};
     }
-    assert(JSON.stringify(args)===JSON.stringify({confirm:method}),'confirm');
+    if (method==='restore' && settings.archive_required) {
+      assert(args.confirm==='restore_archive','explicit archive consent');
+      settings={archived:true};
+    } else assert(JSON.stringify(args)===JSON.stringify({confirm:method}),'confirm');
     actions.push(method);
     if (mode==='pause') return new Promise(resolve=>{hold=resolve});
     if (mode==='timeout') throw Error('private');
@@ -123,8 +126,12 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
       if (mode==='malformed') reply.version='<private>';
       return reply;
     }
+    if (mode==='incomplete' && method==='remove') {
+      state='partial';
+      return {ok:false,code:'incomplete_removal',review_only:true,unrecognized:settings.unrecognized};
+    }
     if (mode==='wrong') return {ok:true,state,components};
-    if (['busy','runtime_unknown','refused','preflight_unavailable'].includes(mode))
+    if (['busy','runtime_unknown','refused','archive_changed','schedule_conflict','preflight_unavailable'].includes(mode))
       return {ok:false,code:mode};
     state = method==='restore' ? 'stock' : 'removed';
     return status();
@@ -217,10 +224,16 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   assert(dialog.querySelectorAll('li').length===4,'modern component count');
   for (const label of ['GL.iNet Account','GoodCloud & remote terminal','Site-to-Site','GoodPAS'])
     assert(dialog.querySelector('ul').textContent.includes(label),'modern list '+label);
-  click('Restore GoodCloud'); click('Confirm restore'); await Promise.resolve();
+  settings={archive_required:true,archived:true}; recovery_review=true;
+  dialog.close(); manage(); await settle(); check('cannot overwrite an existing archive');
+  settings={archive_required:true}; recovery_review=undefined;
+  click('Check status'); await settle();
+  click('Restore GoodCloud'); check('/etc/gl-fygc-conflicts/'); check('credentials'); click('Confirm restore'); await Promise.resolve();
+  check('/etc/gl-fygc-conflicts/'); check('private recovery');
   check('GoodCloud installed');
   check('Reload admin page');
-  click('Delete plugin'); check('Reload the admin page after deletion'); click('Cancel');
+  click('Delete plugin'); check('Reload the admin page after deletion'); check('credentials'); click('Cancel');
+  dialog.close(); manage(); await settle(); check('private recovery'); settings={};
   assert(menu().lastElementChild.textContent==='FYGC Helper','stock label');
   const group=document.createElement('li'), cloud=document.createElement('span');
   group.innerHTML='<span class="menu-title">Cloud Services</span><ul><li>GoodCloud</li></ul>';
@@ -287,9 +300,86 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     click('Check status'); await settle(); check('GoodCloud removed');
   }
   assert(actions.length===6,'no automatic mutation retries');
+  mode='incomplete'; state='stock';
+  const digest='12ab'.repeat(16);
+  settings={unrecognized:{binary:digest,script:'unavailable'}};
+  dialog.close(); manage(); await settle(); check('Unrecognized executable'); check('Remove GoodCloud');
+  click('Remove GoodCloud'); check('will leave'); click('Confirm removal'); await settle();
+  check('Files for review'); check('/usr/bin/mptun'); check('SHA-256');
+  check('All other cloud components'); check('package lists');
+  check('manual'); check('firmware upgrade');
+  const digestField=dialog.querySelector('textarea');
+  assert(digestField.readOnly && digestField.value===digest,'incorrect checksum');
+  assert(digestField.scrollHeight<=digestField.clientHeight,'checksum clipped');
+  assert(dialog.querySelectorAll('.evidence button').length===1,'copy only available hashes');
+  const exec=document.execCommand;
+  Object.defineProperty(navigator,"clipboard",{configurable:true,value:undefined});
+  let copied;
+  document.execCommand=op=>{
+    if (op==='copy') copied=digestField.value.slice(digestField.selectionStart,digestField.selectionEnd);
+    return false;
+  };
+  click('Copy SHA-256'); await settle();
+  assert(copied===digest,'copy did not select exact hash');
+  check('Copy manually');
+  document.execCommand=()=>true;
+  click('Copy manually'); await settle(); check('Copied');
+  document.execCommand=exec;
+  check('/etc/init.d/mptun'); check('unavailable'); check('malware'); check('Investigate');
+  assert(!dialog.textContent.includes('verified') && !dialog.textContent.includes('Restore GoodCloud'),'incomplete success');
+  settings.review_only=true;
+  click('Check status'); await settle(); check('Files for review'); check('All other cloud components');
+  delete settings.review_only;
+  click('Check status'); await settle(); check('Incomplete installation');
+  check('Other cloud components may still be present'); check('finish removal or restore');
+  assert(!dialog.textContent.includes('All other cloud components'),'stale removal claim');
+  assert(dialog.querySelector('textarea').value===digest,'missing status checksum');
+  settings.shutdown=true;
+  click('Check status'); await settle(); check('mptun shutdown link');
+  assert(!dialog.textContent.includes('mptun startup link') && !dialog.textContent.includes('All other cloud components'),'shutdown warning');
+  delete settings.shutdown;
+  settings.running=true; settings.boot=true;
+  click('Check status'); await settle(); check('/usr/bin/mptun is running'); check('mptun startup link');
+  assert(!dialog.textContent.includes('All other cloud components'),'active warning reassured');
+  settings={unrecognized:{binary:'private'}};
+  click('Check status'); await settle();
+  assert(!dialog.textContent.includes('private') && !dialog.querySelector('textarea') && !dialog.textContent.includes(digest),'untrusted or stale report');
+  settings={};
+  mode='archive_changed'; state='removed';
+  dialog.close(); manage(); await settle();
+  click('Restore GoodCloud'); click('Confirm restore'); await settle();
+  check('private archive'); check('No files were restored');
+  assert(!sessionStorage.getItem('fygc.checkRequired'),'retained archive refusal');
+  assert(!dialog.textContent.includes('may still be running'),'archive refusal incorrectly uncertain');
+  click('Check status'); await settle(); check('Restore GoodCloud');
+  mode='pause'; click('Restore GoodCloud'); click('Confirm restore');
+  await redraw(); manage(); check('change is running');
+  hold({ok:false,code:'archive_changed'}); await settle(); check('No files were restored');
+  assert(!sessionStorage.getItem('fygc.checkRequired'),'remount retained archive refusal');
+  const priorReads=reads;
+  await redraw(); await settle(); manage(); await settle(); check('Restore GoodCloud');
+  assert(reads>priorReads && !dialog.textContent.includes('may still be running'),'stale archive refusal');
+  mode='schedule_conflict';
+  for (const [method,label,confirm] of [
+    ['prepare','Prepare permissions','Confirm permissions'],
+    ['remove','Remove GoodCloud','Confirm removal'],
+    ['restore','Restore GoodCloud','Confirm restore']
+  ]) {
+    state=method==='restore' ? 'removed' : 'stock';
+    settings=method==='prepare' ? {preparation:true} : {};
+    dialog.close(); manage(); await settle();
+    const before=actions.length;
+    click(label); click(confirm); await settle(); branded();
+    check('AstroWarp scan schedule (aw_arp_scan)');
+    check('Keep your scheduled tasks intact');
+    assert(!dialog.textContent.includes('may still be running'),'schedule error incorrectly uncertain');
+    click('Check status'); await settle(); check(label);
+    assert(actions.slice(before).join(',')===method,'unexpected schedule conflict actions for '+method);
+  }
   for (mode of ['preflight_unavailable','runtime_unknown','refused']) {
     state='stock'; dialog.close(); manage(); await settle(); branded();
     click('Remove GoodCloud'); click('Confirm removal'); await settle(); branded();
+    assert(!dialog.textContent.includes('aw_arp_scan'),'unrelated error reported as schedule conflict');
     if (mode==='preflight_unavailable') {
       check('No changes were made');
       assert(!dialog.textContent.includes('may still be running'),'preflight incorrectly uncertain');
