@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Supplemental offline regression. Requires a Git checkout with v1.0.0–v1.0.4 tags.
+"""Supplemental offline regression. Requires a Git checkout with v1.0.0–v1.0.5 tags.
 Run from the project root, once per shell (dash or busybox sh):
 bwrap --die-with-parent --unshare-pid --ro-bind / / --proc /proc \
   --dev /dev --tmpfs /tmp --tmpfs "$PWD/tests/tmp" python3 -B tests/older-updaters.py dash
@@ -93,7 +93,7 @@ case "$*" in
 *'--simulate add'*) echo "(1/1) Upgrading gl-fygc-helper ($OLD-r1 -> $NEXT-r1)" ;;
 *'list --installed'*) echo "gl-fygc-helper-$NEXT-r1 noarch" ;;
 *payload.*)
-    if [ "$TIMER" = during ]; then
+    if [ "$TIMER" = during ] && [ -f "$FYGC_ROOT/$JOB" ]; then
         dir=$FYGC_ROOT/tmp/gl_crontabs
         mkdir -p "$dir/crontabs.d"
         cp -p "$FYGC_ROOT/$JOB" "$dir/crontabs.d/aw_arp_scan"
@@ -125,10 +125,13 @@ def run(script, *args, expected=0):
     return result.stdout
 
 
-for minor in range(5):
+for minor in range(6):
     writer = f"1.0.{minor}"
     release = subprocess.check_output(["git", "show", f"v{writer}:{source}"], text=True)
     assert f'VERSION="{writer}"' in release
+    if minor == 5:
+        release = re.sub(r"^LEGACY_AW_SHA256=[0-9a-f]{64}$",
+                         "LEGACY_AW_SHA256=" + hashlib.sha256(fragment).hexdigest(), release, flags=re.M)
     write(work / "previous", release)
     for pm in ("opkg", "apk"):
         label = f"{writer}-{pm}"
@@ -137,6 +140,34 @@ for minor in range(5):
         subprocess.run(["tests/mkfixture.sh", original, pm, "ddns-on"], check=True)
         env = dict(PATH=f"{work}:{repo}/tests/stubs:{os.defpath}", FYGC_ROOT=str(original),
                    OLD=writer, NEXT=version, WORK=str(work), JOB=job)
+        if minor == 3:
+            # Direct upgrade from the first announced version. Run the tagged
+            # updater without an intermediate install, in both cloud states.
+            for state in ("stock", "removed"):
+                base = work / (label + "-jump-" + state)
+                shutil.copytree(original, base, symlinks=True)
+                env.update(FYGC_ROOT=str(base), FYGC_CORE_ONLY="1", TIMER="clean")
+                if state == "removed":
+                    run(work / "previous", "remove", "--yes")
+                driver(release, base)
+                prefs = base / "etc/gl-fygc-updates"
+                write(prefs, "FYGC1 notify - - - -\n", 0o600)
+                ddns = base / "etc/config/gl_ddns"
+                before = ddns.read_bytes()
+                assert run(base / engine, "status").startswith(f"gl-fygc-helper {writer}\n")
+                assert run(base / engine, "update", "--confirm-" + state) == f"installed {version}\n"
+                expected = ["verify-package", "status"] + (["verify"] if state == "removed" else [])
+                assert (base / "tmp/calls").read_text().splitlines() == expected
+                current = run(work / "candidate", "status")
+                assert current.startswith(f"gl-fygc-helper {version}\n") and current.endswith(f"state {state}\n")
+                assert prefs.read_text().split()[:2] == ["FYGC1", "notify"]
+                if state == "removed":
+                    assert run(work / "candidate", "verify") == "verify clean\n"
+                    run(work / "candidate", "restore")
+                    assert run(work / "candidate", "status").endswith("state stock\n")
+                assert ddns.read_bytes() == before
+                print(label, "direct to", version, state, "passed", flush=True)
+            env.update(FYGC_ROOT=str(original), FYGC_CORE_ONLY="0")
         run(work / "previous", "remove", "--yes")
         driver(release, original)
         write(original / job, fragment.decode(), 0o755)
@@ -149,6 +180,15 @@ for minor in range(5):
                 # Older helpers reject an already active orphan before the upgrade.
                 write(base / "tmp/gl_crontabs/crontabs.d/aw_arp_scan", fragment.decode(), 0o755)
                 write(base / "tmp/gl_crontabs/root", fragment.decode())
+            if minor == 5:
+                # 1.0.5 detects even an inactive persistent orphan before updating.
+                run(base / engine, "verify", expected=1)
+                run(base / engine, "update", "--confirm-removed", expected=4)
+                assert not calls.exists()
+                run(base / engine, "reapply")
+                assert not (base / job).exists()
+                assert run(base / engine, "verify") == "verify clean\n"
+            elif timer == "before":
                 refusal = run(base / engine, "verify", expected=1).splitlines()
                 assert refusal == ["FOUND cron aw_arp_scan", "verify failed 1"], (label, refusal)
                 assert "check purge refuse verify" in run(base / engine, "purge", "--dry-run", expected=4).splitlines()
@@ -159,6 +199,9 @@ for minor in range(5):
             assert result == f"installed {version}\n", (label, timer, result)
             assert calls.read_text().splitlines() == ["verify-package", "status", "verify"]
             assert not (base / "etc/gl-fygc-updates").exists()
+            if minor == 5:
+                assert run(work / "candidate", "verify") == "verify clean\n"
+                continue
             assert (base / job).read_bytes() == fragment
             run(work / "candidate", "verify", expected=1)
             run(work / "candidate", "reapply")

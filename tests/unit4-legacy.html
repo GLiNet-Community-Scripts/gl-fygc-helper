@@ -84,7 +84,7 @@
   window.$request=()=>{ failures.push('unexpected fallback'); throw Error('unexpected fallback'); };
   let preparation=!['#/internet','#delete'].includes(location.hash), prepMode='timeout';
   window[location.search==='?icon'?'$request':'$rpcRequest']=async (op,[sid,obj,method,args],options)=>{
-    contract(options?.isCancel===false && options.timeout===(method==='status'?90000:260000),'RPC options');
+    contract(options?.isCancel===false && options.timeout===(method==='status'?120000:350000),'RPC options');
     contract(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
     if (method==='delete') {
       contract(args?.confirm==='delete_stock','legacy delete scope');
@@ -92,7 +92,7 @@
       return {ok:true,state:'deleted'};
     }
     if (method!=='status') {
-      contract(args?.confirm===method,'confirmation');
+      contract(args?.confirm===(method==='remove'?'remove_scan_v1':method),'confirmation');
       actions.push(method);
       if (method==='prepare') {
         contract(Object.keys(args).length===1 && preparation,'prepare scope');
@@ -221,7 +221,7 @@
     delete window.$request;
     if (!missing) window.$rpcRequest={call:fallback};
     click('Confirm permissions'); await settle();
-    assert(dialog.textContent.includes('Status unavailable') &&
+    assert(dialog.textContent.includes('No complete response from the router') &&
       !sessionStorage.getItem('fygc.checkRequired') && !actions.length,'undispatched write marked pending');
     window.$rpcRequest=modern;
     window.$request=fallback;
@@ -229,7 +229,7 @@
   }
   for (prepMode of ['timeout','still-required']) {
     click('Prepare permissions'); click('Confirm permissions'); await settle();
-    assert(dialog.textContent.includes('Check the last change') &&
+    assert(dialog.textContent.includes('Waiting for confirmation') &&
       !dialog.textContent.includes('Remove GoodCloud'),'unverified preparation');
     const count=actions.length;
     click('Check status'); await settle();
