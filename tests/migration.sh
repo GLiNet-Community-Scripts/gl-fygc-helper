@@ -307,7 +307,7 @@ for pm in opkg apk; do
 	check cmp -s "$from/$state/saved$cfg" "$root/etc/gl-fygc-conflicts/saved$cfg"
 	# Exercise the replacement's post-install contract under the old writer's inherited
 	# directory lock. Only the journal version is modeled here, not a package install.
-	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.4; do
+	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.4 1.0.5; do
 		label=older-writer-$pm-$writer
 		image 5.4 cloud "$label"
 		src=$repo/src/scripts/gl-fygc-helper

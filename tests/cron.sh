@@ -113,6 +113,113 @@ one_retirement() {
 	check cmp -s "$state/saved$job" "$work/pinned"
 }
 for pm in opkg apk; do
+	for defect in clean copy-dir copy-empty copy-prefix copy-zeroed copy-long copy-hard copy-link copy-perms copy-final copy-foreign copy-extra copy-mode pending parked interrupted interrupted-table interrupted-live interrupted-backup stop-failed changed claimed rom-claimed altered duplicate alias unsafe unrelated truncated multiline absent conflict; do
+		unbound "isolate-$defect"
+		legacy
+		engine=$original_engine
+		cp "$part" "$work/unknown"
+		archive=$root/etc/gl-fygc-scan
+		case "$defect" in
+		copy-*)
+			mkdir -m 700 "$archive"
+			copy=$archive/aw_arp_scan.${digest%% *}.part
+			case "$defect" in
+			copy-dir) ;;
+			copy-extra) touch "$archive/.other" ;;
+			copy-empty) touch "$copy"; chmod 600 "$copy" ;;
+			copy-prefix) head -c 8 "$part" >"$copy"; chmod 600 "$copy" ;;
+			copy-zeroed) dd if=/dev/zero bs=8 count=1 of="$copy" 2>/dev/null; chmod 600 "$copy" ;;
+			copy-long) cp "$part" "$copy"; echo more >>"$copy"; chmod 600 "$copy" ;;
+			copy-hard) ln "$work/unknown" "$copy"; chmod 600 "$copy" ;;
+			copy-link) ln -s "$work/unknown" "$copy" ;;
+			copy-perms) chmod 755 "$archive"; touch "$copy"; chmod 600 "$copy" ;;
+			copy-final) head -c 8 "$part" >"$archive/aw_arp_scan"; chmod 600 "$archive/aw_arp_scan" ;;
+			copy-foreign) echo foreign >"$archive/foreign.part"; chmod 600 "$archive/foreign.part" ;;
+			copy-mode) head -c 8 "$part" >"$copy"; chmod 644 "$copy" ;;
+			esac ;;
+		pending|parked|interrupted*)
+			mkdir -m 700 "$archive"
+			cp "$part" "$archive/aw_arp_scan"; chmod 600 "$archive/aw_arp_scan"
+			mv "$part" "$held"
+			if [ "$defect" != pending ]; then cp "$work/clean" "$tab"; fi
+			# Power loss between unlinking the held copy and the persistent file.
+			case "$defect" in interrupted*) rm "$held" ;; esac
+			case "$defect" in
+			interrupted-table) echo '# changed' >>"$tab" ;;
+			interrupted-live) cp "$work/original" "$tab" ;;
+			interrupted-backup) echo '# changed' >>"$archive/aw_arp_scan" ;;
+			esac ;;
+		stop-failed)
+			echo '{"gl-cloud":{"instances":{"instance1":{"running":true}}}}' >"$root/tmp/procd-gl-cloud"
+			echo 'exit 1' >>"$root/etc/init.d/gl-cloud"
+			cp -p "$root/etc/init.d/gl-cloud" "$root/rom/etc/init.d/gl-cloud" ;;
+		claimed) echo "$job" >"$lists/other.list" ;;
+		rom-claimed) echo "$job" >"$root/rom${lists#"$root"}/other.list" ;;
+		altered) echo '# changed' >>"$tab" ;;
+		duplicate) cp "$part" "$parts/extra"; cat "$parts"/* >"$tab" ;;
+		alias) ln "$root$job" "$root/alias" ;;
+		unsafe) chmod 777 "$parts" ;;
+		unrelated) printf 'MAILTO=other\n' >"$part"; cp "$part" "$root$job"; cat "$parts"/* >"$tab" ;;
+		truncated) printf 'no newline' >"$parts/alpha"; cat "$parts"/* >"$tab" ;;
+		multiline) cat "$work/unknown" >>"$part"; cp "$part" "$root$job"; cat "$parts"/* >"$tab" ;;
+		absent) rm "$part"; cp "$work/clean" "$tab" ;;
+		conflict) mkdir -m 700 "$archive"; echo conflict >"$archive/aw_arp_scan"; chmod 600 "$archive/aw_arp_scan" ;;
+		esac
+		unchanged 2 isolate-scan
+		export FYGC_CORE_ONLY=1
+		if [ "$defect" = clean ]; then
+			chmod 775 "$root/etc" "$root/rom/etc"
+			run 0 prepare --confirm-0755
+			check cmp -s "$tab" "$work/original"
+			check test ! -e "$archive"
+		fi
+		case "$defect" in
+		clean|copy-dir|copy-prefix|copy-empty|copy-zeroed|pending|parked|interrupted|stop-failed|changed)
+			unchanged 0 status
+			if [ "$defect" = interrupted ]; then check grep -qxF 'scan backup retained' "$work/out"; fi
+			if [ "$defect" = copy-prefix ]; then check test "$(grep -c '^scan backup ' "$work/out")" = 0; fi
+			unchanged 21 remove
+			check test "$(tail -n 1 "$work/out")" = "scan ${digest%% *}"
+			unchanged 18 isolate-scan
+			export FYGC_SCAN_SHA256="${digest%% *}"
+			if [ "$defect" = changed ]; then
+				sed -i 's/target/changed/' "$part"; cp "$part" "$root$job"; cat "$parts"/* >"$tab"
+				unchanged 18 isolate-scan
+				check test "$(grep -cxF 'scan isolated' "$work/out")" = 0
+			else
+				if [ "$defect" = stop-failed ]; then
+					run 4 isolate-scan
+					check grep -qxF 'check runtime refuse gl-cloud' "$work/out"
+				else run 0 isolate-scan; fi
+				check test "$(grep -cxF 'scan isolated' "$work/out")" = 1
+				unchanged 0 status
+				check grep -qxF 'scan backup retired' "$work/out"
+				check test ! -e "$archive/aw_arp_scan.${digest%% *}.part"
+				check test ! -e "$part"
+				check test ! -e "$held"
+				check test ! -e "$root$job"
+				check cmp -s "$tab" "$work/clean"
+				check cmp -s "$archive/aw_arp_scan" "$work/unknown"
+				check test "$(stat -c %a "$archive/aw_arp_scan")" = 600
+				check test "$(stat -c %a "$archive")" = 700
+				if [ "$defect" = stop-failed ]; then
+					check test -f "$root/usr/bin/gl-cloud"
+					unset FYGC_CORE_ONLY FYGC_SCAN_SHA256
+					continue
+				fi
+				run 0 verify
+				run 0 restore
+				check test ! -e "$root$job"
+				check cmp -s "$tab" "$work/clean"
+				check cmp -s "$archive/aw_arp_scan" "$work/unknown"
+			fi ;;
+		*)
+			unchanged 18 remove
+			export FYGC_SCAN_SHA256="${digest%% *}"
+			unchanged 18 isolate-scan ;;
+		esac
+		unset FYGC_CORE_ONLY FYGC_SCAN_SHA256
+	done
 	for defect in valid sole changed runtime table duplicate permissions link claimed listlink absent interrupted; do
 		fixture retained-$defect
 		legacy
