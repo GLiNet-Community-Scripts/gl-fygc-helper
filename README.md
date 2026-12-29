@@ -120,7 +120,8 @@ Prefer a guided installation? Visit the [FYGC Helper website](https://remotetoho
 ### Option A — Install through gl-open-repo
 
 1. If you haven't added the [community feed](https://gl-repo.remotetohome.io/) yet,
-   follow the [one-time setup guide](https://gl-repo.remotetohome.io/#setup).
+   read the [requirements](https://gl-repo.remotetohome.io/#requirements) and follow the
+   setup steps for your package manager.
    Verify the keyring checksum before installing it. The keyring adds the feed and its
    signing keys to your router.
 2. Open **Applications → Plug-ins** in the GL.iNet admin panel.
@@ -743,16 +744,29 @@ dashboard warns about the offline installer cache, [check recovery readiness](do
 before upgrading firmware. This cache restores the package manager entry. Your saved
 GoodCloud settings are stored separately.
 
-**Using the community feed on the MT3000 with 4.11.2-op25 beta 1?** The GL
-Plug-ins page can report success while leaving the old version installed.
-With the community feed configured and FYGC unpinned, run
-`apk upgrade gl-fygc-helper` over SSH.
-Reload the admin page and check the version in FYGC.
+**Updating an installed copy through gl-open-repo on OP25?** On the MT3000 with
+4.11.2-op25 beta 1, use SSH for feed upgrades. The GL Plug-ins page reported success
+but left the old version installed in our test. FYGC 1.0.1’s updater or a manual file installation can also pin
+FYGC to one version, causing `apk upgrade` to skip it.
 
-**Upgrading from FYGC 1.0.1 on OP25?** The older updater can pin FYGC to
-the version it installs. If you used **Update FYGC**, a later `apk upgrade`
-may skip FYGC. Use `apk add -u gl-fygc-helper` for your next feed upgrade.
-You can also keep using **Update FYGC** without a community feed.
+With the [community feed](#install-through-gl-open-repo) configured, run these commands
+over SSH one at a time.
+Stop if a command fails. After refreshing the package list, `apk add` clears any
+file pin so `apk upgrade` can update FYGC by name.
+
+```sh
+apk update
+apk add gl-fygc-helper
+apk upgrade gl-fygc-helper
+apk list --installed gl-fygc-helper
+```
+
+Compare the installed version with the [feed catalog](https://github.com/RemoteToHome-io/gl-open-repo#what-is-in-the-feed).
+If the installed version is older, check the feed refresh output and [report a feed issue](https://github.com/RemoteToHome-io/gl-open-repo/issues)
+if the problem persists. If it is newer, keep it. Reload the admin page and check FYGC for warnings.
+
+You can use **Update FYGC** without a feed. If you do this from 1.0.1, use the full
+sequence above the next time you upgrade through the feed.
 
 In the full management panel, choose an update mode and select **Save**.
 Automatic installation lets the release signer deliver code that runs as root

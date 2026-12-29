@@ -212,7 +212,8 @@ pin, FYGC attempts a single offline add by name only when the simulation
 lists no package changes. A failed check stops the transaction and requires
 inspection of the installed version and world entry. An older updater or a
 manual file install can still write a checksum pin. With the community feed
-configured, `apk add -u gl-fygc-helper` requests a feed upgrade by name.
+configured, follow the [OP25 feed upgrade steps](../README.md#updating-fygc)
+to clear the pin before requesting an upgrade by name.
 
 A direct package hook waits up to ten seconds for the package manager to
 finish before asking the internal `refresh-cache` command to repair a verified stale pair or an intact older pair whose signature no longer verifies.
