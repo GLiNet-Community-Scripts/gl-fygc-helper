@@ -132,8 +132,8 @@ for pm in opkg apk; do
 	unchanged 15 resume-removal
 	rm "$root/etc/gl-fygc-updates"
 	sed -i "s/enabled '0'/enabled '1'/" "$root/etc/config/gl-mesh"
-	blocked resume-removal
-	sed -i "s/enabled '1'/enabled '0'/" "$root/etc/config/gl-mesh"
+	unchanged 0 status
+	offer resume-removal >/dev/null || fail mesh-resume
 	cp -p "$state/state" "$work/prev"
 	sed -i 's/^firmware=.*/firmware=9.9.8/' "$state/state"
 	blocked resume-removal

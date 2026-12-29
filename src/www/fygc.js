@@ -67,7 +67,7 @@
     .evidence button { padding:5px 10px; min-height:34px; font-size:12px }
     .evidence small { display:block; margin-top:4px }
     .diagnostic { border-top:1px solid var(--edge); padding-top:12px; overflow-wrap:anywhere }
-    .diagnostic details { margin-top:10px }
+    .diagnostic details { margin:10px 0 }
     .diagnostic textarea { display:block; margin:10px 0; width:100%; font:12px/1.5 monospace;
       border:1px solid var(--edge); background:var(--soft); color:var(--ink); padding:8px }
     .diagnostic button, main > button { margin:10px 8px 0 0 }
@@ -151,7 +151,7 @@
   let components = [];
   let evidence = [];
   let running = false, boot = false, shutdown = false, archiveRequired = false, archived = false;
-  const archiveNotice = 'FYGC found a private recovery path at /etc/gl-fygc-conflicts/. It may contain credentials. Deleting FYGC leaves it on the router. Keep it secure.';
+  const archiveNotice = 'FYGC kept a private recovery archive in /etc/gl-fygc-conflicts/. It may contain credentials. Do not share it. Deleting FYGC leaves it on the router. A firmware upgrade can erase it. If you need those settings, ask for help on GitHub before upgrading.';
   function readEvidence(files) {
     if (files === undefined) return [];
     if (!files || typeof files !== 'object' || Array.isArray(files)) return null;
@@ -197,8 +197,8 @@
     const warning = element('div','','warning');
     warning.append(element('strong',plural ? 'Unrecognized executables' : 'Unrecognized executable'));
     if (running) warning.append(element('p','The unrecognized program /usr/bin/mptun is running.'));
-    if (boot) warning.append(element('p','The router has an mptun startup link. Check whether /etc/init.d/mptun exists before rebooting.'));
-    if (shutdown) warning.append(element('p','The router has an mptun shutdown link. Check whether /etc/init.d/mptun exists before shutting down.'));
+    if (boot) warning.append(element('p','The router has an mptun startup link. Ask the FYGC maintainers on GitHub before rebooting if you do not recognize it.'));
+    if (shutdown) warning.append(element('p','The router has an mptun shutdown link. Ask the FYGC maintainers on GitHub before shutting down if you do not recognize it.'));
     const reason = 'The cloud package lists on this router don’t include ' + subject + '. ';
     const action = state === 'stock' ? 'FYGC will leave ' + subject + ' in place.'
       : otherComponentsRemoved ? 'FYGC left ' + subject + ' in place. All other cloud components were removed as intended.'
@@ -206,7 +206,7 @@
       : 'Other cloud components may still be present. FYGC couldn’t verify that removal finished.';
     warning.append(element('p',reason + action),
       element('p','A firmware upgrade may have left ' + subject + ' behind. Another program, including malware, could also have added or changed ' +
-        (plural ? 'them.' : 'it.') + ' Investigate the path and checksum before deciding whether to remove anything manually.'));
+        (plural ? 'them.' : 'it.') + ' Do not run or manually delete unknown files. Include the paths and available checksums if you report this on GitHub.'));
     for (const {path,hash} of evidence) warning.append(checksumControl(path,hash));
     body.append(warning);
   }
@@ -224,17 +224,17 @@
     if (data.packaged !== true) return '';
     const notes = [];
     if (data.registration === 'broken') {
-      notes.push('The package manager reports a broken FYGC installation. Repair it before updating or deleting FYGC.');
+      notes.push('The package manager reports a broken FYGC installation. Select Report an issue on GitHub before updating or deleting FYGC.');
     }
-    if (data.registration === 'absent') notes.push('FYGC is missing from the package manager. After a reboot, wait a few minutes and check again.');
+    if (data.registration === 'absent') notes.push('FYGC is missing from the package manager. If you just rebooted, wait a few minutes and reopen FYGC Helper. If still missing, select Report an issue on GitHub before reinstalling.');
     if (data.registration_required === true) {
       notes.push(data.cache === 'ready'
-        ? 'Before updating FYGC, restore APK registration from the matching cache over SSH with gl-fygc-helper register-local. If it fails, ask the FYGC maintainers on GitHub.'
-        : 'Ask the FYGC maintainers on GitHub for help restoring APK registration before updating FYGC. A matching installer cache is required.');
+        ? 'The offline installer is ready. Select Report an issue on GitHub for help restoring APK registration before updating.'
+        : 'Select Report an issue on GitHub for help restoring APK registration before updating FYGC. A matching installer cache is required.');
     } else if (['missing','stale','invalid'].includes(data.cache)) {
       const advice = data.cache !== 'invalid' && data.updatable === true && !restrictedUpdates(data)
         ? 'Select Update FYGC before upgrading firmware to refresh the cache, even if FYGC is current.'
-        : 'Review package recovery before upgrading firmware.';
+        : 'Wait to upgrade firmware. Select Report an issue on GitHub for help with the offline installer.';
       notes.push('The offline installer cache is ' + data.cache + '. ' + advice);
     }
     return notes.join(' ');
@@ -270,8 +270,8 @@
     }
     return info;
   }
-  const reviewMessage = 'Some original files are missing from this firmware or saved settings conflict. ' +
-    'FYGC kept your recovery data. Review gl-fygc-helper restore --dry-run on the command line before restoring.';
+  const reviewMessage = 'Original files may be missing or saved settings may conflict. Leave FYGC installed. ' +
+    'Select Check status if available. If the warning remains, select Report an issue on GitHub before restoring or upgrading firmware.';
   const reloadNotice = 'Change verified. Reload the admin page to refresh the vendor menus.';
   function componentNames(flags) {
     const names = [];
@@ -285,40 +285,47 @@
   }
   // Browser storage holds only a check hint and notice acknowledgments. Always read fresh state.
   const flag = 'fygc.checkRequired';
-  const uncertain = 'A change may still be running. Wait for it to finish, then check status before trying again.';
-  const repair = 'Keep your backup. Do not retry Update FYGC or use Delete plugin. ' +
-    'Run gl-fygc-helper status to check the engine version and cloud state. ' +
-    'If repair is needed, verify the official package for that exact version before a manual reinstall. ' +
-    'If unsure, ask the FYGC maintainers on GitHub.';
-  const updateUnknown = 'FYGC may be partially installed. The update may still be running. Wait for it to finish. ' + repair;
+  const uncertain = 'A change may still be running. Wait for it to finish, then select Check status. This will not repeat the change.';
+  const deletionUnknown = 'The router did not confirm deletion. Wait a few minutes, then reload the admin page. If FYGC is still visible, select Check status. If it disappears, check System → Software → Installed in LuCI. If you cannot check, report the issue before reinstalling.';
+  function pendingNotice() {
+    return needsCheck === 'update' ? updateUnknown : needsCheck === 'delete' ? deletionUnknown : uncertain;
+  }
+  const repair = 'FYGC needs repair. Do not use Update FYGC or Delete plugin. Select Check status. ' +
+    'If the warning remains, select Report an issue on GitHub before reinstalling. Wait to upgrade firmware.';
+  const updateUnknown = 'The update may still be running. Wait a few minutes, select Check status, then reload the admin page. ' +
+    'Compare the installed version with the latest stable FYGC release on GitHub. Check that GoodCloud is in the same state and no warnings appear. If anything is unclear, report it on GitHub before updating, deleting or reinstalling FYGC or upgrading firmware.';
   const updateStops = {
-    busy:'Wait for any firmware upgrade or other operation to finish before updating FYGC.',
-    refused:'FYGC stopped before installing the update. Check status and review the installation from the command line.',
-    recovery_review:'Update stopped before installation. Keep your recovery data and review the restore or cleanup with the FYGC maintainers on GitHub.',
-    update_preflight:'FYGC stopped before installation. No update was installed. Check download access, free space and package manager availability. Never bypass verification.',
-    update_repair:'FYGC stopped before installation. Check the existing package files. ' + repair
+    busy:'Wait for the firmware upgrade or other operation to finish, then select Check status.',
+    refused:'FYGC stopped before installing the update. Select Check status and resolve any warning before updating again.',
+    recovery_review:'FYGC stopped before installation because it could not verify recovery data. ' + reviewMessage,
+    update_preflight:'No update was installed. Check Internet in the admin panel. Include any download or storage warning if you report the issue. ' +
+      'Wait for other package operations to finish. Select Check status before retrying. Never bypass verification.',
+    update_repair:'FYGC stopped before installation because the existing package files need attention. ' + repair
   };
-  const recovery = 'Check status before you finish removal or restore the files.';
+  const removalChecks = 'Check whether GoodPAS (AstroWarp) or Site-to-Site is on, or the hardware switch is assigned to GoodPAS. Turn these off or reassign the switch only if you no longer need them.';
   const messages = {
-    busy:'Wait for the current operation to finish, then check status.',
-    invalid_preferences:'FYGC cannot verify its update settings. Check the package and backup first. See the README for command-line recovery with gl-fygc-helper preferences manual.',
-    confirmation_required:'A cloud binding or active mesh requires review. Run gl-fygc-helper remove --yes --dry-run from a local connection. Automatic removal can pause after a firmware upgrade.',
-    preparation_required:'Check status to prepare directory permissions before removal.',
+    busy:'Another operation is in progress. Wait for it to finish, then select Check status.',
+    invalid_preferences:'FYGC cannot verify its update settings. Select Check status. Dashboard changes are blocked. If this returns, select Report an issue on GitHub.',
+    confirmation_required:'FYGC found a GoodCloud account link. The dashboard cannot remove GoodCloud while this link remains. ' +
+      'Connect by Wi-Fi or Ethernet. If you own the account and no longer need remote access, you can unlink the router in GoodCloud. This may clear the link on the router. If the warning remains or you need remote access, select Report an issue on GitHub.',
+    preparation_required:'Select Check status, then Prepare permissions if offered. Review the change before confirming. Removal is a separate step.',
     recovery_review:reviewMessage,
-    refused:'The helper refused the operation. Check status and review the command-line preview. ' + recovery,
-    preflight_unavailable:'Could not check service status before this change. No changes were made. Wait a moment and check status again.',
-    forbidden:'Sign in as the router administrator to check status.',
-    verify_failed:'FYGC could not confirm the result. Select Check status before retrying. If this continues, run gl-fygc-helper status over SSH.',
-    runtime_unknown:'Service status could not be verified. Wait a moment and check status again. ' + recovery,
-    wrong_state:'The installation changed. Check status before choosing an action.',
-    archive_changed:'Restore now requires a private archive. No files were restored. Check status and review the new confirmation before continuing.',
-    schedule_conflict:'FYGC stopped because it could not verify the AstroWarp scan schedule (aw_arp_scan). Keep your scheduled tasks intact. FYGC cannot safely isolate this task. Share the diagnostic details and upgrade history with the FYGC maintainers on GitHub.',
-    scan_isolated:'FYGC disabled the AstroWarp scan and saved a private copy in /etc/gl-fygc-scan/. It could not confirm that GoodCloud removal finished. Select Check status before continuing. Restoring GoodCloud will leave the scan disabled.',
-    scan_review:'FYGC found an unrecognized AstroWarp scan (aw_arp_scan). A previous attempt may have already disabled it. Continue to complete the backup, disable the task and remove GoodCloud. Cancel leaves the current state unchanged.',
-    failed:'The helper reported an error. Check status again. If this continues, run gl-fygc-helper status over SSH or ask the FYGC maintainers on GitHub.',
-    unavailable:'The helper did not return a complete response. Recovery checks can take longer on some routers. Wait a moment, check your connection and select Check status.',
-    invalid_args:'Reload the admin page. If the request is still rejected, check that the dashboard and helper versions match.',
-    unsupported:'This helper does not support the requested operation. Reload the admin page and check your FYGC version.'
+    refused:'A safety check stopped this action. Some steps may have finished. Select Check status before trying again.',
+    preflight_unavailable:'FYGC could not check the services. No changes were made. Wait for the router to finish starting up, then select Check status.',
+    forbidden:'Sign in to the router as administrator, then reopen FYGC Helper.',
+    verify_failed:'FYGC could not confirm the result. Select Check status before repeating the action. If the result is unclear, use the help section below.',
+    runtime_unknown:'Service status could not be verified. Wait a moment, then select Check status. Do not repeat the change until you know the result.',
+    wrong_state:'The router state changed since you confirmed. Select Check status and review the choices again.',
+    archive_changed:'Restore now requires a private archive. No files were restored. Select Check status, then Restore GoodCloud if offered. Review the new confirmation.',
+    schedule_conflict:'FYGC could not verify the AstroWarp scan schedule (aw_arp_scan). Do not change scheduled tasks. ' +
+      'Select Check status. If you recently updated FYGC, see Troubleshooting before rebooting. If this returns, report it on GitHub.',
+    scan_isolated:'FYGC disabled the AstroWarp scan and saved a private copy. Removal may be unfinished. Select Check status to see your options. Restoring GoodCloud leaves the scan disabled.',
+    scan_review:'FYGC found an unrecognized AstroWarp scan (aw_arp_scan). A previous attempt may have disabled it. ' +
+      'Select Disable task and continue to review the backup and removal plan, or Cancel to leave things as they are.',
+    failed:'The helper reported an error. Select Check status. If this repeats, select Report an issue on GitHub and describe what you selected.',
+    unavailable:'FYGC did not receive a complete response. Check your local connection, wait a moment and select Check status.',
+    invalid_args:'Reload the admin page and reopen FYGC Helper. If the router still rejects the request, select Report an issue on GitHub.',
+    unsupported:'This helper does not support that action. Reload the admin page and reopen FYGC Helper. If the option still fails, select Report an issue on GitHub and include your FYGC version.'
   };
   // Public identifiers are stable even when the wording changes.
   const problems = {
@@ -333,7 +340,7 @@
     archive_changed:['109','Restore needs your confirmation'],
     recovery_review:['110','Recovery files need review'],
     refused:['111','FYGC stopped the requested change'],
-    confirmation_required:['112','Cloud binding or mesh needs review'],
+    confirmation_required:['112','GoodCloud account link needs review'],
     preparation_required:['113','Prepare permissions first'],
     wrong_state:['114','Router state changed'],
     verify_failed:['115','FYGC could not confirm the result'],
@@ -361,30 +368,32 @@
   const recoveryActions = {
     'resume-removal':['Resume removal','Continue removing cloud components using the saved recovery record. This can disconnect cloud management. Use a local connection.'],
     'rollback-removal':['Restore GoodCloud','Put the saved cloud files back and stop automatic removal. Any scan disabled separately stays disabled. Review remote access settings afterward.'],
-    'retry-restore':['Retry restoration','Continue restoring the original cloud files. Keep your backup and check remote access settings afterward.'],
+    'retry-restore':['Retry restoration','Continue restoring the original cloud files. Review remote access settings afterward.'],
     'stop-review':['Stop program','Stop the running mptun service. This may interrupt a tunnel. The file stays in place and the program may start again.'],
     'disable-review':['Stop and disable startup','Stop the running mptun service and back up its startup link before disabling that link. This may interrupt a tunnel. The executable stays in place.'],
     'finish-disable':['Finish disabling startup','The program has stopped. Remove the startup link that matches the saved backup. The executable stays on the router.'],
     'isolate-scan':['Disable task and continue','Back up the unrecognized aw_arp_scan task privately, disable it and continue GoodCloud removal. Restoring GoodCloud will not re-enable this task. Use a local connection.']
   };
   const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-  let scanNotice = '';
-  let choices = {}, problem = '', device = {};
+  let scanNotice = '', retainedScan = false, meshActive = false;
+  let choices = {}, problem = '', device = {}, expandedIssue;
+  const project = 'https://github.com/RemoteToHome-io/gl-fygc-helper';
+  const reportLink = () => externalLink('Report an issue on GitHub ↗',project + '/issues/new?template=fygc-help.yml');
   function diagnostics(issue) {
     const [number,heading] = problems[issue];
     const code = 'FYGC-' + number;
     const section = element('div','','diagnostic note');
-    const project = 'https://github.com/RemoteToHome-io/gl-fygc-helper';
+    section.append(element('p','For more details and next steps, select Troubleshooting below.'));
     section.append(externalLink(code + ' · Troubleshooting', project + '/blob/main/docs/troubleshooting.md#fygc-' + number));
     const details = element('details');
     details.append(element('summary','Need help with FYGC?'),
-      element('p','RemoteToHome maintains FYGC. Review these details before sharing them in a public GitHub issue. Include your upgrade history. Nothing is sent automatically.'));
+      element('p','Review the details below, select Copy diagnostic details and paste them into Dashboard details on the GitHub form. Reports are public. Remove sensitive information before submitting. Nothing is sent automatically.'));
     const lines = [code + ' · ' + heading];
     if (typeof device.model === 'string' && /^GL-[A-Z]+[0-9]+[A-Z]*$/.test(device.model) && device.model.length <= 20)
       lines.push('Model ' + device.model);
     if (typeof device.firmware === 'string' && /^\d+\.\d+\.\d+(?:-op\d+)?$/.test(device.firmware) && device.firmware.length <= 24)
       lines.push('Firmware ' + device.firmware);
-    if (typeof device.helper === 'string' && version(device.helper)) lines.push('FYGC ' + device.helper);
+    if (issue !== 'update_uncertain' && typeof device.helper === 'string' && version(device.helper)) lines.push('FYGC ' + device.helper);
     for (const file of evidence) lines.push(file.path + ' SHA-256 ' + file.hash);
     if (issue === 'scan_review' && isDigest(choices['isolate-scan']))
       lines.push('/etc/gl_crontabs/crontabs.d/aw_arp_scan SHA-256 ' + choices['isolate-scan']);
@@ -405,8 +414,13 @@
       }
       copy.textContent = copied ? 'Copied' : 'Copy manually';
     });
-    details.append(field,copy,externalLink('Report an issue on GitHub ↗',project + '/issues/new'));
-    section.append(details);
+    copy.setAttribute('aria-live','polite');
+    details.dataset.issue = issue;
+    details.open = expandedIssue === issue;
+    details.append(field,copy,element('p','Optional walkthrough. Leave passwords and personal information out of your chat.'),
+      externalLink('Get a step-by-step prompt for ChatGPT or Claude ↗',
+        project + '/blob/main/docs/troubleshooting.md#step-by-step-help-with-chatgpt-or-claude'));
+    section.append(details,reportLink());
     return section;
   }
   function recoveryButtons(body) {
@@ -457,7 +471,7 @@
   let dashboard;
   try {
     const hint = sessionStorage.getItem(flag);
-    if (hint === '1' || hint === 'update' || Object.prototype.hasOwnProperty.call(updateStops,hint)) {
+    if (hint === '1' || hint === 'delete' || hint === 'update' || Object.prototype.hasOwnProperty.call(updateStops,hint)) {
       needsCheck = hint;
     }
   } catch {}
@@ -543,7 +557,7 @@
       method === 'restore' && archiveRequired ? 'restore_archive' : method;
     if (pending || writing || !dashboard || state === 'updated' || (!reading && needsCheck)) return;
     const token = ++generation;
-    choices = {}; problem = ''; scanNotice = '';
+    choices = {}; problem = ''; scanNotice = ''; retainedScan = meshActive = false;
     running = boot = shutdown = archived = archiveRequired = false;
     pending = true;
     notice = '';
@@ -569,7 +583,7 @@
     if (typeof client === 'function') {
       if (!reading) {
         writing = true;
-        markCheck(updating ? 'update' : '1');
+        markCheck(updating ? 'update' : deleting ? 'delete' : '1');
       }
       state = reading ? 'loading' : method;
       render();
@@ -613,7 +627,12 @@
       pending = false;
       markCheck('');
       state = 'updated';
+      device = {...data.device, helper:data.version};
       recoveryNotice = offlineNotice(data);
+      if (recoveryNotice) {
+        problem = data.registration === 'absent' ? 'registration' : 'cache';
+        recoveryNotice = 'Reload the admin page, then reopen FYGC Helper to review the offline installer and package status.';
+      }
       notice = 'FYGC ' + data.version + ' installed. Reload the admin page to use the new version.';
       render();
       return;
@@ -644,7 +663,7 @@
         pending = false;
         state = 'uncertain';
         problem = updating ? 'update_uncertain' : 'uncertain';
-        notice = updating ? updateUnknown : uncertain;
+        notice = pendingNotice();
         render();
       }
       return;
@@ -694,12 +713,14 @@
       updates = updateInfo(data);
       recoveryNotice = offlineNotice(data);
       device = data.device || {};
-      if (data.scan_backup === 'retired' || data.scan_backup === 'retained') {
+      meshActive = data.mesh === true;
+      retainedScan = data.scan_backup === 'retained';
+      if (data.scan_backup === 'retired' || retainedScan) {
         scanNotice = 'FYGC found a private AstroWarp scan backup in /etc/gl-fygc-scan/. ' +
           (data.scan_backup === 'retired' ? 'The original task file is absent. Restoring GoodCloud will not re-enable this copy.'
             : 'The original task file remains. ' + (state === 'stock'
               ? 'Select Remove GoodCloud to review the task.'
-              : 'Leave the scheduled tasks intact and ask the FYGC maintainers to review the scan backup.'));
+              : 'Do not change scheduled tasks. Select Report an issue on GitHub for help.'));
       }
       problem = problemFor(data);
       readChoices(data);
@@ -713,7 +734,7 @@
         notice = choice === 'stop-review' ? 'FYGC stopped the program. The file remains on the router.'
           : choice === 'finish-disable' ? 'FYGC disabled the startup link. The executable remains on the router.'
           : choice === 'disable-review' ? 'FYGC stopped the program and disabled its startup link. The executable remains on the router.'
-          : choice === 'isolate-scan' ? 'FYGC disabled the scheduled task. Keep the backup in /etc/gl-fygc-scan/ private. Reload the admin page to refresh the menus.'
+          : choice === 'isolate-scan' ? 'FYGC disabled the scheduled task. FYGC saved a private copy. Do not share it. Reload the admin page to refresh the menus.'
           : reloadNotice;
       } else if (saving) notice = 'Update settings saved.';
       else if (updating) notice = 'FYGC ' + data.version + ' is up to date.' +
@@ -726,14 +747,24 @@
       problem = typeof code === 'string' && Object.prototype.hasOwnProperty.call(messages,code) && code !== 'scan_review' ? code : 'unavailable';
       notice = typeof code === 'string' && code !== 'scan_review' && Object.prototype.hasOwnProperty.call(messages,code)
         ? messages[code] : messages.unavailable;
-      if (reading && updateStops[needsCheck]) {
+      // Exit 4 can follow a partial stop. Keep the status check required, but
+      // distinguish a returned refusal from a missing reply to a previous write.
+      if (!reading && code === 'refused') {
+        const control = method === 'remove' ? data.control : null;
+        if (control === 'hwswitch' || control === 'goodpas' || control === 's2s')
+          notice = 'FYGC stopped before making any changes. Select Check status before trying again.';
+        if (control === 'hwswitch') notice += ' The hardware switch is assigned to GoodPAS. Reassign it only if you no longer need that shortcut.';
+        else if (control === 'goodpas' || control === 's2s') {
+          notice += ' ' + (control === 'goodpas' ? 'GoodPAS (AstroWarp)' : 'Site-to-Site') + ' is on. Turn it off only if you no longer need it.';
+        } else notice += ' Follow any recovery prompt. If the cause is unclear, select Report an issue on GitHub.';
+      } else if (reading && updateStops[needsCheck]) {
         problem = needsCheck === 'refused' ? 'update_refused' : needsCheck;
         notice += ' ' + updateStops[needsCheck];
       } else if (needsCheck && !['forbidden','invalid_args','confirmation_required',
           'unsupported','wrong_state','busy','preflight_unavailable','preparation_required','recovery_review','schedule_conflict','scan_isolated'].includes(code)) {
         state = 'uncertain';
         problem = needsCheck === 'update' ? 'update_uncertain' : 'uncertain';
-        notice = needsCheck === 'update' ? updateUnknown : notice + ' ' + uncertain;
+        notice = needsCheck === '1' ? notice + ' ' + uncertain : pendingNotice();
       }
     }
     render();
@@ -753,6 +784,7 @@
   function externalLink(label, url) {
     const link = element('a',label);
     link.href = url;
+    link.setAttribute('aria-label',label.replace(' ↗','') + ' (opens in a new tab)');
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     return link;
@@ -942,6 +974,10 @@
     panel.style.top = Math.max(12,Math.min(box.bottom+9,innerHeight-panel.offsetHeight-12))+'px';
   }
   function show(next) {
+    const previousHelp = panel.querySelector('.diagnostic details');
+    if (!panel.open) expandedIssue = undefined;
+    else if (previousHelp) expandedIssue = previousHelp.open ? previousHelp.dataset.issue : undefined;
+    else if (screen !== 'manage' && screen !== 'quick') expandedIssue = undefined;
     screen = next;
     panel.classList.toggle('quick',next === 'quick');
     panel.removeAttribute('style');
@@ -967,13 +1003,31 @@
       if (notice) body.append(element('p',notice));
       if (scanNotice) body.append(element('p',scanNotice,'note'));
       if (problem === 'scan_review') body.append(element('p','SHA-256 ' + choices['isolate-scan'],'note'));
-      if (problem === 'schedule_conflict' && !notice) body.append(element('p',messages.schedule_conflict));
-      if (problem === 'removing') body.append(element('p','FYGC found an unfinished removal. Some cloud components may still be installed. Keep your backup until recovery is complete.'));
-      if (problem === 'restoring') body.append(element('p','FYGC found an unfinished restore. Keep FYGC and your recovery files in place. Wait to upgrade firmware until restoration is complete.'));
+      if (problem === 'schedule_conflict' && !notice.includes(messages.schedule_conflict)) body.append(element('p',messages.schedule_conflict));
+      if (problem === 'partial') body.append(element('p',
+        'FYGC could not confirm whether all cloud components are installed or removed. Select Check status.'));
+      if (problem === 'removing' || problem === 'restoring') {
+        const advice = [];
+        if (choices['resume-removal']) advice.push('Resume removal finishes removing GoodCloud.');
+        if (choices['rollback-removal']) advice.push('Restore GoodCloud puts it back.');
+        if (choices['retry-restore']) advice.push('Select Retry restoration to finish restoring GoodCloud.');
+        body.append(element('p', (problem === 'removing'
+          ? 'Some cloud components may still be installed. ' : 'Some cloud components may still be missing. ') +
+          (advice.length ? 'Connect by Wi-Fi or Ethernet first. ' + advice.join(' ') : 'Select Check status.') +
+          ' Leave FYGC installed. Wait to upgrade firmware until recovery finishes.'));
+      }
+      if (problem === 'running') body.append(element('p', 'Stopping the program can disconnect a tunnel. Connect by Wi-Fi or Ethernet first. ' +
+        (choices['stop-review'] || choices['disable-review'] ? 'Review the stop options below before confirming.'
+          : 'FYGC cannot safely stop it here. Select Report an issue on GitHub below.')));
+      if (problem === 'boot') body.append(element('p', choices['finish-disable']
+        ? 'Select Finish disabling startup to review the remaining startup link.'
+        : 'A link alone does not mean the program is running. Select Report an issue on GitHub for help.'));
       if (evidence.length) showEvidence(body);
       if (archived) body.append(element('p',archiveNotice,'warning'));
-      if (archiveRequired && archived) body.append(element('p','Restore cannot overwrite an existing archive. Ask the FYGC maintainers on GitHub before moving or deleting it.','warning'));
-      if (recoveryNotice && state !== 'error') body.append(element('p',recoveryNotice,'warning'));
+      if (archiveRequired && archived) body.append(element('p','Restore cannot overwrite an existing archive. Leave FYGC installed and select Report an issue on GitHub below.','warning'));
+      if (recoveryNotice && state !== 'error') body.append(element('p',
+        next === 'quick' && (removed || state === 'stock')
+          ? 'Select Manage GoodCloud to review the package and offline installer status.' : recoveryNotice,'warning'));
       updateSummary(body);
       if (removed || state === 'stock') {
         body.append(element('p',removed
@@ -1016,7 +1070,7 @@
           if (recoveryReview) {
             footer.append(button('Check status',() => request('status'),'primary'));
           } else if (preparation) {
-            body.append(element('p','FYGC needs to restrict who can change /etc before removal. If a service or dependency blocks preparation, review the command-line preview.'));
+            body.append(element('p','FYGC needs to restrict who can change /etc before removal. Select Prepare permissions to review the change.'));
             footer.append(button('Prepare permissions',() => show('prepare'),'primary'));
           } else footer.append(button(removed ? 'Restore GoodCloud' : 'Remove GoodCloud',
             () => show(removed ? 'restore' : 'remove'),'primary'));
@@ -1024,9 +1078,9 @@
       } else if (state === 'updated') {
         footer.append(button('Reload admin page',() => location.reload(),'primary'));
       } else if (!pending) {
-        if (state === 'partial' && !otherComponentsRemoved && !Object.keys(choices).length)
-          body.append(element('p','FYGC cannot safely finish removal or restore the files from this dashboard. Keep your recovery files. Run gl-fygc-helper status over SSH or use the troubleshooting guide.'));
-        if (state === 'none') body.append(element('p','Review the installation from the command line before making changes.'));
+        if (['partial','removing','restoring'].includes(problem) && !Object.keys(choices).length)
+          body.append(element('p','If no recovery option appears, do not uninstall or reinstall FYGC. Select Report an issue on GitHub below to ask the FYGC maintainers for help.'));
+        if (state === 'none') body.append(element('p','This does not confirm removal. Select Check status. If nothing is detected, select Report an issue on GitHub and include your model and firmware.'));
         footer.append(button('Check status',() => request('status'),'primary'));
       } else {
         body.append(element('p', writing
@@ -1037,7 +1091,10 @@
         if (problem === 'scan_review') footer.prepend(button('Cancel',() => panel.close()));
         recoveryButtons(body);
         body.append(diagnostics(problem));
+      } else if (!pending && retainedScan && state === 'removed') {
+        body.append(reportLink());
       }
+      if (!pending) expandedIssue = undefined;
       const help = documentation();
       help.open = !!panel.querySelector('details.note[open]');
       body.append(help);
@@ -1069,7 +1126,7 @@
         body.append(element('p','Reload the admin page after deletion to see the original GoodCloud menu.'));
       }
       if (removed) {
-        body.append(element('p','To restore GoodCloud now, cancel and choose Restore GoodCloud first. Private recovery files stay on the router. The first-install script refuses to overwrite them. Back them up securely and ask for help before reinstalling.'));
+        body.append(element('p','To restore GoodCloud now, cancel and choose Restore GoodCloud first. Private recovery files stay on the router. The first-install script refuses to overwrite them. If you plan to reinstall, ask for help first.'),reportLink());
       }
       footer.append(button('Cancel',back),button('Delete FYGC Helper',() => {
         if (!panel.open || screen !== next || pending || !packaged || recoveryReview || brokenRegistration ||
@@ -1084,13 +1141,19 @@
         title.textContent = 'Prepare permissions?';
         body.append(element('p','FYGC removes group write permission from /etc only (0775 to 0755). Files and folders inside it keep their permissions.'),
           element('p','This change stays in place after you restore GoodCloud. While GoodCloud is removed, FYGC may repeat the change if a Keep Settings upgrade sets /etc to 0775 again.'),
-          element('p','Removing GoodCloud requires a separate confirmation. A cloud binding or mesh setting requires review on the command line.'));
+          element('p','Removing GoodCloud requires a separate confirmation. If your router is linked to a GoodCloud account, review the removal guidance first.'),
+          externalLink('FYGC README · Before removal', project + '#before-removal'));
       } else {
         title.textContent = restore ? 'Restore GoodCloud?' : 'Remove GoodCloud?';
         body.append(element('p', restore
           ? 'Restore the cloud files and stop automatic removal. FYGC leaves the service switches it disabled off. Review them before enabling access.'
           : 'This removes ' + (components.join(', ') || 'cloud management') +
-            '. Continue only if you can reach the router locally. After a supported upgrade with Keep Settings, FYGC can repeat removal and may remove group write access from /etc only (0775 to 0755). Files and folders inside keep their permissions. Restoring GoodCloud leaves 0755 in place. A binding or active mesh can pause automatic removal.'));
+            '. Continue only if you can reach the router locally. After a supported upgrade with Keep Settings, FYGC can repeat removal and may remove group write access from /etc only (0775 to 0755). Files and folders inside keep their permissions. Restoring GoodCloud leaves 0755 in place. A link to GoodCloud can pause automatic removal.'));
+        if (!restore) {
+          if (components.includes('GoodPAS (AstroWarp)')) body.append(element('p',removalChecks,'note'));
+          else if (components.includes('Site-to-Site')) body.append(element('p','If Site-to-Site is on, turn it off only if you no longer need it.','note'));
+          if (meshActive) body.append(element('p','Mesh is on. FYGC leaves local mesh settings unchanged. GoodCloud will no longer receive mesh updates.','note'));
+        }
       }
       if (restore && archiveRequired) body.append(element('p','FYGC will keep your current tunnel settings and save the old recovery files in /etc/gl-fygc-conflicts/. They may contain credentials and will remain after you delete FYGC.','warning'));
       if (next === 'remove' && evidence.length) showEvidence(body);
@@ -1191,7 +1254,7 @@
       dashboard = current;
       statusFrom = '';
       generation++;
-      problem = ''; choices = {}; device = {}; scanNotice = '';
+      problem = ''; choices = {}; device = {}; scanNotice = ''; retainedScan = meshActive = false;
       pending = writing;
       components = [];
       evidence = [];
@@ -1215,7 +1278,7 @@
             notice = updateStops[needsCheck];
           } else {
             problem = needsCheck === 'update' ? 'update_uncertain' : 'uncertain';
-            notice = needsCheck === 'update' ? updateUnknown : uncertain;
+            notice = pendingNotice();
           }
         }
       }

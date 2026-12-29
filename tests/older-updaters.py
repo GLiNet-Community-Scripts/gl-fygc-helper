@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Supplemental offline regression. Requires a Git checkout with v1.0.0–v1.0.5 tags.
+"""Supplemental offline regression. Requires a Git checkout with v1.0.0–v1.0.6 tags.
 Run from the project root, once per shell (dash or busybox sh):
 bwrap --die-with-parent --unshare-pid --ro-bind / / --proc /proc \
   --dev /dev --tmpfs /tmp --tmpfs "$PWD/tests/tmp" python3 -B tests/older-updaters.py dash
@@ -125,11 +125,11 @@ def run(script, *args, expected=0):
     return result.stdout
 
 
-for minor in range(6):
+for minor in range(7):
     writer = f"1.0.{minor}"
     release = subprocess.check_output(["git", "show", f"v{writer}:{source}"], text=True)
     assert f'VERSION="{writer}"' in release
-    if minor == 5:
+    if minor >= 5:
         release = re.sub(r"^LEGACY_AW_SHA256=[0-9a-f]{64}$",
                          "LEGACY_AW_SHA256=" + hashlib.sha256(fragment).hexdigest(), release, flags=re.M)
     write(work / "previous", release)
@@ -180,8 +180,8 @@ for minor in range(6):
                 # Older helpers reject an already active orphan before the upgrade.
                 write(base / "tmp/gl_crontabs/crontabs.d/aw_arp_scan", fragment.decode(), 0o755)
                 write(base / "tmp/gl_crontabs/root", fragment.decode())
-            if minor == 5:
-                # 1.0.5 detects even an inactive persistent orphan before updating.
+            if minor >= 5:
+                # 1.0.5 and later detect even an inactive persistent orphan before updating.
                 run(base / engine, "verify", expected=1)
                 run(base / engine, "update", "--confirm-removed", expected=4)
                 assert not calls.exists()
@@ -199,7 +199,7 @@ for minor in range(6):
             assert result == f"installed {version}\n", (label, timer, result)
             assert calls.read_text().splitlines() == ["verify-package", "status", "verify"]
             assert not (base / "etc/gl-fygc-updates").exists()
-            if minor == 5:
+            if minor >= 5:
                 assert run(work / "candidate", "verify") == "verify clean\n"
                 continue
             assert (base / job).read_bytes() == fragment

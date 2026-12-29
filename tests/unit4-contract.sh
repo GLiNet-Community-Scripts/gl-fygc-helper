@@ -22,6 +22,15 @@ for pm in opkg apk; do
 	}
 	check_ddns >"$work/before"
 	"$@" src/scripts/gl-fygc-helper status >"$work/stock"
+	# Feed real single and simultaneous refusals to the RPC parser.
+	for name in single mixed; do
+		sed -i "s/enable '0'/enable '1'/" "$FYGC_ROOT/etc/config/mptun"
+		if [ "$name" = mixed ]; then sed -i "s/enable '0'/enable '1'/" "$FYGC_ROOT/etc/config/gl_s2s"; fi
+		rc=0
+		"$@" src/scripts/gl-fygc-helper remove >"$work/$name" || rc=$?
+		[ "$rc" = 4 ] && [ ! -e "$FYGC_ROOT/etc/gl-fygc-helper" ] || exit 1
+	done
+	sed -i "s/enable '1'/enable '0'/" "$FYGC_ROOT/etc/config/mptun" "$FYGC_ROOT/etc/config/gl_s2s"
 	"$@" src/scripts/gl-fygc-helper remove >"$work/remove"
 	check_ddns >"$work/after"
 	cmp "$work/before" "$work/after"

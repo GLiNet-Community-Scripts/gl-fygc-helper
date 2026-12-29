@@ -68,11 +68,38 @@ def verify_apk(apk, package, key):
             raise ValueError("APK verification did not report a clean signature")
 
 
+def reserve_options(parser):
+    parser.add_argument("--reserve-update-key", type=Path)
+    parser.add_argument("--reserve-apk-public-key", type=Path)
+
+
+def reserve_args(args):
+    if (args.reserve_update_key is None) != (args.reserve_apk_public_key is None):
+        raise ValueError("Supply both reserve keys or neither")
+    if args.reserve_update_key is None:
+        return []
+    return ["--reserve-update-key", args.reserve_update_key,
+            "--reserve-apk-public-key", args.reserve_apk_public_key]
+
+
+def embedded(script, name):
+    values = re.findall(rb"^" + name + rb"='([^']*)'$", script, re.M)
+    if len(values) != 1:
+        raise ValueError("Missing or ambiguous " + name.decode())
+    return values[0]
+
+
 def installer(content, files, engine, verifier, key):
     template = BUILD.with_name("install.sh.in").read_bytes()
+    reserve = embedded(engine, b"RESERVE_APK")
+    if bool(reserve) != bool(embedded(verifier, b"RESERVE_USIGN")):
+        raise ValueError("Incomplete reserve pair")
+    reserve_file = (b"cat >keys/reserve.pub <<'PUBLIC_KEY'\n" + reserve + b"PUBLIC_KEY"
+                    if reserve else b":")
     return (template.replace(b"@VERSION@", content.splitlines()[1].split()[1])
             .replace(b"@FILES@", b" ".join(name.encode() for name in files))
             .replace(b"@APK_KEY@", key)
+            .replace(b"@RESERVE_APK@", reserve_file)
             .replace(b"@ENGINE_HASH@", hashlib.sha256(engine).hexdigest().encode())
             .replace(b"@VERIFIER@", verifier))
 
@@ -88,6 +115,7 @@ def main():
     parser.add_argument("--firmware-warning", action="store_true",
                         help="advise users to check the README before upgrading GL firmware")
     parser.add_argument("--installer", action="store_true", help="include the first-install script and SHA-256 file")
+    reserve_options(parser)
     args = parser.parse_args()
     if not args.apk_sign_key:
         parser.error("expected a nonempty --apk-sign-key")
@@ -99,7 +127,7 @@ def main():
         with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
             stage = Path(tmp)
             command = [sys.executable, BUILD, "--apk", args.apk, "--out", stage,
-                       "--update-key", args.update_key, "--apk-sign-key", args.apk_sign_key]
+                       "--update-key", args.update_key, "--apk-sign-key", args.apk_sign_key, *reserve_args(args)]
             subprocess.run(command, check=True)
             packages = list(stage.iterdir())
             release = stage / "release"
