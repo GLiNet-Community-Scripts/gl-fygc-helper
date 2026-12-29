@@ -210,8 +210,9 @@
   assert(!dialog.textContent.includes('Remove GoodCloud'),'removal offered before preparation');
   click('Prepare permissions');
   for (const text of ['/etc only','0775 to 0755','after you restore GoodCloud','separate confirmation',
-    'Keep Settings','0775 again','command line'])
+    'Keep Settings','0775 again','FYGC README'])
     assert(dialog.textContent.includes(text),'permission notice '+text);
+  assert(dialog.querySelector('a[href$="#before-removal"]'),'preparation guidance link');
   click('Cancel');
   assert(!actions.length,'cancelled preparation');
   const modern=window.$rpcRequest, fallback=window.$request;

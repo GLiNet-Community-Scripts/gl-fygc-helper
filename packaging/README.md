@@ -61,7 +61,7 @@ gone, request help before reinstalling or attempting manual cleanup.
   step requires the exact stock 0775 condition, a verified, sealed removal record
   and no active upgrade. It tightens only the locked /etc directory. Then run
   `gl-fygc-helper reapply` to revalidate the journal and secure its directories.
-  If it stops for a binding or active mesh (exit 5), review the plan with
+  If it stops for a binding (exit 5), review the plan with
   `gl-fygc-helper remove --yes --dry-run`. Proceed with
   `gl-fygc-helper remove --yes` only after accepting the plan. Check status
   and run `gl-fygc-helper verify` after removal.
@@ -116,14 +116,25 @@ gone, request help before reinstalling or attempting manual cleanup.
 
 ## Preparing a signed release
 
-Build the candidate using only the FYGC public keys. Set `SOURCE_DATE_EPOCH`
+Use the four RemoteToHome plugin public keys for production builds. Verify their identities independently before use.
+
+| Build variable | Public key |
+|---|---|
+| `FYGC_PUBLIC` | [Release](https://remotetohome.io/keys/rth-plugin-release-2026.pub) |
+| `FYGC_APK_PUBLIC` | [APK](https://remotetohome.io/keys/rth-plugin-apk-2026.pub.pem) |
+| `RESERVE_PUBLIC` | [Reserve release](https://remotetohome.io/keys/rth-plugin-release-reserve-2026.pub) |
+| `RESERVE_APK_PUBLIC` | [Reserve APK](https://remotetohome.io/keys/rth-plugin-apk-reserve-2026.pub.pem) |
+
+Set `SOURCE_DATE_EPOCH`
 to the same value for both builds and the signing run. Start with two new
 output directories and use the same reviewed source and tools.
 
 ```sh
 python3 packaging/build.py --apk "$APK" --update-key "$FYGC_PUBLIC" \
+    --reserve-update-key "$RESERVE_PUBLIC" --reserve-apk-public-key "$RESERVE_APK_PUBLIC" \
     --apk-public-key "$FYGC_APK_PUBLIC" --out build/first &&
 python3 packaging/build.py --apk "$APK" --update-key "$FYGC_PUBLIC" \
+    --reserve-update-key "$RESERVE_PUBLIC" --reserve-apk-public-key "$RESERVE_APK_PUBLIC" \
     --apk-public-key "$FYGC_APK_PUBLIC" --out build/second &&
 diff -r build/first build/second
 ```
@@ -146,6 +157,19 @@ The dashboard shows Update FYGC only for eligible keyed installations. Clicking 
 the latest release and installs a verified newer version in one operation. Run this before
 starting a router firmware upgrade. The engine checks
 for common upgrade markers and processes but cannot lock a separate vendor firmware writer.
+
+For production v1.0.7, require all four public keys in both packages.
+Pass both reserve options to the build, manifest and verification programs, `--reserve-update-key` (usign) and `--reserve-apk-public-key` (P-256).
+Omitting both options selects working-only compatibility mode for signer tests.
+Supplying only one fails. Use `--production` for both verification steps.
+It rejects working-only builds even when both options were omitted.
+Set `RESERVE_PUBLIC` and `RESERVE_APK_PUBLIC` to their paths. Release verification
+checks the working signatures and both embedded reserve files. Dual-key builds
+accept either pinned usign key for the manifest and either
+pinned APK key for native APK installation. These checks are independent.
+Older versions need a working-key update before they can trust the reserve.
+After replacing a key, refresh the recovery cache before upgrading firmware.
+A cached release signed by a retired key may no longer verify.
 
 The manifest builder takes `--apk` (native apk-tools), `--out` (a new directory) and
 `--update-key` (the public usign key to embed). Every release also requires `--apk-sign-key`
@@ -188,10 +212,11 @@ pin, FYGC attempts a single offline add by name only when the simulation
 lists no package changes. A failed check stops the transaction and requires
 inspection of the installed version and world entry. An older updater or a
 manual file install can still write a checksum pin. With the community feed
-configured, `apk add -u gl-fygc-helper` requests a feed upgrade by name.
+configured, follow the [OP25 feed upgrade steps](../README.md#updating-fygc)
+to clear the pin before requesting an upgrade by name.
 
 A direct package hook waits up to ten seconds for the package manager to
-finish before asking the internal `refresh-cache` command to repair a verified stale pair.
+finish before asking the internal `refresh-cache` command to repair a verified stale pair or an intact older pair whose signature no longer verifies.
 Managed transactions use their own cache path and skip the worker.
 The worker uses the FYGC writer lock and the same installation and state
 checks as an update. It requests only the installed tag, verifies both
@@ -245,7 +270,8 @@ Use the independently trusted public keys, the approved source epoch and publica
 time, and the same warning selection as the build. For a release without a warning, run
 
 ```sh
-python3 -B packaging/verify-release.py "$OUT" --apk "$APK" --usign "$USIGN" \
+python3 -B packaging/verify-release.py --production "$OUT" --apk "$APK" --usign "$USIGN" \
+    --reserve-update-key "$RESERVE_PUBLIC" --reserve-apk-public-key "$RESERVE_APK_PUBLIC" \
     --update-key "$FYGC_PUBLIC" --apk-public-key "$FYGC_APK_PUBLIC" \
     --epoch "$SOURCE_DATE_EPOCH" --published "$PUBLISHED" --before-usign
 ```
@@ -263,12 +289,13 @@ of the usign secret key outside that directory, run
 "$USIGN" -S -s "$FYGC_SECRET" -m install-gl-fygc-helper.sh
 ```
 
-From the reviewed checkout, verify the completed directory against both original
+From the reviewed checkout, verify the completed directory against all four
 public keys and the approved timestamps. Use the same source epoch and pass
 `--firmware-warning` only if the warning was approved for this publication.
 
 ```sh
-python3 -B packaging/verify-release.py "$OUT" --apk "$APK" --usign "$USIGN" \
+python3 -B packaging/verify-release.py --production "$OUT" --apk "$APK" --usign "$USIGN" \
+    --reserve-update-key "$RESERVE_PUBLIC" --reserve-apk-public-key "$RESERVE_APK_PUBLIC" \
     --update-key "$FYGC_PUBLIC" --apk-public-key "$FYGC_APK_PUBLIC" \
     --epoch "$SOURCE_DATE_EPOCH" --published "$PUBLISHED"
 ```
@@ -285,7 +312,7 @@ latest-release URL. If a key is suspected compromised, suspend releases,
 warn users through an independent channel and establish fresh trust outside
 the updater before resuming signing.
 
-Provide the trusted FYGC usign public key, intended version and installer checksum through an
+Provide the trusted RemoteToHome plugin usign public key, intended version and installer checksum through an
 independently authenticated channel. A checksum obtained with a substituted script could
 also have been replaced. A valid signature alone does not establish freshness.
 
@@ -293,7 +320,7 @@ Before first installation, create a private directory on the router with
 `mkdir -m 700 /tmp/fygc-install`. If it already exists, stop and inspect it.
 Transfer the script and signature over SSH into that directory and run
 `cd /tmp/fygc-install` on the router.
-Obtain `fygc.pub` independently as above. Stop if the key or intended version cannot be confirmed.
+Obtain [rth-plugin-release-2026.pub](https://remotetohome.io/keys/rth-plugin-release-2026.pub) independently as above. Stop if the key or intended version cannot be confirmed.
 Check the script against the independent checksum and use the router's trusted usign binary
 to verify the signature before executing any part of the script. With all three files and the
 independent checksum file in that directory, first confirm that the checksum
@@ -302,7 +329,7 @@ file contains only the trusted SHA-256, two spaces and the filename
 
 ```sh
 sha256sum -c install-gl-fygc-helper.sh.sha256 &&
-usign -V -p fygc.pub -m install-gl-fygc-helper.sh &&
+usign -V -p rth-plugin-release-2026.pub -m install-gl-fygc-helper.sh &&
 sh install-gl-fygc-helper.sh
 ```
 
@@ -331,9 +358,10 @@ keeps the update preferences and cache, restores an active include it moved duri
 that attempt and leaves any quarantined include in place for retry.
 The startup hook never starts nginx.
 
-Run `python3 tests/managed-hook.py APK USIGN` with native tools to test the signed
-APK hooks with scripts enabled in networkless namespaces. The nginx boundary is
-simulated. Run `tests/router-lint.sh` on the target to check the lock handoff primitives.
+Run `python3 tests/managed-hook.py APK USIGN OPKG` with native tools to test
+APK and IPK upgrade hooks with scripts enabled in networkless namespaces.
+The suite simulates nginx and downloads. All three tool paths are required.
+It checks both direct hooks with working, promoted and mixed signers. Run `tests/router-lint.sh` on the target to check the lock handoff primitives.
 
 Run `tests/installer.py APK USIGN OPKG` with absolute paths to native tools in
 a networkless bwrap PID namespace with a private /tmp. The test redirects
@@ -399,7 +427,7 @@ For a package integrity warning, a lost reply or an unconfirmed installation:
    configuration files, journals and backups private.
 3. If files need repair, obtain the exact same build's package, `release` and `release.sig`
    from the project's official release for that version. Verify the manifest signature with
-   the independently trusted FYGC usign public key. Match the signed version, package type,
+   the independently trusted RemoteToHome plugin usign public key. Match the signed version, package type,
    byte count and SHA-256 against the downloaded file. Stop if any check fails.
 4. For a registered IPK, have the administrator check the local opkg reinstall option and
    preview the transaction before a manual same-version reinstall with `--force-reinstall`.

@@ -188,7 +188,7 @@ for pm in opkg apk; do
 		chmod 600 "$root/sysupgrade.tgz"
 		want=6
 		case "$trial" in
-		repair)
+		repair|mesh)
 			repair_only
 			check test ! -e "$root/tmp/fygc-calls"
 			run 0 reapply
@@ -211,7 +211,7 @@ for pm in opkg apk; do
 		archive-link) mv "$root/sysupgrade.tgz" "$root/other"; ln -s other "$root/sysupgrade.tgz" ;;
 		archive-writable) chmod 666 "$root/sysupgrade.tgz" ;;
 		duplicate) (cd "$root" && tar -czf sysupgrade.tgz "$state/state" "$state/state") ;;
-		bound|mesh) want=5 ;;
+		bound) want=5 ;;
 		dependent) want=4 ;;
 		lock) exec 9<"$root/etc"; flock -n 9; want=9 ;;
 		esac
@@ -512,7 +512,7 @@ for pm in opkg apk; do
 	for scenario in removing restoring missing-state bad-state missing-man missing-modes missing-copy \
 		bad-man partial-line lost-entry lost-mode edited-mode truncated-backup edited-backup altered-scope \
 		missing-digest corrupt-digest changed-engine changed-firmware orphan-mode orphan-copy stale-temp saved-link hardlink open-mode unsafe-dir \
-		unsafe-etc transient-etc other-group-write bad-list bad-db bad-control bound mesh dependent \
+		unsafe-etc transient-etc other-group-write bad-list bad-db bad-control bound mesh broken-mesh linked-mesh dependent \
 		runtime-error runtime-pending runtime-interface lock image; do
 		label="$pm $scenario"
 		variant=stock
@@ -555,8 +555,24 @@ for pm in opkg apk; do
 		unsafe-dir) chmod 777 "$st/saved/etc/config" ;;
 		bad-list) printf 'bad path\n' >>"$lists/gl-sdk4-cloud.list" ;;
 		bad-db) rm "$db" ;;
-		bad-control) printf 'malformed\n' >"$root/etc/config/gl-mesh" ;;
-		bound|mesh) want=5 ;;
+		bad-control) printf 'malformed\n' >"$root/etc/config/switch-button" ;;
+		broken-mesh|linked-mesh)
+			m=$root/etc/config/gl-mesh
+			if [ "$scenario" = broken-mesh ]; then printf 'malformed\n' >"$m"
+			else mv "$m" "$root/outside-mesh"; ln -s ../../outside-mesh "$m"; fi
+			unchanged 0 status
+			check grep -qx 'mesh unknown' "$work/out"
+			run 0 reapply
+			unchanged 0 verify
+			continue ;;
+		mesh)
+			cp "$root/etc/config/gl-mesh" "$work/mesh-before"
+			run 0 reapply
+			unchanged 0 verify
+			unchanged 0 reapply
+			check cmp "$work/mesh-before" "$root/etc/config/gl-mesh"
+			continue ;;
+		bound) want=5 ;;
 		dependent) want=4 ;;
 		runtime-error) echo ERROR >"$root/tmp/procd-gl-alarm"; want=8 ;;
 		runtime-pending)
@@ -567,6 +583,12 @@ for pm in opkg apk; do
 		image) rm "$root/.fygc-synthetic-fixture" ;;
 		esac
 		unchanged "$want" reapply
+		if [ "$scenario" = bound ]; then
+			unchanged 0 status
+			check grep -qx 'bound yes' "$work/out"
+			check grep -qx 'fygc removed' "$work/out"
+			check grep -qx 'state stock' "$work/out"
+		fi
 		check test ! -e "$root/tmp/fygc-calls"
 		case "$scenario" in
 		lost-entry|lost-mode|edited-mode|truncated-backup|edited-backup|altered-scope|missing-digest|corrupt-digest|changed-engine|changed-firmware)
@@ -785,7 +807,7 @@ for scenario in busy busy-timeout confirmation refused runtime runtime-refusal r
 	case "$scenario" in
 	refused) attempts=1; pauses=0 ;;
 	busy-timeout) attempts=46; pauses=45; message='Removal lock still busy' ;;
-	confirmation) attempts=1; pauses=0; message='Removal paused for cloud binding or active mesh. Review gl-fygc-helper remove --yes --dry-run' ;;
+	confirmation) attempts=1; pauses=0; message='Removal paused for cloud binding. Review gl-fygc-helper remove --yes --dry-run' ;;
 	busy|runtime) message='Removal reapplied' ;;
 	runtime-refusal) message='Removal check failed' ;;
 	runtime-timeout) attempts=46; pauses=45; message='Removal service query failed' ;;

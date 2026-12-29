@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Isolated update integration with real signed packages. Run in a networkless bwrap PID namespace."""
+"""Isolated update integration. Run in a networkless bwrap PID namespace.
+Run once normally, once with FYGC_TEST_RESERVE=1 for promotion, and once
+with FYGC_TEST_LEGACY=1 for a tagged v1.0.6 single-key upgrade.
+FYGC_TEST_SINGLE=1 checks a working-only build. Combine with FYGC_TEST_RESERVE=1
+to check rejection of the same signer when its public files were omitted.
+FYGC_TEST_MIXED=apk or usign switches just that signer to the reserve.
+FYGC_TEST_MIXED=foreign checks OS-trusted APK rejection without an FYGC pin.
+FYGC_TEST_CACHE_ONLY=1 selects the direct cache repair checks.
+"""
 import fcntl
 import hashlib
 import io
+from http.server import BaseHTTPRequestHandler
+from socketserver import UnixStreamServer
+from threading import Thread
 from itertools import product
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from key_fixture import reserve_args
 import tarfile
 from tempfile import TemporaryDirectory
 
-from hook_fixture import postinst
+from hook_fixture import postinst, redirect
 
 assert os.readlink("/proc/1/exe").endswith("/bwrap")
 apk, usign, opkg = [Path(x).resolve(strict=True) for x in sys.argv[1:]]
@@ -46,24 +58,68 @@ with TemporaryDirectory(dir=root / "tests/tmp") as temp:
     run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", work / "apk.pem", stderr=subprocess.DEVNULL)
     run("openssl", "pkey", "-in", work / "apk.pem", "-pubout", "-out", keys / "test.pub",
         stderr=subprocess.DEVNULL)
-    args = ["--apk", apk, "--update-key", work / "key.pub", "--apk-sign-key", work / "apk.pem"]
-    run(sys.executable, "packaging/manifest.py", *args, "--firmware-warning", "--out", out, "--published", "1000000000")
-    run(usign, "-S", "-s", work / "key", "-m", out / "release")
+    reserves = reserve_args(work, usign)
+    args = [*reserves, "--apk", apk, "--update-key", work / "key.pub", "--apk-sign-key", work / "apk.pem"]
+    # Exercise the real native upgrade and offline recovery using either generation.
+    # A recovery build promotes the old reserve and carries a fresh reserve.
+    recovery = os.environ.get("FYGC_TEST_RESERVE") == "1"
+    future = work / "future"
+    future.mkdir()
+    mixed = os.environ.get("FYGC_TEST_MIXED", "")
+    assert mixed in ("", "apk", "usign", "foreign") and not (mixed and recovery)
+    foreign = work / "foreign"
+    if mixed == "foreign":
+        foreign.mkdir()
+        reserve_args(foreign, usign)
+    use_reserve = recovery or mixed == "usign"
+    signing = args
+    if recovery or mixed:
+        private = work / ("apk.pem" if mixed == "usign" else "reserve.pem")
+        if mixed == "foreign":
+            private = foreign / "reserve.pem"
+        signing = [*reserve_args(future, usign), "--apk", apk,
+                   "--update-key", reserves[1] if use_reserve else work / "key.pub",
+                   "--apk-sign-key", private]
+    run(sys.executable, "packaging/manifest.py", *signing, "--firmware-warning", "--out", out, "--published", "1000000000")
+    run(usign, "-S", "-s", work / ("reserve.sec" if use_reserve else "key"), "-m", out / "release")
     version = (out / "release").read_text().splitlines()[1].split()[1]
     old = work / "old"
-    shutil.copytree("src", old / "src", symlinks=True)
-    shutil.copytree("packaging", old / "packaging")
-    source = old / "src/scripts/gl-fygc-helper"
-    source.write_text(source.read_text().replace(f'VERSION="{version}"', 'VERSION="0.3.0"'))
+    legacy = os.environ.get("FYGC_TEST_LEGACY") == "1"
+    cache_only = os.environ.get("FYGC_TEST_CACHE_ONLY") == "1"
+    single = os.environ.get("FYGC_TEST_SINGLE") == "1"
+    assert sum((legacy, cache_only, single or bool(mixed))) <= 1
+    assert not (single and mixed) or mixed == "apk"
+    if single:
+        args = args[len(reserves):]
+    if legacy:
+        assert not recovery
+        archive = subprocess.check_output(["git", "archive", "v1.0.6", "src", "packaging"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tag:
+            tag.extractall(old, filter="data")
+        args = args[len(reserves):]
+    else:
+        shutil.copytree("src", old / "src", symlinks=True)
+        shutil.copytree("packaging", old / "packaging")
+        source = old / "src/scripts/gl-fygc-helper"
+        source.write_text(redirect(source.read_text(), f'VERSION="{version}"', 'VERSION="0.3.0"'))
     run(sys.executable, old / "packaging/build.py", *args)
     cache_source = work / "cache_source"
     run(sys.executable, old / "packaging/manifest.py", *args, "--out", cache_source, "--published", "1000000000")
     run(usign, "-S", "-s", work / "key", "-m", cache_source / "release")
+    # A previously valid cache whose signer has since been retired.
+    run(usign, "-G", "-s", work / "retired", "-p", work / "retired.pub")
+    run(usign, "-S", "-s", work / "retired", "-m", cache_source / "release", "-x", work / "retired.sig")
+    old_manifest = work / "retired-release"
+    old_manifest.write_bytes(redirect((cache_source / "release").read_bytes(),
+                                      b"version 1.0.6" if legacy else b"version 0.3.0", b"version 0.2.0"))
+    run(usign, "-S", "-s", work / "retired", "-m", old_manifest)
+    run(usign, "-S", "-s", work / "key", "-m", old_manifest, "-x", work / "trusted-old.sig")
     postinst(out, next(out.glob("*.ipk")), "FYGC_ROOT")
     postinst(cache_source, next(cache_source.glob("*.ipk")), "FYGC_ROOT")
     for kind in ("apk", "ipk"):
         next(cache_source.glob("*." + kind)).rename(cache_source / ("payload." + kind))
     cache_source.chmod(0o700)
+    wrapper("padded-wc", """printf '%10d\\n' "$(/usr/bin/wc -c)" """)
     wrapper("pidof", '[ "$1" = nginx ] && [ "$CASE" != starting ]')
     wrapper("df", 'if [ "$CASE" = full ]; then echo "root 2000 1999 1 99% /"; else exec /bin/df "$@"; fi')
     wrapper("nginx", '[ "${CASE:-}" != nginx-fail ] && { [ "$*" = -t ] || { [ "$*" = "-s reload" ] && [ "$CASE" != starting ]; }; }')
@@ -84,10 +140,21 @@ case "$*" in
 esac
 ''')
     wrapper("curl", r'''
-while [ "$1" != --output ]; do shift; done
+while [ "$1" != --output ]; do
+    if [ "$1" = --max-filesize ]; then limit=$2; fi
+    shift
+done
 asset=${3##*/}
+if [ "$2" = "payload.$OTHER" ] && [ -z "${CURRENT:-}" ] && [ "$LEGACY" = 0 ]; then
+    [ -z "${CHANNEL:-}" ] || exit 43
+    CHANNEL=download/v$NEW_VERSION
+fi
 [ "$3" = "https://github.com/RemoteToHome-io/gl-fygc-helper/releases/${CHANNEL:-latest/download}/$asset" ]
 printf '%s\n' "$PWD" >>"$WORK/log"
+if [ "$CASE" = transient ] && [ "$2" = "payload.$OTHER" ] && [ "$(wc -l <"$WORK/log")" = 4 ]; then
+    echo truncated >"$2"
+    exit 22
+fi
 if [ "$CASE" = no-companion ] && [ "$2" = "payload.$OTHER" ]; then exit 22; fi
 if [ "${CURRENT:-}" = 1 ]; then
     case "$asset" in
@@ -96,6 +163,20 @@ if [ "${CURRENT:-}" = 1 ]; then
         release|release.sig) ;;
         *) exit 22 ;;
     esac
+    if [ "$CASE" = stream ] && [ "$asset" = "payload.$OTHER" ]; then
+        rc=0
+        /usr/bin/curl -q -fsSL --unix-socket /tmp/stream.sock --proto '=http' --proto-redir '=http' \
+            --max-redirs 4 --max-time 5 --max-filesize "$limit" --output "$2" http://localhost/start || rc=$?
+        printf '%s %s %s\n' "$limit" "$rc" "$(wc -c <"$2")" >"$WORK/stream-result"
+        exit "$rc"
+    fi
+    if [ "$CASE" = boundary ]; then
+        # Use native curl and the actual file limit, with only a local transport.
+        rc=0
+        /usr/bin/curl -q -fsS --proto '=file' --max-filesize "$limit" --output "$2" "file://$WORK/cache_source/$asset" || rc=$?
+        printf '%s %s %s\n' "$asset" "$limit" "$rc" >>"$WORK/transfers"
+        exit "$rc"
+    fi
     cat "$WORK/cache_source/$asset" >"$2"
 else
     cat "$WORK/out/$asset" >"$2"
@@ -105,7 +186,7 @@ if [ "$CASE" = race ]; then touch /tmp/sysupgrade.img; fi
 ''')
     wrapper("opkg", r'''
 "$OPKG" -f "$WORK/opkg.conf" --offline-root "$OFF" "$@"
-case "$*" in *--simulate*|*--noaction*) ;; *payload.*)
+case "$*" in *--simulate*|*--noaction*|*" verify "*) ;; *payload.*)
 if cmp -s release "$WORK/cache_source/release"; then "$WORK/cache_source/postinst"
 else "$WORK/out/postinst"; fi
 case "$CASE" in
@@ -122,11 +203,31 @@ case "$*" in
 esac
 if [ "${CASE:-}" = wrong-key ]; then
     for arg in "$@"; do
-        case "$arg" in /tmp/fygc-update.??????/keys) rm "$arg/fygc.pub" ;; esac
+        case "$arg" in /tmp/fygc-update.??????/keys) rm "$arg/fygc.pub" "$arg/reserve.pub" ;; esac
     done
 fi
+case "$*" in *" verify "*)
+    if [ "${CASE:-}" = trust-control ]; then
+        # Keep the engine's actual key directory and flags. Change only the last argument.
+        (
+            for arg do
+                shift
+                if [ "$arg" = "$PWD/payload.apk" ]; then arg="$WORK/cache_source/payload.apk"; fi
+                set -- "$@" "$arg"
+            done
+            [ "$arg" = "$WORK/cache_source/payload.apk" ] || exit 91
+            "$APK" --root "$OFF" "$@" >"$WORK/control.out" 2>"$WORK/control.err"
+            echo "control 0" >>"$WORK/native-verify"
+        )
+        rc=0
+        "$APK" --root "$OFF" "$@" >"$WORK/candidate.out" 2>"$WORK/candidate.err" || rc=$?
+        echo "candidate $rc" >>"$WORK/native-verify"
+        exit "$rc"
+    fi
+    exec "$APK" --root "$OFF" "$@" ;;
+esac
 "$APK" --root "$OFF" --no-scripts --usermode --force-non-repository "$@"
-case "$*" in *--simulate*|*--noaction*) ;; *payload.*)
+case "$*" in *--simulate*|*--noaction*|*" verify "*) ;; *payload.*)
 if cmp -s release "$WORK/cache_source/release"; then "$WORK/cache_source/postinst"
 else "$WORK/out/postinst"; fi
 case "$CASE" in
@@ -139,12 +240,14 @@ esac ;; esac
     for pm, fmt in (("opkg", "ipk"), ("apk", "apk")):
         other = "apk" if fmt == "ipk" else "ipk"
         for phase, registered in product(("stock", "removed"), (False, True)):
+            if (legacy or cache_only or single or mixed) and not registered:
+                continue
             base = work / (pm + phase + str(registered))
             off = work / ("native-" + base.name)
             base.mkdir()
             run("tests/mkfixture.sh", base, pm, "ddns-on")
             env = dict(PATH=f"{tools}:{root}/tests/stubs:{os.defpath}", FYGC_ROOT=str(base), OTHER=other,
-                       FYGC_CORE_ONLY="1", STUB_UBUS=str(root / "tests/stubs/ubus"), WORK=temp, OFF=str(off), APK=str(apk), OPKG=str(opkg), FMT=fmt)
+                       FYGC_CORE_ONLY="1", NEW_VERSION=version, LEGACY=str(int(legacy)), STUB_UBUS=str(root / "tests/stubs/ubus"), WORK=temp, OFF=str(off), APK=str(apk), OPKG=str(opkg), FMT=fmt)
             with tarfile.open(next((old / "build").glob("*.ipk"))) as package:
                 stream = io.BytesIO(package.extractfile("./data.tar.gz").read())
             with tarfile.open(fileobj=stream) as data:
@@ -155,6 +258,8 @@ esac ;; esac
                         else [opkg, "-f", work / "opkg.conf", "--offline-root", off, "list-installed"])
                 rows = subprocess.check_output(args, text=True).splitlines()
                 return any(row.startswith(("gl-fygc-helper-", "gl-fygc-helper ")) for row in rows)
+
+            expected_old = "1.0.6" if legacy else "0.3.0"
 
             def seed():
                 off.mkdir()
@@ -173,7 +278,7 @@ esac ;; esac
                     with tarfile.open(fileobj=io.BytesIO(stream.getvalue())) as data:
                         data.extractall(off, filter="data")
                 assert native_installed() == registered, (pm, phase, registered)
-                assert 'VERSION="0.3.0"' in (off / "usr/bin/gl-fygc-helper").read_text()
+                assert f'VERSION="{expected_old}"' in (off / "usr/bin/gl-fygc-helper").read_text()
 
             seed()
             for name in ("www/gl_home.html", "usr/share/gl-ngx/oui-access.lua"):
@@ -184,28 +289,33 @@ esac ;; esac
             if phase == "removed":
                 run(*shell, engine, "remove", "--yes", env=env, stdout=subprocess.DEVNULL)
             # Redirect only device boundaries. Start with a Keep Settings orphan.
-            script = engine.read_text().replace('[ "$MODE" = live ] ||', '[ "$MODE" = fixture ] ||')
-            script = script.replace('[ "$MODE" = live ] && [ -n "$PACKAGE_DIGEST" ]',
-                                    '[ "$MODE" = fixture ] && [ -n "$PACKAGE_DIGEST" ]')
-            script = script.replace("export PATH=/usr/sbin:/usr/bin:/sbin:/bin", "export PATH")
-            script = script.replace("/etc/apk/world", '"$OFF/etc/apk/world"')
-            script = script.replace("verifier=/usr/bin/", 'verifier=$ROOT/usr/bin/')
-            script = script.replace("[ -d /usr/lib/opkg/info", "[ -d $ROOT/usr/lib/opkg/info")
-            script = script.replace("[ ! -d /usr/lib/opkg/info", "[ ! -d $ROOT/usr/lib/opkg/info")
-            script = script.replace("[ -d /lib/apk/packages", "[ -d $ROOT/lib/apk/packages")
-            script = script.replace("[ ! -d /lib/apk/packages", "[ ! -d $ROOT/lib/apk/packages")
-            script = script.replace('FYGC_CORE_ONLY=0 "$plugin_engine"', 'FYGC_CORE_ONLY=0 "$OFF$plugin_engine"')
-            script = script.replace('package_file_ok "$ROOT$plugin_engine" "$plugin_engine" &&',
+            script = redirect(engine.read_text(), '[ "$MODE" = live ] ||', '[ "$MODE" = fixture ] ||', 2)
+            script = redirect(script, '[ "$MODE" = live ] && [ -n "$PACKAGE_DIGEST" ]',
+                                    '[ "$MODE" = fixture ] && [ -n "$PACKAGE_DIGEST" ]', 2)
+            script = redirect(script, "export PATH=/usr/sbin:/usr/bin:/sbin:/bin", "export PATH", 4)
+            script = redirect(script, "/etc/apk/world", '"$OFF/etc/apk/world"', 3)
+            script = redirect(script, "verifier=/usr/bin/", 'verifier=$ROOT/usr/bin/')
+            script = redirect(script, "[ -d /usr/lib/opkg/info", "[ -d $ROOT/usr/lib/opkg/info")
+            script = redirect(script, "[ ! -d /usr/lib/opkg/info", "[ ! -d $ROOT/usr/lib/opkg/info")
+            script = redirect(script, "[ -d /lib/apk/packages", "[ -d $ROOT/lib/apk/packages")
+            script = redirect(script, "[ ! -d /lib/apk/packages", "[ ! -d $ROOT/lib/apk/packages")
+            script = redirect(script, 'FYGC_CORE_ONLY=0 "$plugin_engine"', 'FYGC_CORE_ONLY=0 "$OFF$plugin_engine"', 2)
+            script = redirect(script, 'package_file_ok "$ROOT$plugin_engine" "$plugin_engine" &&',
                                     'package_file_ok "$OFF$plugin_engine" "$plugin_engine" &&')
-            script = script.replace('sha256sum <"$ROOT$plugin_engine"', 'sha256sum <"$OFF$plugin_engine"')
-            script = script.replace('"$plugin_engine" guard-ui', '"$ROOT$plugin_engine" guard-ui')
-            script = script.replace('"$plugin_engine" verify-package',
+            script = redirect(script, 'sha256sum <"$ROOT$plugin_engine"', 'sha256sum <"$OFF$plugin_engine"', 2)
+            script = redirect(script, '"$plugin_engine" guard-ui', '"$ROOT$plugin_engine" guard-ui', 2)
+            script = redirect(script, '"$plugin_engine" verify-package',
                                     'FYGC_ROOT="$OFF" "$OFF$plugin_engine" verify-package')
-            script = script.replace("exists /sysupgrade.tgz", 'exists "$ROOT/sysupgrade.tgz"')
+            script = redirect(script, "exists /sysupgrade.tgz", 'exists "$ROOT/sysupgrade.tgz"', 2)
             # BusyBox can prefer its built-in date over PATH.
-            script = script.replace("date +%s", '"$WORK/tools/date" +%s')
+            script = redirect(script, "date +%s", '"$WORK/tools/date" +%s', 3)
             for applet in ("pidof", "df"):
-                script = script.replace(applet + " ", '"$WORK/tools/' + applet + '" ')
+                script = redirect(script, applet + " ", '"$WORK/tools/' + applet + '" ', 4 if applet == "pidof" else 3)
+            # Real upgrades replace /usr/bin/fygc-verify before downloading the companion.
+            call = 'if ! "$verifier" "$next" "$other" companion' if legacy else 'if ! fetch_companion'
+            script = redirect(script, call, 'verifier=$OFF/usr/bin/fygc-verify; ' + call)
+            if phase == "removed":
+                script = redirect(script, "wc -c <", '"$WORK/tools/padded-wc" -c <', 20 if legacy else 24)
             engine.write_text(script)
             if registered:
                 db = base / ("usr/lib/opkg/status" if pm == "opkg" else "lib/apk/db/installed")
@@ -220,12 +330,14 @@ esac ;; esac
             pref = base / "etc/gl-fygc-updates"
             worker = base / "tmp/worker"
 
-            def invoke(*cmd, rc=0, scenario="ok", requests=0, clock="1800000000", executable=engine):
+            def invoke(*cmd, rc=0, scenario="ok", requests=0, clock="1800000000", executable=engine, error=None):
                 log.write_text("")
                 result = subprocess.run([*shell, executable, *cmd], text=True, capture_output=True,
                                         env=dict(env, CASE=scenario, CLOCK=clock), timeout=55,
                                         cwd=cache_source if cmd[0] == "cache-release" else root)
                 assert result.returncode == rc, (cmd, result.returncode, result.stdout, result.stderr)
+                if error:
+                    assert error in result.stderr, result
                 rows = log.read_text().splitlines()
                 assert len(rows) == requests and all(not Path(d).exists() for d in rows), (cmd, rows)
                 return result.stdout
@@ -247,6 +359,59 @@ esac ;; esac
                     assert source.read_bytes() == path.read_bytes()
                     assert path.stat().st_mode & 0o777 == 0o600
 
+            if mixed == "foreign" or (single and mixed == "apk"):
+                if pm != "apk":
+                    continue
+                # Prove an OS-trusted native signature and a working-signed manifest reach
+                # the installed engine's isolated APK verifier on both update paths.
+                trust = off / "etc/apk/keys"
+                trust.mkdir(parents=True, exist_ok=True)
+                shutil.copy((foreign if mixed == "foreign" else work) / "reserve.pub.pem", trust / "other.pub")
+                run(apk, "--root", off, "--no-network", "verify", next(out.glob("*.apk")))
+                run(usign, "-V", "-p", work / "key.pub", "-m", out / "release")
+                native_before = snapshot(off)
+                for cmd in (("update", "--confirm-" + phase), ("scheduled",)):
+                    if cmd[0] == "scheduled":
+                        invoke("preferences", "automatic")
+                    trace = work / "native-verify"
+                    trace.write_text("")
+                    invoke(*cmd, requests=3, rc=14, scenario="trust-control", error="APK signature refused")
+                    responses = trace.read_text().splitlines()
+                    for role in ("control", "candidate"):
+                        print(role, (work / (role + ".out")).read_text(), (work / (role + ".err")).read_text())
+                    print(responses, flush=True)
+                    assert len(responses) == 2 and responses[0] == "control 0", responses
+                    role, code = responses[1].split()
+                    assert role == "candidate" and 0 < int(code) < 126, responses
+                    assert "UNTRUSTED signature" in ((work / "candidate.out").read_text()
+                                                      + (work / "candidate.err").read_text())
+                    assert snapshot(off) == native_before and not cache.exists()
+                    print(pm, phase, cmd[0], mixed, "OS-trusted unpinned APK refused", flush=True)
+                continue
+            if single and recovery:
+                native_before = snapshot(off)
+                invoke("update", "--confirm-" + phase, requests=2, rc=14)
+                assert snapshot(off) == native_before and not cache.exists()
+                print(pm, phase, "unconfigured reserve refused", flush=True)
+                continue
+            if legacy or single or mixed:
+                if mixed:
+                    invoke("cache-release")
+                    check_status("ready")
+                    prior = snapshot(cache)
+                failure = mixed and phase == "removed"
+                retry = failure and mixed == "usign"
+                result = invoke("update", "--confirm-" + phase, requests=5 if retry else 4,
+                                scenario="transient" if retry else "no-companion" if failure else "ok")
+                assert result == f"installed {version}\n"
+                assert native_installed()
+                assert f'VERSION="{version}"' in (off / "usr/bin/gl-fygc-helper").read_text()
+                if failure and not retry:
+                    assert snapshot(cache) == prior
+                else:
+                    check_cache(out)
+                print(pm, phase, expected_old, mixed or "single-key", "upgrade passed", flush=True)
+                continue
             invoke("cache-release", scenario="full", rc=14)
             assert not cache.exists()
             check_status("missing")
@@ -286,6 +451,98 @@ esac ;; esac
                 invoke("refresh-cache", scenario="race", requests=3, rc=9)
                 Path("/tmp/sysupgrade.img").unlink()
                 assert snapshot(cache) == stale
+                if phase == "removed":
+                    # A signed synthetic pair goes through both downloads, exact verification
+                    # and cache writes. Never hand the synthetic bytes to a package manager.
+                    originals = {p: p.read_bytes() for p in cache_source.iterdir()
+                                 if p.name in ("release", "release.sig", "payload.apk", "payload.ipk")}
+                    message = cache_source / "release"
+                    for size in (1048577, 1048576):
+                        data = bytes(size)
+                        rows = originals[message].decode().splitlines()
+                        for pos, kind in enumerate(("ipk", "apk"), 3):
+                            (cache_source / ("payload." + kind)).write_bytes(data)
+                            rows[pos] = f"{kind} {size} {hashlib.sha256(data).hexdigest()}"
+                        message.write_text("\n".join(rows) + "\n")
+                        (cache_source / "release.sig").unlink()
+                        run(usign, "-S", "-s", work / "key", "-m", message)
+                        run(usign, "-V", "-p", work / "key.pub", "-m", message)
+                        if size > 1048576:
+                            invoke("refresh-cache", scenario="boundary", requests=2, rc=14)
+                            assert snapshot(cache) == stale
+                        else:
+                            # Leave the valid signed manifest at the limit while the local
+                            # transport serves an extra byte, first native then companion.
+                            transfers = work / "transfers"
+                            for kind, count in ((fmt, 3), (other, 4)):
+                                path = cache_source / ("payload." + kind)
+                                path.write_bytes(data + b"x")
+                                transfers.write_text("")
+                                invoke("refresh-cache", scenario="boundary", requests=count, rc=14)
+                                rows = transfers.read_text().splitlines()
+                                print(pm, kind, "oversized transfer", rows, flush=True)
+                                assert len(rows) == count and rows[-1] == f"payload.{kind} 1048576 63", rows
+                                assert snapshot(cache) == stale and snapshot(off) == native_before
+                                path.write_bytes(data)
+                            # Local HTTP over a private Unix socket exercises a redirect
+                            # and a chunked response with no advertised length.
+                            class Handler(BaseHTTPRequestHandler):
+                                def address_string(self):
+                                    return "unix"
+
+                                def do_GET(self):
+                                    seen.append(self.path)
+                                    if self.path == "/start":
+                                        self.send_response(302)
+                                        self.send_header("Location", "/asset")
+                                        self.end_headers()
+                                        return
+                                    self.send_response(200)
+                                    self.send_header("Transfer-Encoding", "chunked")
+                                    self.end_headers()
+                                    try:
+                                        for offset in range(0, len(body), 16384):
+                                            chunk = body[offset:offset + 16384]
+                                            self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+                                        self.wfile.write(b"0\r\n\r\n")
+                                    except BrokenPipeError:
+                                        if len(body) <= size:
+                                            raise
+
+                            socket = Path("/tmp/stream.sock")
+                            record = work / "stream-result"
+                            for body in (data + b"x", data):
+                                seen = []
+                                record.unlink(missing_ok=True)
+                                with UnixStreamServer(str(socket), Handler) as server:
+                                    thread = Thread(target=server.serve_forever, args=(0.05,))
+                                    thread.start()
+                                    try:
+                                        invoke("refresh-cache", scenario="stream", requests=4,
+                                               rc=14 if len(body) > size else 0)
+                                    finally:
+                                        server.shutdown()
+                                        thread.join()
+                                socket.unlink()
+                                assert seen == ["/start", "/asset"], seen
+                                cap, rc, written = map(int, record.read_text().split())
+                                print(pm, "chunked", len(body), cap, rc, written, flush=True)
+                                assert cap == size and 0 < written <= size
+                                if len(body) > size:
+                                    assert rc == 63 and snapshot(cache) == stale
+                                else:
+                                    assert rc == 0 and written == size
+                                    check_cache(cache_source)
+                                    stale_pair()
+                                assert snapshot(off) == native_before
+                            invoke("refresh-cache", scenario="boundary", requests=4)
+                            check_cache(cache_source)
+                            check_status("ready")
+                        assert snapshot(off) == native_before
+                    for path, content in originals.items():
+                        path.write_bytes(content)
+                    stale_pair()
+                    print(pm, "signed 1 MiB cache and oversize control passed", flush=True)
                 for mode in ("manual", "notify", "automatic"):
                     invoke("preferences", mode)
                     prefs = pref.read_bytes() if pref.exists() else None
@@ -301,6 +558,64 @@ esac ;; esac
                 assert snapshot(cache) == stale
                 invoke(*command, requests=4)
                 check_cache(cache_source)
+                (cache / "release.sig").write_bytes((work / "retired.sig").read_bytes())
+                check_status("invalid")
+                retired = snapshot(cache)
+                invoke("refresh-cache")
+                assert snapshot(cache) == retired
+                invoke(*command, requests=4)
+                check_cache(cache_source)
+                check_status("ready")
+                # A direct package upgrade can leave an older pair signed by a retired key.
+                env["CHANNEL"] = "download/v0.3.0"
+                for mode in ("manual", "notify", "automatic"):
+                    invoke("preferences", mode)
+                    prefs = pref.read_bytes() if pref.exists() else None
+                    (cache / "release").write_bytes(old_manifest.read_bytes())
+                    (cache / "release.sig").write_bytes((work / "retired-release.sig").read_bytes())
+                    check_status("invalid")
+                    retired = snapshot(cache)
+                    if mode == "manual":
+                        for name in ("payload.ipk", "payload.apk", "release", "release.sig"):
+                            path = cache / name
+                            saved = path.read_bytes()
+                            path.write_bytes(b"" if name == "release.sig" else saved + b"x")
+                            invoke("refresh-cache")
+                            path.write_bytes(saved)
+                        (cache / "foreign").touch()
+                        invoke("refresh-cache")
+                        (cache / "foreign").unlink()
+                        # Even a matching size and digest above the limit must not trigger
+                        # a download. At the limit, try the fixed tag and retain the old
+                        # pair when the network fails. Neither synthetic payload is installed.
+                        if phase == "removed":
+                            payload = cache / "payload.apk"
+                            original = payload.read_bytes()
+                            for size in (1048577, 1048576):
+                                data = bytes(size)
+                                payload.write_bytes(data)
+                                lines = old_manifest.read_text().splitlines()
+                                lines[4] = f"apk {size} {hashlib.sha256(data).hexdigest()}"
+                                (cache / "release").write_text("\n".join(lines) + "\n")
+                                if size > 1048576:
+                                    invoke("refresh-cache")
+                                else:
+                                    invoke("refresh-cache", scenario="no-companion", requests=4, rc=14)
+                                assert payload.read_bytes() == data
+                            payload.write_bytes(original)
+                            (cache / "release").write_bytes(old_manifest.read_bytes())
+                        for failure, count in (("corrupt", 3), ("no-companion", 4), ("full", 4)):
+                            invoke("refresh-cache", scenario=failure, requests=count, rc=14)
+                            assert snapshot(cache) == retired
+                    invoke("refresh-cache", requests=4)
+                    check_cache(cache_source)
+                    check_status("ready")
+                    invoke("refresh-cache")
+                    assert (pref.read_bytes() if pref.exists() else None) == prefs
+                    assert snapshot(off) == native_before
+                invoke("preferences", "manual")
+                del env["CHANNEL"]
+                print(pm, phase, "retired signer cache refresh passed", flush=True)
                 (cache / "release.sig").unlink()
                 invoke("refresh-cache")
                 invoke(*command, requests=4)
@@ -314,6 +629,8 @@ esac ;; esac
                 assert snapshot(off) == native_before and snapshot(base / "etc") == before
                 del env["CURRENT"]
                 print(pm, phase, "manual cache repair passed", flush=True)
+            if cache_only:
+                continue
             assert "gl-fygc-helper register-local" in invoke("--help")
             invoke("cache-release")
             check_cache(cache_source)
@@ -445,7 +762,7 @@ esac ;; esac
             invoke("resume-updates")
             assert worker.exists()
             initial = pref.read_bytes()
-            for malformed in (initial + b"x", initial.replace(b"notify", b"automatic\x00"),
+            for malformed in (initial + b"x", redirect(initial, b"notify", b"automatic\x00"),
                               b"FYGC1 automatic 1.2.3 - - 1800000000\n"):
                 pref.write_bytes(malformed)
                 invoke("scheduled", rc=15)
@@ -491,8 +808,8 @@ esac ;; esac
             pauses = work / "pauses"
             pauses.write_text("")
             wrapper("pause", 'echo "$1" >>"$WORK/pauses"\n[ "$1" = 120 ]')
-            watch = script.replace('sleep "$1" & sleeper=', '"$WORK/tools/pause" "$1" & sleeper=')
-            watch = watch.replace('worker_sleep 120', 'plugin_engine=$ROOT$plugin_engine\n\tworker_sleep 120')
+            watch = redirect(script, 'sleep "$1" & sleeper=', '"$WORK/tools/pause" "$1" & sleeper=')
+            watch = redirect(watch, 'worker_sleep 120', 'plugin_engine=$ROOT$plugin_engine\n\tworker_sleep 120')
             engine.write_text(watch)
             invoke("watch-updates", requests=2, rc=1, scenario="nginx-fail")
             assert pauses.read_text().splitlines() == ["120", "3600"]
@@ -505,7 +822,7 @@ esac ;; esac
                 release, signature = out / "release", out / "release.sig"
                 cached, original, sig = pref.read_bytes(), release.read_bytes(), signature.read_bytes()
                 for stamp, rc in [(b"0999999999", 14), (b"1000000001", 0)]:
-                    release.write_bytes(original.replace(b"1000000000", stamp).replace(b"warning firmware\n", b""))
+                    release.write_bytes(redirect(redirect(original, b"1000000000", stamp), b"warning firmware\n", b""))
                     signature.unlink()
                     run(usign, "-S", "-s", work / "key", "-m", release)
                     invoke("scheduled", clock="1800086400", requests=2, rc=rc)
@@ -527,12 +844,20 @@ esac ;; esac
             invoke("scheduled", clock="1800086400", scenario="nginx-fail", rc=4)
             invoke("scheduled", clock="1800086400", scenario="corrupt", rc=14, requests=3)
             assert pref.read_bytes() == saved
-            failed_refresh = phase == "stock" and registered
-            if failed_refresh:
+            # A trusted older cache must not cause a fifth request.
+            if registered:
                 invoke("cache-release")
                 check_status("ready")
-            result = invoke("scheduled", clock="1800086400", requests=4,
-                            scenario="no-companion" if failed_refresh else "starting")
+                if phase == "removed":
+                    (cache / "release").write_bytes(old_manifest.read_bytes())
+                    (cache / "release.sig").write_bytes((work / "trusted-old.sig").read_bytes())
+                    check_status("stale")
+                prior = snapshot(cache)
+            retry = recovery and registered
+            transient = retry and phase == "stock"
+            scenario = "transient" if transient else "no-companion" if registered else "starting"
+            result = invoke("scheduled", clock="1800086400", requests=5 if retry else 4, scenario=scenario)
+            failed_refresh = registered and not transient
             assert result == f"installed {version}\n", result
             assert native_installed()
             if pm == "apk":
@@ -545,10 +870,22 @@ esac ;; esac
             invoke("preferences", "manual")
             assert not pref.exists() and not worker.exists()
             invoke("scheduled")
-            check_cache(cache_source if failed_refresh else out)
+            if failed_refresh:
+                assert snapshot(cache) == prior
+            else:
+                check_cache(out)
             # Read with the actual replacement engine. The synthetic router holds the cache and
             # vendor database, while the native installer writes its files under a separate root.
-            check_status("stale" if failed_refresh else "ready", off / "usr/bin/gl-fygc-helper")
+            # A promoted reserve no longer trusts the retired working signer.
+            expected_cache = ("invalid" if recovery else "stale") if failed_refresh else "ready"
+            # The replacement engine checks the digest of its own installed verifier.
+            live_verifier = base / "usr/bin/fygc-verify"
+            previous = live_verifier.read_bytes()
+            try:
+                live_verifier.write_bytes((off / "usr/bin/fygc-verify").read_bytes())
+                check_status(expected_cache, off / "usr/bin/gl-fygc-helper")
+            finally:
+                live_verifier.write_bytes(previous)
             shutil.rmtree(cache)
             assert snapshot(base / "etc") == before
             print(pm, phase, registered, "schedule passed", flush=True)

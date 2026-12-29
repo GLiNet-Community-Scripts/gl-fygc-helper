@@ -96,6 +96,20 @@ local function run(action, archive_confirmed, token)
         return nil, "archive_changed"
     end
     if rc == "19" and action == "remove" then return nil, "incomplete_removal" end
+    if action == "remove" and rc == "4" then
+        -- Only exact preflight markers are safe to turn into settings advice.
+        local checks = {["check goodpas refuse enabled"]="goodpas",
+            ["check s2s refuse enabled"]="s2s", ["check hwswitch refuse assigned"]="hwswitch"}
+        local control
+        for line in (out .. "\n"):gmatch("([^\n]+)\n") do
+            if line:match("^check %S+ refuse ") then
+                -- Never suggest a settings change if another check also failed.
+                if control or not checks[line] then return nil, "refused" end
+                control = checks[line]
+            end
+        end
+        return nil, "refused", control
+    end
     if failures[rc] then return nil, failures[rc] end
     if rc ~= "0" then return nil, "failed" end
     return out
@@ -161,7 +175,7 @@ local function status()
     local cache, registration, manager, unrecognized, review_only
     local running, boot, shutdown, archived, archive_required
     local components, options = {}, {}
-    local firmware, helper, model, schedule, scan_backup
+    local firmware, helper, model, schedule, scan_backup, mesh
     for line in data:gmatch("[^\n]+") do
         if line:sub(1,4) == "can " then
             local name, token = line:match("^can ([a-z%-]+) ([a-f0-9]+)$")
@@ -174,6 +188,8 @@ local function status()
                 return nil, "failed"
             end
             scan_backup = line:sub(13)
+        elseif line == "mesh on" then
+            mesh = true
         elseif line == "cron aw_arp_scan unresolved" then
             schedule = true
         elseif line:sub(1,9) == "firmware " then
@@ -271,6 +287,7 @@ local function status()
         info.device = {helper=helper, firmware=firmware and #firmware <= 24 and firmware or nil,
             model=model and #model <= 20 and model or nil}
     end
+    info.mesh = mesh
     info.scan_backup = scan_backup
     if schedule then info.schedule_conflict = true end
     if phase == "removing" or phase == "restoring" then info.interrupted = phase end
@@ -439,7 +456,9 @@ local function manage(method, args)
     if removing and needed then return nil, "preparation_required" end
     local archive_confirmed = confirm == "restore_archive"
     if method == "restore" and archive_confirmed ~= (info.archive_required == true) then return nil, "wrong_state" end
-    local out, failure, scan = run(method, archive_confirmed)
+    local out, failure, detail = run(method, archive_confirmed)
+    if failure == "refused" and detail then return {ok=false, code=failure, control=detail} end
+    local scan = detail
     -- Older dashboards only understand the schedule conflict response.
     if scan and confirm ~= "remove_scan_v1" then return nil, "schedule_conflict" end
     if scan then return {ok=false, code="scan_review", scan=scan} end

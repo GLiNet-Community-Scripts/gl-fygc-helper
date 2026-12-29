@@ -562,17 +562,33 @@ for pm in $PMS; do
 		run restore; want 0 "late $recovery restore"
 		[ ! -d "$st" ] && [ -f "$t/etc/init.d/gl-cloud" ]; check "$pm late recovery complete" $?
 	done
-	for variant in bound mesh goodpas-on s2s-on hwswitch dependent changed-bin escape badpath dirpath norom nomarker; do
+	newtree mesh
+	cp "$t/etc/config/gl-mesh" "$TMP/mesh"
+	run status; want 0 mesh; line 'mesh on'; line 'bound no'
+	run remove; want 0 mesh; line 'verify clean'
+	run restore; want 0 mesh
+	cmp -s "$TMP/mesh" "$t/etc/config/gl-mesh"; check "$pm mesh unchanged" $?
+	printf "\toption bindtime '1'\n" >>"$t/etc/config/gl-cloud"
+	snap "$t" >"$TMP/before"; run remove; want 5 mesh-bound; line 'check bound confirm'; snapshot_check mesh-bound
+	for damage in broken linked; do
+		newtree mesh "$damage"
+		m=$t/etc/config/gl-mesh
+		if [ "$damage" = broken ]; then printf 'malformed\n' >"$m"
+		else mv "$m" "$t/outside-mesh"; ln -s ../../outside-mesh "$m"; fi
+		run status; want 0 mesh; line 'mesh unknown'
+		run remove; want 0 mesh; line 'verify clean'
+	done
+	for variant in bound goodpas-on s2s-on hwswitch dependent changed-bin escape badpath dirpath norom nomarker; do
 		newtree "$variant"
 		set -- --yes
 		case "$v" in
-		bound|mesh) set --; code=5 ;;
+		bound) set --; code=5 ;;
 		goodpas-on|s2s-on|hwswitch|dependent|changed-bin) code=4 ;;
 		*) code=3 ;;
 		esac
 		snap "$t" >"$TMP/before"; run remove "$@"; want "$code" refusal; snapshot_check refusal
 		case "$v" in
-		bound|mesh) line "check $v confirm" ;;
+		bound) line "check $v confirm" ;;
 		goodpas-on|s2s-on) line "check ${v%-on} refuse enabled" ;;
 		hwswitch) line 'check hwswitch refuse assigned' ;;
 		dependent) line 'check dependent refuse foo-extra needs gl-sdk4-cloud' ;;
@@ -581,6 +597,7 @@ for pm in $PMS; do
 		badpath) [ "$(grep -c 'invalid .* line' "$err")" = 3 ]; check "$pm all bad lines" $? ;;
 		nomarker)
 			run restore; want 3 restore; run remove --yes --dry-run; want 0 preview; snapshot_check image
+			! grep -q "^check mesh " "$out"; check "$pm no mesh preflight in image mode" $?
 			run status; line 'proc skipped image-mode'; line 'switch skipped image-mode'; line 'mesh unknown'
 			;;
 		esac

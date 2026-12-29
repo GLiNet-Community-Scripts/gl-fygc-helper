@@ -32,7 +32,39 @@ FILES = {
 LINK = "etc/rc.d/S11gl-fygc-helper"
 
 
-def payload(update_key=None, apk_sign_key=None, apk_public_key=None):
+def usign_public(path):
+    data = path.read_bytes()
+    # The reserve file is embedded verbatim inside a single-quoted shell assignment.
+    if not re.fullmatch(rb"untrusted comment: [A-Za-z0-9 ._:/+-]{1,128}\n[A-Za-z0-9+/]{56}\n", data):
+        raise ValueError("Expected a two-line usign public key")
+    raw = base64.b64decode(data.splitlines()[1], validate=True)
+    if raw[:2] != b"Ed" or not any(raw[10:]):
+        raise ValueError("Invalid usign public key")
+    return data, raw
+
+
+def apk_public(path, private=False):
+    source = [] if private else ["-pubin"]
+    subprocess.check_output(["openssl", "pkey", *source, "-in", path, "-pubcheck", "-noout"],
+                            stdin=subprocess.DEVNULL)
+    pem = subprocess.check_output(["openssl", "pkey", *source, "-in", path, "-pubout"],
+                                  stdin=subprocess.DEVNULL)
+    if not private and path.read_bytes() != pem:
+        raise ValueError("Expected exactly one canonical APK public key")
+    if not re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQg[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n", pem):
+        raise ValueError("Expected a P-256 APK public key")
+    return pem
+
+
+def embed_pin(script, name, data):
+    marker = name + b"=''"
+    if script.count(marker) != 1 or b"'" in data:
+        raise ValueError("Invalid key or placeholder: " + name.decode())
+    return script.replace(marker, name + b"='" + data + b"'")
+
+
+def payload(update_key=None, apk_sign_key=None, apk_public_key=None,
+            reserve_update_key=None, reserve_apk_public_key=None):
     data = {}
     for name, (source, mode) in FILES.items():
         path = ROOT / "src" / source
@@ -46,17 +78,16 @@ def payload(update_key=None, apk_sign_key=None, apk_public_key=None):
                 raise ValueError(source)
             data[name] = (path.read_bytes(), mode)
     if update_key is not None:
-        lines = update_key.read_bytes().splitlines()
-        if len(lines) != 2 or not lines[0].startswith(b"untrusted comment: "):
-            raise ValueError("Expected a usign public key")
-        raw = base64.b64decode(lines[1], validate=True)
-        if len(raw) != 42 or raw[:2] != b"Ed" or base64.b64encode(raw) != lines[1]:
-            raise ValueError("Invalid usign public key")
+        working, raw = usign_public(update_key)
+        reserve = b""
+        if reserve_update_key is not None:
+            reserve, other = usign_public(reserve_update_key)
+            if raw[2:10] == other[2:10] or raw[10:] == other[10:]:
+                raise ValueError("Duplicate usign identity")
         verifier = "usr/bin/fygc-verify"
         script, mode = data[verifier]
-        if script.count(b"UPDATE_KEY=''") != 1:
-            raise ValueError("Missing release key placeholder")
-        data[verifier] = (script.replace(b"UPDATE_KEY=''", b"UPDATE_KEY='" + lines[1] + b"'"), mode)
+        script = embed_pin(script, b"UPDATE_KEY", working.splitlines()[1])
+        data[verifier] = (embed_pin(script, b"RESERVE_USIGN", reserve), mode)
     # The package manager's records can disappear on upgrade. Bind this engine
     # to the exact companion files it may subsequently uninstall.
     engine = "usr/bin/gl-fygc-helper"
@@ -66,17 +97,12 @@ def payload(update_key=None, apk_sign_key=None, apk_public_key=None):
             raise ValueError("Missing update digest placeholder")
         pin = hashlib.sha256(data[verifier][0]).hexdigest()
         script = script.replace(b"UPDATE_DIGEST=''", f"UPDATE_DIGEST='{pin}'".encode())
-        if apk_sign_key or apk_public_key:
-            # Allow independent unsigned rebuilds without access to either secret.
-            source = ["-pubin", "-in", apk_public_key] if apk_public_key else ["-in", apk_sign_key]
-            public = subprocess.check_output(
-                ["openssl", "pkey", *source, "-pubout"], stdin=subprocess.DEVNULL
-            ).rstrip(b"\n")
-            if not re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----", public):
-                raise ValueError("Invalid APK public key")
-            if script.count(b"APK_KEY=''") != 1:
-                raise ValueError("Missing APK key placeholder")
-            script = script.replace(b"APK_KEY=''", b"APK_KEY='" + public + b"'")
+        public = apk_public(apk_public_key or apk_sign_key, private=apk_sign_key is not None)
+        reserve_public = apk_public(reserve_apk_public_key) if reserve_apk_public_key else b""
+        if public == reserve_public:
+            raise ValueError("Duplicate APK key")
+        script = embed_pin(script, b"APK_KEY", public.rstrip(b"\n"))
+        script = embed_pin(script, b"RESERVE_APK", reserve_public)
     names = re.search(rb"^plugin_files='([^']+)'$", script, re.M)[1].decode().splitlines()
     if sorted(names) != sorted("/" + p for p in data if p not in (LINK, engine)):
         raise ValueError("Uninstall scope differs from the package")
@@ -154,18 +180,25 @@ def build_apk(out, version, files, hook, apk, sign_key=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--apk", help="also build APK using this native apk-tools v3 executable")
     keys = parser.add_mutually_exclusive_group()
     keys.add_argument("--apk-sign-key", type=Path, help="native APK signing key path")
     keys.add_argument("--apk-public-key", type=Path, help="pin the public key for an unsigned candidate")
     parser.add_argument("--update-key", type=Path, help="pin this usign public key for release verification")
+    parser.add_argument("--reserve-update-key", type=Path)
+    parser.add_argument("--reserve-apk-public-key", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "build")
     args = parser.parse_args()
-    if args.apk_public_key and not args.update_key:
-        parser.error("--apk-public-key requires --update-key")
+    pins = (args.update_key, args.apk_public_key or args.apk_sign_key,
+            args.reserve_update_key, args.reserve_apk_public_key)
+    if any(pins) and not all(pins[:2]):
+        parser.error("Keyed builds require both working usign and APK keys")
+    if any(pins[2:]) and not all(pins[2:]):
+        parser.error("Supply both reserve keys or neither")
+    files = payload(args.update_key, args.apk_sign_key, args.apk_public_key,
+                    args.reserve_update_key, args.reserve_apk_public_key)
     args.out.mkdir(parents=True, exist_ok=not args.apk_public_key)
-    files = payload(args.update_key, args.apk_sign_key, args.apk_public_key)
     version = re.search(rb'^VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$', files["usr/bin/gl-fygc-helper"][0], re.M)
     if not version:
         raise ValueError("Missing engine version")

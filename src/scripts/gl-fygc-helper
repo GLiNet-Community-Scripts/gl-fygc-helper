@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C
 CDPATH=
 # Restore before downgrading. Older builds without parent-mode support reject that record.
-VERSION="1.0.6"
+VERSION="1.0.7"
 CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
 gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
 COND_PKGS="v2ray-core:/usr/bin/mptun"
@@ -2197,6 +2197,9 @@ registration_count() {
 }
 # Read the candidate only to select the exact version to verify. A stale verdict also requires
 # an authentic release and both matching payloads. No metadata from the cache reaches stdout.
+cached_version() {
+	awk 'NR==2 && length($2)<=20 && $2~/^[0-9.]+$/ {print $2}' release
+}
 cache_status() (
 	if ! exists "$CACHE"; then printf 'cache missing\n'; exit 0; fi
 	verifier=$ROOT/usr/bin/fygc-verify
@@ -2206,9 +2209,37 @@ cache_status() (
 	# shellcheck disable=SC3013
 	cd -P "$CACHE" && [ "$(pwd -P)" = "$CACHE" ] && cache_safe && [ . -ef "$CACHE" ] &&
 		regular release && [ "$(wc -c <release)" -le 512 ] || exit 1
-	candidate=$(awk 'NR==2 && length($2)<=20 && $2~/^[0-9.]+$/ {print $2}' release) || exit 1
+	candidate=$(cached_version) || exit 1
 	[ -n "$candidate" ] && verify_pair "$candidate" || exit 1
 	if [ "$candidate" = "$VERSION" ]; then printf 'cache ready\n'; else printf 'cache stale\n'; fi
+)
+# A retired signer can leave an intact older pair that no longer verifies.
+# This check only permits a fresh download. Neither URLs nor trust come from it.
+older_cache_intact() (
+	cache_safe && cd -P "$CACHE" && [ "$(pwd -P)" = "$CACHE" ] || exit 1
+	for name in release release.sig payload.ipk payload.apk; do
+		regular "$name" && [ -s "$name" ] || exit 1
+	done
+	[ "$(wc -c <release)" -le 512 ] && [ "$(wc -c <release.sig)" -le 512 ] || exit 1
+	ipk=$(sha256sum <payload.ipk) && apk=$(sha256sum <payload.apk) &&
+		isize=$(wc -c <payload.ipk) && asize=$(wc -c <payload.apk) || exit 1
+	awk -v current="$1" -v i="$isize" -v a="$asize" -v ih="${ipk%% *}" -v ah="${apk%% *}" '
+		NR==1 && $0=="gl-fygc-helper stable 1" {next}
+		NR==2 && NF==2 && $1=="version" {
+			if (split($2,v,"[.]")!=3 || split(current,c,"[.]")!=3) exit 1
+			for(j=1;j<=3;j++) {
+				if (v[j]!~/^(0|[1-9][0-9]*)$/ || length(v[j])>6) exit 1
+				if (!order) order=v[j]-c[j]
+			}
+			if (order>=0) exit 1
+			next
+		}
+		NR==3 && $1=="published" && NF==2 && length($2)==10 && $2~/^[1-9][0-9]*$/ {next}
+		NR==4 && $0==sprintf("ipk %d %s", i, ih) {next}
+		NR==5 && $0==sprintf("apk %d %s", a, ah) {next}
+		NR==6 && $0=="warning firmware" {next}
+		{exit 1}
+		END {if (NR!=5 && NR!=6) exit 1}' release
 )
 offline_status() (
 	[ "$MODE" != image ] && [ -n "$PACKAGE_DIGEST" ] || exit 0
@@ -2336,6 +2367,7 @@ finish_check() {
 
 UPDATE_DIGEST=''
 APK_KEY=''
+RESERVE_APK=''
 case "$CMD" in
 stop-review|disable-review|finish-disable)
 	case "$MODE" in live) export PATH=/usr/sbin:/usr/bin:/sbin:/bin ;; fixture) ;; *) exit 4 ;; esac ;;
@@ -3284,6 +3316,23 @@ update_failure() {
 	printf 'gl-fygc-helper: %s\n' "$2" >&2
 	exit "$1"
 }
+# Retry a failed companion download once if the replacement no longer
+# accepts the previous cache. Keep the already verified manifest and native file.
+fetch_companion() (
+	"$verifier" "$next" "$other" refresh-companion >/dev/null && exit 0
+	older_cache_intact "$next" || exit 1
+	# A still-trusted cache may predate the version that started this upgrade.
+	(
+		cd -P "$CACHE" && [ "$(pwd -P)" = "$CACHE" ] || exit 1
+		candidate=$(cached_version) && [ -n "$candidate" ] || exit 1
+		! verify_pair "$candidate"
+	) || exit 1
+	update_idle || exit 1
+	if exists "$1/payload.$other"; then
+		single_file "$1/payload.$other" && rm "$1/payload.$other" || exit 1
+	fi
+	"$verifier" "$next" "$other" refresh-companion >/dev/null
+)
 finish_install() {
 	if [ "$offline" = 0 ]; then finish_check "$next" "$stamp" "$warning"
 	elif [ "$update_mode" = manual ]; then rm "$PREF" && sync
@@ -3308,9 +3357,12 @@ END
 		exit 0
 	fi
 	if [ "$offline" = 3 ]; then
-		# Direct upgrade hook only. No first-install network request, retries,
-		# preference writes or fallback from a corrupt pair.
-		[ "$(cache_status 2>/dev/null)" = 'cache stale' ] || exit 0
+		# Direct upgrade hook only. Never install from an untrusted cache.
+		if status=$(cache_status 2>/dev/null); then
+			[ "$status" = 'cache stale' ] || exit 0
+		else
+			older_cache_intact "$VERSION" || exit 0
+		fi
 		[ "$(registration_count)" = 1 ] || exit 4
 	fi
 	if [ "$offline" != 2 ]; then dashboard_dirs || update_failure 4 'unsafe dashboard directory'; fi
@@ -3322,7 +3374,7 @@ END
 	fi
 	grep -q 'FLOCK.*WRITE' /proc/$$/fdinfo/9 || update_failure 14 'cannot verify installer lock'
 	stage=$(mktemp -d /tmp/fygc-update.XXXXXX) || update_failure 14 'cannot stage update'
-	trap 'if [ -d "$stage/keys" ]; then rm -f "$stage/keys/fygc.pub"; rmdir "$stage/keys"; fi
+	trap 'if [ -d "$stage/keys" ]; then rm -f "$stage/keys/fygc.pub" "$stage/keys/reserve.pub"; rmdir "$stage/keys"; fi
 		rm -f "$stage/engine.sha256" "$stage/release" "$stage/release.sig" "$stage/payload.ipk" "$stage/payload.apk"; rmdir "$stage"' EXIT
 	trap 'exit 14' HUP INT TERM
 	cd "$stage" || exit 14
@@ -3383,7 +3435,11 @@ END
 		set -- apk --no-network --no-cache --repositories-file /dev/null
 		if [ -n "$APK_KEY" ]; then
 			mkdir "$stage/keys" && printf '%s\n' "$APK_KEY" >"$stage/keys/fygc.pub" || exit 14
+			if [ -n "$RESERVE_APK" ]; then
+				printf '%s' "$RESERVE_APK" >"$stage/keys/reserve.pub" || exit 14
+			fi
 			set -- "$@" --keys-dir "$stage/keys"
+			"$@" verify "$file" 9<&- >/dev/null || update_failure 14 'APK signature refused'
 		fi
 		plan=$("$@" --simulate add --upgrade "$file" gl-fygc-helper 9<&-) || update_failure 14 'APK preflight failed'
 		printf '%s\n' "$plan" | awk -v v="$next-r1" '
@@ -3472,7 +3528,7 @@ END
 	finish_install || exit 16
 	if [ "$offline" = 0 ]; then
 		case "$fmt" in ipk) other=apk ;; apk) other=ipk ;; esac
-		if ! "$verifier" "$next" "$other" companion >/dev/null || ! cache_pair "$next"; then
+		if ! fetch_companion "$stage" || ! cache_pair "$next"; then
 			logger -t gl-fygc-helper 'Offline installer cache unavailable' || :
 		fi
 	fi
@@ -3531,10 +3587,12 @@ read_control() {
 	return 0
 }
 if [ "$HAS_UCI" = 1 ]; then
-	for cfg in gl-mesh switch-button; do safe_file "$ROOT/etc/config/$cfg" || die 'unsafe control config'; done
-	if read_control 'gl-mesh.@base[0].enabled'; then
-		if [ "$CVAL" = 1 ]; then MESH=on; else MESH=off; fi
+	# Local mesh reports topology to GoodCloud. Its setting is informational only.
+	if [ "$CMD" = status ] && safe_file "$ROOT/etc/config/gl-mesh" &&
+		read_control 'gl-mesh.@base[0].enabled'; then
+		case "$CVAL" in 1) MESH=on ;; 0|'') MESH=off ;; esac
 	fi
+	safe_file "$ROOT/etc/config/switch-button" || die 'unsafe control config'
 	if read_control 'switch-button.@main[0].func'; then
 		if [ "$CVAL" = GoodPAS ]; then HW=goodpas; else HW=other; fi
 	fi
@@ -3659,7 +3717,7 @@ confirm() {
 		printf 'check %s removal-confirmation-required\n' "$1"
 	elif [ "$YES" = 0 ]; then
 		printf 'check %s confirm\n' "$1"
-		printf 'Cloud access will be lost. An active mesh or binding can block automatic removal after a firmware upgrade. Preview only with gl-fygc-helper remove --yes --dry-run.\n'
+		printf 'Cloud access will be lost. A cloud binding can block automatic removal after a firmware upgrade. Preview only with gl-fygc-helper remove --yes --dry-run.\n'
 		CONFIRMS=1
 	fi
 }
@@ -3698,10 +3756,14 @@ END
 control_check() {
 	if [ "$MODE" = image ]; then printf 'check %s skipped image-mode\n' "$1"
 	elif [ "$HAS_UCI" = 1 ] && read_control "$2"; then
-		if [ "$CVAL" = 1 ]; then refuse "$1" enabled
-		elif [ "$1" = goodpas ] && ! target_lists /etc/config/mptun &&
-			exists "$ROOT/etc/config/mptun" && [ "$CVAL" != 0 ]; then
-			bad 'unknown retained mptun switch'
+		if [ "$1" = goodpas ] && ! target_lists /etc/config/mptun && exists "$ROOT/etc/config/mptun"; then
+			# A retained switch may have no matching settings page on this firmware.
+			case "$CVAL" in
+			0) ;;
+			1) refuse retained-mptun enabled ;;
+			*) bad 'unknown retained mptun switch' ;;
+			esac
+		elif [ "$CVAL" = 1 ]; then refuse "$1" enabled
 		fi
 	fi
 }
@@ -3712,13 +3774,12 @@ for sw in $SWITCHES; do
 done
 control_check goodpas mptun.global.enable
 control_check s2s gl_s2s.global.enable
-if [ "$MODE" = image ]; then printf 'check hwswitch skipped image-mode\ncheck mesh skipped image-mode\n'
+if [ "$MODE" = image ]; then printf 'check hwswitch skipped image-mode\n'
 elif [ "$HW" = goodpas ]; then refuse hwswitch assigned; fi
 if [ "$CMD" = remove ] && [ "$PARENT_MODE" = 0755 ]; then
 	printf 'After a Keep Settings upgrade, FYGC may remove group write access from /etc only (0775 to 0755) while GoodCloud is removed. Restoring GoodCloud leaves 0755 in place.\n'
 fi
 [ "$BOUND" != yes ] || confirm bound
-[ "$MESH" != on ] || confirm mesh
 for svc in $SVCS; do
 	unknown_program "/etc/init.d/$svc" && continue
 	safe_file "$ROOT/etc/init.d/$svc" || bad "unsafe init script $svc"
@@ -4199,7 +4260,7 @@ recovery_choices() (
 	[ "${FYGC_CORE_ONLY:-0}" = 1 ] && [ "$MODE" != image ] &&
 		[ "$OLD_ENGINE" = "$VERSION" ] && [ "$OLD_FW" = "$FW" ] &&
 		[ "$INVALID" = 0 ] && [ "$HAS_UCI" = 1 ] && [ "$N_PACKAGES" -gt 0 ] &&
-		[ "$BOUND:$MESH:$HW" = no:off:other ] && [ -z "$UNKNOWN$DEPREC" ] &&
+		[ "$BOUND:$HW" = no:other ] && [ -z "$UNKNOWN$DEPREC" ] &&
 		! exists "$CLEAN" && ! exists "$ROOT$plugin_engine.purging" &&
 		safe_parent && read_preferences && [ "$advisory" != repair ] && update_idle || exit 1
 	if [ "$MODE" = live ]; then

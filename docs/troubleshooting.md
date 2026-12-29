@@ -107,6 +107,10 @@ installed and [open a GitHub issue][report] before upgrading firmware.
 FYGC removed the other cloud components and left the listed files alone. A previous firmware
 upgrade or other software could have left them behind. This warning alone does not establish malware.
 
+Leave FYGC installed and postpone firmware upgrades until the warning clears.
+The usual removal confirmation, crossed-out cloud icon and controls
+for restoring, updating or deleting FYGC may be missing while files need review.
+
 Do not run or delete unfamiliar files. Open **Need help with FYGC?** and share the listed paths
 and available SHA-256 checksums in a [GitHub issue][report]. You do not need to upload the files.
 
@@ -138,10 +142,13 @@ when stopping the program. It leaves the program itself in place. If you do not 
 
 **AstroWarp schedule needs review**
 
-FYGC could not verify the AstroWarp scan schedule. Select **Check status**. If the warning
-persists, leave scheduled tasks unchanged and [open a GitHub issue][report]. Include your previous and
-current firmware versions and whether FYGC mentioned a saved scan. Do not clear the schedule,
-rename files or share the backup. If FYGC offers to disable the task, see [FYGC-108](troubleshooting.md#fygc-108).
+FYGC could not verify the AstroWarp scan schedule. Select **Check status**. Leave scheduled tasks
+unchanged. If FYGC offers **Disable task and continue**, review [FYGC-108](troubleshooting.md#fygc-108).
+
+After updating an older FYGC installation, a previous scan can remain on the router. A restart
+can clear a known leftover, but only in specific cases. If you use SSH, check the
+[When to restart after an AstroWarp scan warning (SSH)](../README.md#retained-scan) first. Otherwise [open a GitHub issue][report]
+before restarting. Include your previous and current firmware versions. Do not share the backup.
 
 ## FYGC-108
 
@@ -153,6 +160,8 @@ A previous attempt may already have disabled it.
 - **Cancel** leaves the current state unchanged.
 - **Disable task and continue** opens a confirmation. If you select **Confirm action**, FYGC saves
   a private copy, disables future scheduled runs and continues removing GoodCloud.
+
+If removal finishes and FYGC asks you to reload without showing a button, refresh the browser tab.
 
 A scan already running may finish. Restoring GoodCloud will not restart this schedule.
 Deleting FYGC leaves the private copy on the router. If unsure, select **Cancel** and [open a GitHub issue][report].
@@ -178,18 +187,38 @@ Do not upload saved settings.
 
 **FYGC stopped the requested change**
 
-A safety check blocked the action. Select **Check status** and follow any new prompt.
-If the same warning returns, leave FYGC installed and [open a GitHub issue][report]. Include which action
-you selected. Do not repeatedly confirm it.
+FYGC stopped the action. Some steps may already have finished. Select **Check status**.
+If FYGC offers recovery, follow that prompt before trying another change.
+
+Only change a setting if FYGC names it as the reason it stopped. If FYGC says GoodPAS
+(AstroWarp) or Site-to-Site is on, turn off that service only if you no longer need it.
+If FYGC says the hardware switch is assigned to GoodPAS, reassign it only if you no
+longer need that shortcut. Otherwise leave the settings alone.
+
+If the reason is unclear or you need the service, [open a GitHub issue][report] with the
+action you selected. In FYGC 1.0.6, “refused the operation” can appear with
+[FYGC-204](troubleshooting.md#fygc-204).
 
 ## FYGC-112
 
-**Cloud binding or mesh needs review**
+**GoodCloud account link needs review**
 
-Your router is linked to a cloud account or is using mesh. Removal could disconnect devices.
-Connect by Wi-Fi or Ethernet and select **Check status**. If you rely on these services, pause removal.
-After a firmware upgrade, cloud services may already be running again. If you are unsure
-which devices would be affected, [open a GitHub issue][report] before proceeding.
+Connect directly by Wi-Fi or Ethernet. If this happened after a firmware upgrade,
+cloud services may be running again. Select **Check status**. If you now see
+[FYGC-101](troubleshooting.md#fygc-101), follow that guide even if removal is unavailable.
+
+**FYGC 1.0.6 and earlier** can pause for mesh alone. If you use mesh without an account
+link, leave mesh enabled. If **Update FYGC** is available, use it to check for an update.
+Once you have 1.0.7 or later, reload the admin page and review **Remove GoodCloud** if
+offered. If you cannot update or the warning remains, [report the issue][report].
+
+**Linked account**. FYGC checks for a saved account link on the router. If you own the
+account and no longer need GoodCloud remote access, you can unlink the router in GoodCloud.
+This ends that access and may clear the saved link. Reopen FYGC and select **Check status**
+if offered. Only review removal again if **Remove GoodCloud** appears.
+
+If you need remote access, cannot confirm ownership, or still see the warning,
+[open a GitHub issue][report]. Do not post account details.
 
 ## FYGC-113
 
@@ -271,14 +300,25 @@ If you can sign in but FYGC still shows this code, [open a GitHub issue][report]
 
 The router did not send a complete reply. Check your local connection and sign back in if needed.
 Recovery checks can take time. Wait a moment, then select **Check status** or reopen FYGC Helper.
+If you were deleting FYGC, follow the [deletion checks below](troubleshooting.md#fygc-204).
 If there is still no reply, [open a GitHub issue][report] before repeating the action.
 
 ## FYGC-204
 
 **Waiting for confirmation**
 
-FYGC lost the reply to a change. The router may still be working. Wait, then select **Check status**.
-This will not repeat the change. If the result remains unclear, [open a GitHub issue][report] before retrying.
+FYGC cannot confirm how far a change got. Wait for the router to finish, then select
+**Check status**. This does not repeat the change. If you see “refused the operation” or a safety check message,
+see [FYGC-111](troubleshooting.md#fygc-111). If the result is still unclear, [open a GitHub issue][report]
+before retrying.
+
+**Were you deleting FYGC?** Wait a few minutes and reload the admin page. If FYGC is
+still visible, select **Check status**. If it disappears and you already have LuCI,
+open **System → Advanced Settings → Go To LuCI** in the GL.iNet admin panel.
+In LuCI, open **System → Software → Installed** and search for `gl-fygc-helper`.
+A missing icon or an empty search in GL Plug-ins alone cannot confirm deletion.
+If the package remains, you do not have LuCI or you are unsure, [report the result][report]
+before trying again.
 
 ## FYGC-205
 
@@ -320,8 +360,11 @@ If the option still fails, [open a GitHub issue][report]. Include which option y
 
 **Update settings need review**
 
-FYGC could not verify your update preferences. Select **Check status**. If the warning returns,
-do not assume the displayed schedule is active. [Open a GitHub issue][report] before changing it.
+FYGC cannot read its update settings reliably. Dashboard changes are blocked.
+Select **Check status**. If this code returns, [open a GitHub issue][report].
+Daily checks may have stopped. If you already use SSH, see
+[optional recovery for update settings](../README.md#manual-settings-recovery).
+Skip that procedure if an update may have been interrupted.
 
 ## FYGC-302
 
@@ -338,13 +381,17 @@ message you saw. Do not delete other packages or turn off signature checks.
 
 **Update result unknown**
 
-The dashboard lost the update result. The router may still be installing FYGC.
+FYGC could not confirm the update result. The router may still be installing FYGC.
 
 1. Wait a few minutes. Select **Check status**, reload the admin page and reopen FYGC Helper.
-2. If you still see a warning or cannot confirm the update finished, [open a GitHub issue][report].
-   Include any version shown. A version number alone cannot confirm the installation finished.
+2. Select **Manage GoodCloud** if shown. Compare the installed FYGC version with the
+   [latest stable release](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest).
+   Check whether GoodCloud is in the same state and **Update FYGC** is available again.
+3. If you see [FYGC-304](troubleshooting.md#fygc-304), follow its repair guidance.
+   A version number alone cannot confirm that every file installed correctly.
 
-Until you know the result, avoid **Update FYGC**, **Delete plugin**, reinstalling FYGC and firmware upgrades.
+If the version differs, any warning remains or you are unsure, [open a GitHub issue][report].
+Include the version shown. Wait for help before retrying, deleting FYGC or upgrading firmware.
 
 ## FYGC-304
 
@@ -363,7 +410,8 @@ Leave FYGC installed. Wait for help before updating FYGC, reinstalling it or upg
 FYGC needs a valid offline installer to restore package registration after a firmware upgrade.
 Postpone the firmware upgrade. If prompted, select **Reload admin page** and reopen FYGC Helper.
 
-If FYGC says the cache is missing or outdated and offers **Update FYGC**, select it even if
+If you also see [FYGC-306](#fygc-306), follow that guidance first, even if **Update FYGC** appears.
+Otherwise, if FYGC says the cache is missing or outdated and offers **Update FYGC**, select it even if
 your version is current. This can also install a newer release. Reopen FYGC to check the warning.
 If verification failed, the button is unavailable or the warning remains, [open a GitHub issue][report].
 
@@ -371,7 +419,8 @@ If verification failed, the button is unavailable or the warning remains, [open 
 
 **Package registration needs attention**
 
-The router’s package manager does not list FYGC correctly. After a reboot, wait a few minutes
+The router’s package manager does not list FYGC correctly. Wait before selecting **Update FYGC**,
+even if the dashboard suggests it for the offline installer. After a reboot, wait a few minutes
 and reopen FYGC Helper. If the warning remains, leave FYGC installed and [open a GitHub issue][report]
 before updating, deleting or reinstalling it. Include any warning about the offline installer if you see one.
 

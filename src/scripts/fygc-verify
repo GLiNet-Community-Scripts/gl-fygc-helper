@@ -5,6 +5,7 @@
 set -efu
 export LC_ALL=C
 UPDATE_KEY=''
+RESERVE_USIGN=''
 [ "$#" = 3 ] || exit 2
 case "$2" in ipk|apk) ;; *) exit 2 ;; esac
 case "$3" in check|package|latest|inspect|fetch|exact|companion|refresh|refresh-companion) ;; *) exit 2 ;; esac
@@ -55,8 +56,14 @@ if [ "$3" = refresh ] || [ "$3" = latest ] || [ "$3" = inspect ] || [ "$3" = fet
 	done
 fi
 bounded release 512 && bounded release.sig 512 || exit 4
-printf 'untrusted comment: FYGC release key\n%s\n' "$UPDATE_KEY" |
-	usign -V -q -p - -m release -x release.sig >/dev/null 2>&1 || exit 4
+# Both pins authenticate the same release bytes. No signer-specific version floor.
+verify_signature() {
+	usign -V -q -p - -m release -x release.sig >/dev/null 2>&1
+}
+if ! printf 'untrusted comment: FYGC release key\n%s\n' "$UPDATE_KEY" | verify_signature; then
+	[ -n "$RESERVE_USIGN" ] || exit 4
+	printf '%s' "$RESERVE_USIGN" | verify_signature || exit 4
+fi
 
 # Exact serialization also rejects extra lines, missing final LF and bytes discarded by read.
 warning=-

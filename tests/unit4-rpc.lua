@@ -41,6 +41,9 @@ local function expect(method, args, desired, ...)
     local fields = {mode=true, installed=true, available=true, warning=true, notice_id=true, last_check=true}
     for k in pairs(result) do
         check(k == "ok" or k == key or
+            (k == "control" and method == "remove" and desired == "refused" and
+                (result[k]=="goodpas" or result[k]=="s2s" or result[k]=="hwswitch")) or
+            (k == "mesh" and success and result[k] == true) or
             (k == "device" and success and type(result.device) == "table") or
             (k == "interrupted" and desired == "partial" and (result[k]=="removing" or result[k]=="restoring")) or
             (k == "actions" and success and type(result.actions) == "table") or
@@ -120,6 +123,10 @@ for _, method in ipairs({"recover","header", "status", "prepare", "remove", "res
     check(not pcall(api[method], {}) and #commands == 0, "abort on session failure")
 end
 session = {aclgroup = "root"}
+for _, value in ipairs({"on","off","unknown","on extra"}) do
+    local _, _, _, info = expect("status", {}, "stock", step("status","mesh " .. value .. "\nfygc none\nstate stock\n"))
+    check(info.mesh == (value == "on" and true or nil), "mesh is informational only")
+end
 do
     local path = "/usr/lib/oui-httpd/rpc/cloud"
     local files, lookups = {}, 0
@@ -492,6 +499,23 @@ expect("remove", remove, "wrong_state", partial)
 expect("restore", restore, "wrong_state", stock)
 expect("remove", remove, "preflight_unavailable", stock, step("remove", "", 11))
 expect("status", {}, "partial", step("status", "fygc removing\nstate removed\n"))
+do
+    local _, _, _, paused = expect("status", {}, "partial", step("status", "bound yes\nfygc removed\nstate stock\n"))
+    check(not paused.interrupted and not paused.actions and not paused.updatable, "paused reapply capabilities")
+    for marker, expected in pairs({
+        ["check goodpas refuse enabled"]="goodpas", ["check s2s refuse enabled"]="s2s",
+        ["check hwswitch refuse assigned"]="hwswitch", ["check dependent refuse extra"]=false,
+        ["check hwswitch refuse assigned extra"]=false, ["xcheck s2s refuse enabled"]=false,
+        ["check retained-mptun refuse enabled"]=false, ["check runtime refuse stopped"]=false,
+        ["check dependent refuse extra\ncheck goodpas refuse enabled"]=false,
+        ["check goodpas refuse enabled\ncheck changed refuse file"]=false,
+        ["check s2s refuse enabled\ncheck hwswitch refuse assigned"]=false,
+        ["check hwswitch refuse assigned\ncheck hwswitch refuse assigned"]=false
+    }) do
+        local _, _, _, stop = expect("remove", remove, "refused", stock, step("remove", "private\n"..marker.."\n", 4))
+        check((stop.control or false)==expected, "wrong control marker")
+    end
+end
 expect("remove", remove, "refused", stock, step("remove", "private", 4))
 expect("remove", remove, "confirmation_required", stock, step("remove", "private", 5))
 expect("remove", remove, "failed", stock, step("remove", "private", 3))
@@ -584,6 +608,10 @@ if fixture then
     local after = actual("status", "removed")
     local verified = actual("verify", "verify")
     local expected = {cloud=true, terminal=true, s2s=true, goodpas=true}
+    for _, name in ipairs({"single","mixed"}) do
+        local _, _, _, result = expect("remove", remove, "refused", before, actual("remove",name,4))
+        check(result.control == (name=="single" and "goodpas" or nil), "real refusal " .. name)
+    end
     inventory(expect("remove", remove, "removed", before, step("remove"), after, verified), expected)
     local restored = actual("status", "restored")
     inventory(expect("restore", restore, "stock", after, verified, step("restore"), restored), expected)
