@@ -116,7 +116,16 @@ gone, request help before reinstalling or attempting manual cleanup.
 
 ## Preparing a signed release
 
-Build the candidate using only the FYGC public keys. Set `SOURCE_DATE_EPOCH`
+Use the four RemoteToHome plugin public keys for production builds. Verify their identities independently before use.
+
+| Build variable | Public key |
+|---|---|
+| `FYGC_PUBLIC` | [Release](https://remotetohome.io/keys/rth-plugin-release-2026.pub) |
+| `FYGC_APK_PUBLIC` | [APK](https://remotetohome.io/keys/rth-plugin-apk-2026.pub.pem) |
+| `RESERVE_PUBLIC` | [Reserve release](https://remotetohome.io/keys/rth-plugin-release-reserve-2026.pub) |
+| `RESERVE_APK_PUBLIC` | [Reserve APK](https://remotetohome.io/keys/rth-plugin-apk-reserve-2026.pub.pem) |
+
+Set `SOURCE_DATE_EPOCH`
 to the same value for both builds and the signing run. Start with two new
 output directories and use the same reviewed source and tools.
 
@@ -302,7 +311,7 @@ latest-release URL. If a key is suspected compromised, suspend releases,
 warn users through an independent channel and establish fresh trust outside
 the updater before resuming signing.
 
-Provide the trusted FYGC usign public key, intended version and installer checksum through an
+Provide the trusted RemoteToHome plugin usign public key, intended version and installer checksum through an
 independently authenticated channel. A checksum obtained with a substituted script could
 also have been replaced. A valid signature alone does not establish freshness.
 
@@ -310,7 +319,7 @@ Before first installation, create a private directory on the router with
 `mkdir -m 700 /tmp/fygc-install`. If it already exists, stop and inspect it.
 Transfer the script and signature over SSH into that directory and run
 `cd /tmp/fygc-install` on the router.
-Obtain `fygc.pub` independently as above. Stop if the key or intended version cannot be confirmed.
+Obtain [rth-plugin-release-2026.pub](https://remotetohome.io/keys/rth-plugin-release-2026.pub) independently as above. Stop if the key or intended version cannot be confirmed.
 Check the script against the independent checksum and use the router's trusted usign binary
 to verify the signature before executing any part of the script. With all three files and the
 independent checksum file in that directory, first confirm that the checksum
@@ -319,7 +328,7 @@ file contains only the trusted SHA-256, two spaces and the filename
 
 ```sh
 sha256sum -c install-gl-fygc-helper.sh.sha256 &&
-usign -V -p fygc.pub -m install-gl-fygc-helper.sh &&
+usign -V -p rth-plugin-release-2026.pub -m install-gl-fygc-helper.sh &&
 sh install-gl-fygc-helper.sh
 ```
 
@@ -417,7 +426,7 @@ For a package integrity warning, a lost reply or an unconfirmed installation:
    configuration files, journals and backups private.
 3. If files need repair, obtain the exact same build's package, `release` and `release.sig`
    from the project's official release for that version. Verify the manifest signature with
-   the independently trusted FYGC usign public key. Match the signed version, package type,
+   the independently trusted RemoteToHome plugin usign public key. Match the signed version, package type,
    byte count and SHA-256 against the downloaded file. Stop if any check fails.
 4. For a registered IPK, have the administrator check the local opkg reinstall option and
    preview the transaction before a manual same-version reinstall with `--force-reinstall`.

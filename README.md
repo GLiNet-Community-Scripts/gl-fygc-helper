@@ -199,9 +199,9 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI (OP25 routers, APK)
 
-1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
+1. Download the [RemoteToHome APK public key](https://remotetohome.io/keys/rth-plugin-apk-2026.pub.pem) and the
    [v1.0.7 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.7/gl-fygc-helper-1.0.7-r1.apk).
-   Use **Download raw file** on the key page, or copy the entire key including the BEGIN and END lines.
+   If your browser displays the key, save the PEM file or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
 3. Open **System → Software → Upload Package**, select the APK and confirm installation.
@@ -210,7 +210,7 @@ Adding the key lets the router trust other packages signed with it. You can remo
 from **Repo Public Keys** after installation. To trust the key only for this installation,
 use the SSH installer below.
 If LuCI reports `UNTRUSTED signature`, check that you selected the APK and imported
-the APK key. The `fygc.pub` key used to verify the SSH installer serves a different purpose.
+the APK key. The [release key](https://remotetohome.io/keys/rth-plugin-release-2026.pub) verifies the SSH installer.
 
 Once installed, skip to [After installation](#after-installation).
 
@@ -256,7 +256,7 @@ This can also install a newer stable release. On v1.0.0, see
 For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
 
 ```text
-3711f747ab276fdfe0794acadb0c0e33599ae48b3e6d87bda669ab2e109e84a1
+964c534c7174129f3f2d57b10f536cb98d71804d24e34312985265048b140a2d
 ```
 
 For the SSH installer, you can also verify its signature yourself.
@@ -264,7 +264,7 @@ For the SSH installer, you can also verify its signature yourself.
 1. Download `install-gl-fygc-helper.sh` and `install-gl-fygc-helper.sh.sig` from the
    [latest stable release](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/latest).
 2. Open [RemoteToHome’s FYGC verification page](https://remotetohome.io/tools/fygc/).
-   Confirm the release version, download [fygc.pub](https://remotetohome.io/fygc/fygc.pub)
+   Confirm the release version, download [rth-plugin-release-2026.pub](https://remotetohome.io/keys/rth-plugin-release-2026.pub)
    and copy the **installer** SHA-256 from that page.
 3. On the router, run `mkdir -m 700 /tmp/fygc-install`. If it fails, stop and inspect the
    directory. Transfer all three files there over SSH.
@@ -274,7 +274,7 @@ For the SSH installer, you can also verify its signature yourself.
 ```sh
 cd /tmp/fygc-install &&
 printf '%s  %s\n' 'PASTE_INSTALLER_SHA256_HERE' install-gl-fygc-helper.sh | sha256sum -c - &&
-usign -V -p fygc.pub -m install-gl-fygc-helper.sh &&
+usign -V -p rth-plugin-release-2026.pub -m install-gl-fygc-helper.sh &&
 sh install-gl-fygc-helper.sh
 ```
 
