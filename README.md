@@ -41,9 +41,13 @@ FYGC includes a [self-updater](#updating-fygc). If GL.iNet changes which files i
 upgrades remove, we plan to release compatibility fixes to help keep FYGC installed.
 Those fixes need to be on your router **before** the firmware upgrade starts.
 
-In the full FYGC management panel, select **Update FYGC** if available. Once FYGC is up
-to date, upgrade your firmware with **Keep Settings** enabled. Check the dashboard
-afterward, since an unexpected firmware change can still remove FYGC.
+**Check dashboard warnings first.** Follow the [FYGC code](docs/troubleshooting.md).
+A missing or outdated installer may need **Update FYGC**. If you see [FYGC-306](docs/troubleshooting.md#fygc-306), wait for package
+registration even if the panel offers **Update FYGC**.
+
+Open the full FYGC panel and select **Update FYGC** if available. Once FYGC is current
+and the warnings have cleared, upgrade firmware with **Keep Settings** enabled.
+Check the dashboard afterward. An unexpected firmware change can still remove FYGC.
 
 ## Finding FYGC in the admin panel
 
@@ -195,7 +199,16 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
 1. [Download the v1.0.7 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.7/gl-fygc-helper_1.0.7-1_all.ipk) to your computer.
-2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
+2. In the download folder, run `Get-FileHash .\gl-fygc-helper_1.0.7-1_all.ipk` in Windows
+   PowerShell or `shasum -a 256 gl-fygc-helper_1.0.7-1_all.ipk` in macOS Terminal.
+   On Linux, use `sha256sum gl-fygc-helper_1.0.7-1_all.ipk`. Compare the result with the value below,
+   ignoring capitalization. **Stop if the checksum differs.**
+
+   ```text
+   964c534c7174129f3f2d57b10f536cb98d71804d24e34312985265048b140a2d
+   ```
+
+3. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
 #### Install through LuCI (OP25 routers, APK)
 
@@ -236,28 +249,26 @@ selects the right package for your router and saves both IPK and APK files for
 
 ## After installation
 
-To remove GoodCloud, use the steps below. If you use mesh or have a cloud binding,
-read the [removal guidance](#before-removal) first.
+If you rely on GoodPAS (AstroWarp) or Site-to-Site, keep GoodCloud installed.
+Otherwise, turn those services off and reassign the hardware switch if it controls GoodPAS.
+If you use mesh or have a linked GoodCloud account, read the [removal guidance](#before-removal).
 
 1. Reload the GL.iNet admin panel and open **FYGC Helper**.
    If you opened the compact view, select **Manage GoodCloud**.
 2. If you see **Prepare permissions**, review and confirm this [security change](#prepare-permissions) first.
 3. Select **Remove GoodCloud** and review the components listed.
-4. Select **Confirm removal**. Wait for **GoodCloud removed**, then select **Reload admin page**.
+4. Select **Confirm removal**. When you see **GoodCloud removed**, select **Reload admin page**.
+   If you see **Files for review** instead, leave FYGC installed and follow
+   [FYGC-104](docs/troubleshooting.md#fygc-104). Some controls may be unavailable.
 
-If you installed through **LuCI** or **gl-open-repo**, select **Update FYGC** on
-v1.0.1 or later to prepare the offline installer cache before upgrading firmware.
-This can also install a newer stable release. On v1.0.0, see
-[offline recovery](docs/offline-registration.md#check-recovery-readiness).
+After a **LuCI** or **gl-open-repo** installation, reopen FYGC and check for warnings. You can also
+[check recovery readiness over SSH](docs/offline-registration.md#check-recovery-readiness)
+before upgrading firmware. If the only warning is a missing or outdated offline installer,
+select **Update FYGC** if offered. This can also install a newer stable release.
+If verification failed, follow [FYGC-305](docs/troubleshooting.md#fygc-305).
 
 <details>
-<summary>Verify the IPK or installer manually</summary>
-
-For LuCI, compare the downloaded IPK’s SHA-256 with the value below before uploading.
-
-```text
-964c534c7174129f3f2d57b10f536cb98d71804d24e34312985265048b140a2d
-```
+<summary>Verify the SSH installer signature manually</summary>
 
 For the SSH installer, you can also verify its signature yourself.
 
@@ -292,7 +303,7 @@ Leave FYGC installed and select **Check status** if no recovery options appear.
 
 [![FYGC Helper showing the FYGC-102 troubleshooting link below the recovery buttons](docs/images/fygc-102.png)](docs/troubleshooting.md#fygc-102)
 
-For help, open **Need help with FYGC?** and select **Copy diagnostic details**.
+If **Need help with FYGC?** appears, open it and select **Copy diagnostic details** if available.
 [Submit a GitHub issue to the FYGC maintainers](https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new?template=fygc-help.yml).
 [See how to fill out the form](docs/troubleshooting.md#getting-help-from-remotetohome).
 Reports are public. Review the details before posting. Nothing is sent automatically.
@@ -644,7 +655,13 @@ missing and the dashboard shows [FYGC-101](docs/troubleshooting.md#fygc-101), st
 <summary>Preview removal over SSH</summary>
 
 Run `/usr/bin/gl-fygc-helper remove --yes --dry-run`. Keep `--dry-run` in the preview.
-If permissions block the preview, follow the [recovery steps](packaging/README.md#interrupted-operations).
+On a first installation, if `/etc` permissions block the preview, run
+`/usr/bin/gl-fygc-helper prepare --dry-run`. If it only changes `/etc` from `0775` to `0755`,
+select **Prepare permissions** in the dashboard, review the [permission change](#prepare-permissions)
+and select **Confirm permissions**. Repeat the removal preview before proceeding.
+If you already started removal or see a different warning, stop and follow the
+[dashboard code](docs/troubleshooting.md).
+
 Only run `/usr/bin/gl-fygc-helper remove --yes` if you accept the plan, have a backup and
 can reach the router locally. Previous confirmation applies only to the original removal.
 
@@ -715,7 +732,9 @@ restore GoodCloud or reload nginx. Keep SSH open and follow the
 
 ## Updating FYGC
 
-**Update FYGC before starting a GL.iNet firmware upgrade.** Wait for FYGC to finish,
+Follow the [guidance for any dashboard warning](docs/troubleshooting.md) before selecting
+**Update FYGC**. Postpone firmware upgrades until warnings clear.
+After selecting **Update FYGC**, wait for it to finish,
 reload the admin page and check the status before proceeding. An update cannot help
 if a firmware installation has already removed FYGC.
 

@@ -107,6 +107,10 @@ installed and [open a GitHub issue][report] before upgrading firmware.
 FYGC removed the other cloud components and left the listed files alone. A previous firmware
 upgrade or other software could have left them behind. This warning alone does not establish malware.
 
+Leave FYGC installed and postpone firmware upgrades until the warning clears.
+The usual removal confirmation, crossed-out cloud icon and controls
+for restoring, updating or deleting FYGC may be missing while files need review.
+
 Do not run or delete unfamiliar files. Open **Need help with FYGC?** and share the listed paths
 and available SHA-256 checksums in a [GitHub issue][report]. You do not need to upload the files.
 
@@ -156,6 +160,8 @@ A previous attempt may already have disabled it.
 - **Cancel** leaves the current state unchanged.
 - **Disable task and continue** opens a confirmation. If you select **Confirm action**, FYGC saves
   a private copy, disables future scheduled runs and continues removing GoodCloud.
+
+If removal finishes and FYGC asks you to reload without showing a button, refresh the browser tab.
 
 A scan already running may finish. Restoring GoodCloud will not restart this schedule.
 Deleting FYGC leaves the private copy on the router. If unsure, select **Cancel** and [open a GitHub issue][report].
@@ -404,7 +410,8 @@ Leave FYGC installed. Wait for help before updating FYGC, reinstalling it or upg
 FYGC needs a valid offline installer to restore package registration after a firmware upgrade.
 Postpone the firmware upgrade. If prompted, select **Reload admin page** and reopen FYGC Helper.
 
-If FYGC says the cache is missing or outdated and offers **Update FYGC**, select it even if
+If you also see [FYGC-306](#fygc-306), follow that guidance first, even if **Update FYGC** appears.
+Otherwise, if FYGC says the cache is missing or outdated and offers **Update FYGC**, select it even if
 your version is current. This can also install a newer release. Reopen FYGC to check the warning.
 If verification failed, the button is unavailable or the warning remains, [open a GitHub issue][report].
 
@@ -412,7 +419,8 @@ If verification failed, the button is unavailable or the warning remains, [open 
 
 **Package registration needs attention**
 
-The router’s package manager does not list FYGC correctly. After a reboot, wait a few minutes
+The router’s package manager does not list FYGC correctly. Wait before selecting **Update FYGC**,
+even if the dashboard suggests it for the offline installer. After a reboot, wait a few minutes
 and reopen FYGC Helper. If the warning remains, leave FYGC installed and [open a GitHub issue][report]
 before updating, deleting or reinstalling it. Include any warning about the offline installer if you see one.
 

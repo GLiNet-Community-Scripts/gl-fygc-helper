@@ -77,8 +77,8 @@ whose signature no longer verifies after a key change. Both packages must
 still match the recorded sizes and hashes. These checks only permit a new
 download. FYGC never installs from that unverified cache. Missing, incomplete
 or unsafe caches do not trigger a download.
-If the warning remains, use **Update FYGC** before upgrading firmware.
-That button can also install a newer stable version.
+If the warning remains, [check recovery readiness](#check-recovery-readiness)
+before updating FYGC or upgrading firmware.
 
 FYGC uses `/etc/gl-fygc-cache/` with private files. It checks for space for
 both packages plus a 1 MiB reserve before replacement. It removes the previous
@@ -107,12 +107,17 @@ FYGC found duplicate records, an incomplete or unrecognized opkg installation st
 or an APK error flag for files, scripts or extended attributes. You can still stop daily
 checks. See [package recovery](../packaging/README.md#recovering-an-interrupted-fygc-update).
 
-Starting with FYGC 1.0.1, select **Update FYGC** in the dashboard. If the installed
-version is current, FYGC downloads and verifies both packages when the cache is
-missing, stale or incomplete. If the cache is invalid, FYGC refuses to overwrite
-unsafe paths or permissions. Keep your backup and get help if the warning persists.
-A successful refresh leaves the installed package and GoodCloud state
-alone. A ready cache needs no package downloads. Scheduled checks skip this repair.
+- If registration is missing or broken, follow [FYGC-306](troubleshooting.md#fygc-306)
+  first, even if the dashboard suggests **Update FYGC**.
+- If the cache is `invalid`, stop and follow [FYGC-305](troubleshooting.md#fygc-305).
+- If registration is present and the only issue is a `missing` or `stale` cache,
+  select **Update FYGC** if offered (v1.0.1 or later). This can install a newer stable release.
+  If FYGC is already current, it downloads and verifies both packages without changing
+  GoodCloud. Scheduled checks skip this repair.
+
+Postpone firmware upgrades until `gl-fygc-helper status` reports both
+`registration present` and `cache ready`.
+If the warning persists, follow the [troubleshooting guide](troubleshooting.md).
 
 For v1.0.0 or a manual offline refresh, obtain the exact installed release and its detached manifest
 signature from a trusted source. In a new private root-owned directory with mode 0700,
