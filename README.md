@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.6"><img src="docs/images/badge-release.svg" alt="Release v1.0.6"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.7"><img src="docs/images/badge-release.svg" alt="Release v1.0.7"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -194,13 +194,13 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.0.6 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.6/gl-fygc-helper_1.0.6-1_all.ipk) to your computer.
+1. [Download the v1.0.7 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.7/gl-fygc-helper_1.0.7-1_all.ipk) to your computer.
 2. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
 
 #### Install through LuCI (OP25 routers, APK)
 
 1. Download the [FYGC APK public key](docs/apk.pub.pem) and the
-   [v1.0.6 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.6/gl-fygc-helper-1.0.6-r1.apk).
+   [v1.0.7 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.7/gl-fygc-helper-1.0.7-r1.apk).
    Use **Download raw file** on the key page, or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -224,8 +224,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.6/install-gl-fygc-helper.sh -o "$f" &&
-  echo "054479cacf7dc941d3c15bb03d4aae13b47cf781007bcaa5dfb125449f758dc4  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.7/install-gl-fygc-helper.sh -o "$f" &&
+  echo "94b03fd4655f9e730e02a3697348c5353a9d95fef6edd8dcb4c1ffc2ff68f88e  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -576,6 +576,12 @@ If FYGC can isolate an unrecognized leftover scan, you can [back it up and disab
 before continuing removal. Otherwise leave scheduled tasks intact and include your model,
 firmware and upgrade history when asking for help.
 
+</details>
+
+<a name="retained-scan"></a>
+<details>
+<summary>When to restart after an AstroWarp scan warning (SSH)</summary>
+
 After updating from an older FYGC version with a retained scan, check
 `gl-fygc-helper status` before retrying the update. If 1.0.5 or later is installed and
 `fygc removed` appears alongside `cron aw_arp_scan unresolved` or `state removed`,
@@ -622,18 +628,27 @@ Restoring GoodCloud leaves `0755` in place. While GoodCloud is removed, FYGC may
 If the hardware switch is assigned to GoodPAS, change that assignment first.
 FYGC refuses removal in these cases, even with `--yes`.
 
-**Using mesh or a cloud binding?** Removal disables GoodCloud remote access.
-FYGC leaves the local mesh switch unchanged, but local mesh operation after removal
-is unconfirmed. Connect locally and
-preview the full plan with `gl-fygc-helper remove --yes --dry-run`. Keep
-`--dry-run` in the preview command. Only run `gl-fygc-helper remove --yes`
-if you accept the plan and have a backup.
+**Using local mesh?** FYGC leaves local mesh settings unchanged. Starting with 1.0.7,
+mesh alone does not block dashboard removal or automatic removal after an upgrade.
+Earlier versions can pause for mesh alone. We have a user report of mesh continuing to
+work after removal. We have not verified pairing or role changes on a mesh pair.
 
-After a firmware upgrade, an active mesh or cloud binding can pause automatic
-removal. **Cloud services may be installed and running again.** Check the
-dashboard. If permissions block the preview, follow the
-[recovery steps](packaging/README.md#interrupted-operations) first. Your
-previous confirmation applied only to the original removal.
+**Linked to a GoodCloud account?** Removal ends GoodCloud remote access. Connect locally
+and review [FYGC-112](docs/troubleshooting.md#fygc-112) before removing GoodCloud.
+
+**After a firmware upgrade**, a linked account can pause automatic removal. Cloud services
+may be running again. Open FYGC and follow the code you see. If **Remove GoodCloud** is
+missing and the dashboard shows [FYGC-101](docs/troubleshooting.md#fygc-101), start there.
+
+<details>
+<summary>Preview removal over SSH</summary>
+
+Run `/usr/bin/gl-fygc-helper remove --yes --dry-run`. Keep `--dry-run` in the preview.
+If permissions block the preview, follow the [recovery steps](packaging/README.md#interrupted-operations).
+Only run `/usr/bin/gl-fygc-helper remove --yes` if you accept the plan, have a backup and
+can reach the router locally. Previous confirmation applies only to the original removal.
+
+</details>
 
 The panel lists the main services. The SSH preview also lists the supporting files.
 Read the confirmation and keep the tab open until the change finishes.
@@ -643,13 +658,13 @@ FYGC stay off. If you inherited the router, review account ownership and remote 
 before enabling services. Reload the dashboard to refresh the vendor menus.
 
 If your firmware includes the GoodPAS scan job, FYGC restores it to the schedule.
-If the schedule check fails, keep the recovery record and inspect the schedule before retrying.
+If the schedule check fails, leave FYGC installed and follow [FYGC-107](docs/troubleshooting.md#fygc-107).
 
 **Upgrading older firmware?** Update FYGC first. FYGC recognizes changes to
 the cloud, MQTT and AstroWarp files across firmware upgrades. See the
 [tested upgrade paths](#firmware-compatibility-and-testing).
 Check the FYGC panel after each upgrade. If FYGC reports a
-configuration conflict, keep the recovery data and review the restore preview.
+configuration conflict, leave FYGC installed and review [FYGC-110](docs/troubleshooting.md#fygc-110).
 If the restore preview marks a file as `retired`, FYGC leaves the obsolete file out.
 
 <details>
@@ -667,7 +682,7 @@ lets you turn them off during review. A package repair warning takes priority an
 dashboard changes until you verify the installation.
 
 If FYGC reports missing files or conflicting saved settings after an upgrade, the dashboard
-withholds Restore. Keep the recovery data and inspect `gl-fygc-helper restore --dry-run`.
+withholds Restore. Leave FYGC installed. If you use SSH, inspect `gl-fygc-helper restore --dry-run`.
 Running the command without `--dry-run` can restore only part of the installation.
 
 If the preview reports `additional-copy`, FYGC saved more than one version of a
@@ -684,7 +699,7 @@ before changing firmware. FYGC refuses to overwrite an existing conflict archive
 
 If an upgrade interrupts automatic removal, FYGC can resume from a verified checkpoint
 on the next boot. If the recovery record is incomplete, FYGC stops. Check the dashboard
-after upgrading and keep your backup until you have verified the result.
+after upgrading. Leave FYGC installed until you have verified the result.
 
 If FYGC can verify the interrupted operation on the same firmware and helper version,
 it may offer [Resume removal or Restore GoodCloud](docs/troubleshooting.md#fygc-102)
@@ -734,7 +749,9 @@ recovery instructions independently before installing another build.
 
 **Offline recovery after a package manager upgrade.** In every mode, including
 Manual, FYGC makes at most one attempt to refresh an outdated recovery cache from
-GitHub. It can skip or stop the refresh if the package manager is busy.
+GitHub. This includes an intact older cache whose signature FYGC can no longer
+verify after a key change. FYGC verifies the downloaded replacement with the
+current keys. It can skip or stop the refresh if the package manager is busy.
 It requests the signed manifest and both package formats for the
 version just installed. This reveals that version to GitHub. It leaves your
 update setting alone and cannot install another release.
@@ -752,9 +769,30 @@ until the next check is due. If the last successful check was more than 48 hours
 ago, the panel shows an overdue warning. Check connectivity and save the mode
 again to restart checks. Use **Update FYGC** for an immediate check and install.
 
-If FYGC cannot verify its update settings, keep your backup and check the installed
-package before resetting anything. Follow the [recovery instructions](packaging/README.md#interrupted-operations)
-before running `gl-fygc-helper preferences manual` over SSH.
+If FYGC cannot verify its update settings, select **Check status**.
+If the warning returns, follow [FYGC-301](docs/troubleshooting.md#fygc-301).
+
+<a name="manual-settings-recovery"></a>
+<details>
+<summary>Optional SSH recovery for FYGC-301</summary>
+
+Use this only for unreadable update settings on an otherwise working installation.
+If an update was interrupted, you saw a repair warning, or you are unsure, stop and
+[report the issue](https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new?template=fygc-help.yml).
+Switching to Manual clears the update record, including any repair warning.
+
+1. Wait for all installations and upgrades to finish. Connect locally over SSH as root.
+2. Run `gl-fygc-helper status`. Check that the state is `stock` or `removed`, as expected,
+   and registration is `present`. Compare the helper version with the installed version in
+   `opkg list-installed gl-fygc-helper` or, on OP25, `apk list --installed gl-fygc-helper`.
+   Ignore the package revision at the end. Stop if any result is missing or unexpected.
+3. Run `gl-fygc-helper verify-package && echo "Package verified"`. Continue only if you see
+   **Package verified** and no errors.
+4. Run `gl-fygc-helper preferences manual`. Check `gl-fygc-helper status` again and reopen
+   FYGC. If an error appears or FYGC-301 remains, report it using the link above.
+   Leave file permissions alone. Daily checks stay off until you select another mode.
+
+</details>
 
 <details>
 <summary>What does a firmware warning look like?</summary>
@@ -775,8 +813,8 @@ providers can see the connection's source IP. Router traffic may use the WAN
 address even when your devices use a VPN. Select **Manual only** to stop
 scheduled checks. Release notes open only when selected.
 
-If an installation cannot be verified, keep the backup and follow the
-[recovery instructions](packaging/README.md#recovering-an-interrupted-fygc-update).
+If the update result is unclear, check [FYGC-303](docs/troubleshooting.md#fygc-303).
+For an installation repair warning, see [FYGC-304](docs/troubleshooting.md#fygc-304).
 
 ## Deleting FYGC Helper
 

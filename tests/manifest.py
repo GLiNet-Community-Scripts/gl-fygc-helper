@@ -9,6 +9,7 @@ import re
 import runpy
 import subprocess
 import sys
+from key_fixture import reserve_args
 import tarfile
 import tempfile
 import time
@@ -24,18 +25,19 @@ class ManifestTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
-        self.rsa = self.work / "rsa"
-        subprocess.run(["openssl", "genrsa", "-out", self.rsa, "2048"], check=True,
+        self.ec = self.work / "ec.pem"
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", self.ec], check=True,
                        stderr=subprocess.DEVNULL)
+        self.reserves = reserve_args(self.work)
         self.out = self.work / "release files"
         self.published = "1000000000"
         self.key = self.work / "fixture.pub"
-        self.key.write_bytes(b"untrusted comment: fixture\n" + base64.b64encode(b"Ed" + bytes(40)) + b"\n")
+        self.key.write_bytes(b"untrusted comment: fixture\n" + base64.b64encode(b"Ed" + bytes(range(1, 41))) + b"\n")
 
     def invoke(self, apk=APK, published=None, keyed=True, firmware_warning=False, signed=True):
-        extra = ["--update-key", self.key] if keyed else []
+        extra = ["--update-key", self.key, *self.reserves] if keyed else []
         if signed:
-            extra.extend(["--apk-sign-key", self.rsa])
+            extra.extend(["--apk-sign-key", self.ec])
         if firmware_warning:
             extra.append("--firmware-warning")
         if published is not None:
@@ -51,20 +53,20 @@ class ManifestTests(unittest.TestCase):
 
     def test_public_candidate(self):
         # Mirror the feed's key type without using any production credentials.
-        self.rsa = self.work / "test-ec.pem"
+        self.ec = self.work / "test-ec.pem"
         subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey",
-                        "-noout", "-out", self.rsa], check=True)
+                        "-noout", "-out", self.ec], check=True)
         pub = self.work / "apk.pub"
-        subprocess.run(["openssl", "pkey", "-in", self.rsa, "-pubout", "-out", pub], check=True)
+        subprocess.run(["openssl", "pkey", "-in", self.ec, "-pubout", "-out", pub], check=True)
         build = [sys.executable, ROOT / "packaging/build.py", "--apk", APK, "--apk-public-key"]
-        for extra in ([pub], [self.rsa, "--update-key", self.key],
-                      [pub, "--update-key", self.key, "--apk-sign-key", self.rsa]):
+        for extra in ([pub], [self.ec, "--update-key", self.key],
+                      [pub, "--update-key", self.key, "--apk-sign-key", self.ec]):
             rejected = subprocess.run([*build, *extra, "--out", self.work / "bad"], capture_output=True)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertFalse(list((self.work / "bad").glob("*")))
         a, b = self.work / "a", self.work / "b"
         for out in (a, b):
-            subprocess.run([*build, pub, "--update-key", self.key, "--out", out], check=True)
+            subprocess.run([*build, pub, "--update-key", self.key, *self.reserves, "--out", out], check=True)
         self.assertEqual(len(list(a.iterdir())), 2)
         for asset in a.iterdir():
             self.assertEqual(asset.read_bytes(), (b / asset.name).read_bytes())
@@ -77,6 +79,40 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(metadata(a), metadata(self.out))
         with self.assertRaises((subprocess.CalledProcessError, ValueError)):
             runpy.run_path(str(CLI))["verify_apk"](APK, next(a.glob("*.apk")), pub.read_bytes())
+
+    def test_working_only(self):
+        self.reserves = []
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        module = runpy.run_path(str(CLI))
+        _, engine, verifier, _ = module["installer_inputs"](next(self.out.glob("*.ipk")))
+        self.assertEqual(module["embedded"](engine, b"RESERVE_APK"), b"")
+        self.assertEqual(module["embedded"](verifier, b"RESERVE_USIGN"), b"")
+
+    def test_invalid_or_missing_reserves(self):
+        public = self.work / "working.pem"
+        subprocess.check_call(["openssl", "pkey", "-in", self.ec, "-pubout", "-out", public])
+        build = [sys.executable, ROOT / "packaging/build.py", "--apk", APK,
+                 "--update-key", self.key, "--apk-public-key", public, "--out", self.out]
+        for missing in (self.reserves[:2], self.reserves[2:]):
+            assert subprocess.run(build + missing, capture_output=True).returncode
+            self.assertFalse(self.out.exists())
+        key, pem = self.reserves[1::2]
+        wrong_curve = subprocess.check_output(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout"])
+        wrong_public = subprocess.check_output(["openssl", "pkey", "-pubout"], input=wrong_curve)
+        comment = b"untrusted comment: fixture\n"
+        for target, bad in ((pem, wrong_public),
+                            (key, comment + base64.b64encode(b"XX" + bytes(range(40))) + b"\n"),
+                            (key, comment + base64.b64encode(b"Ed" + bytes(40)) + b"\n"),
+                            (key, self.key.read_bytes()), (key, key.read_bytes() + b"extra\n"),
+                            (key, key.read_bytes().replace(b"fixture", b"bad'quote")),
+                            (key, key.read_bytes().rstrip()), (pem, public.read_bytes()),
+                            (pem, pem.read_bytes() * 2), (pem, b"invalid\n")):
+            saved = target.read_bytes()
+            target.write_bytes(bad)
+            self.assertNotEqual(self.invoke().returncode, 0)
+            self.assertFalse(self.out.exists())
+            target.write_bytes(saved)
 
     def test_mismatched_apk_key(self):
         result = self.invoke()
@@ -134,7 +170,7 @@ class ManifestTests(unittest.TestCase):
         self.out.rmdir()
         self.out.symlink_to(self.work)
         self.assertNotEqual(self.invoke().returncode, 0)
-        self.assertEqual(set(self.work.iterdir()), {self.out, self.key, self.rsa})
+        self.assertEqual(set(self.work.iterdir()), {self.out, self.key, self.ec, *self.reserves[1::2], self.work / "reserve.pem"})
 
     def test_default_publication(self):
         before = int(time.time())

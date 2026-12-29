@@ -139,6 +139,14 @@ for pm in opkg apk; do
 	for variant in bound mesh; do
 		fixture "$variant" "$variant"
 		unchanged 0 prepare --dry-run
+		if [ "$variant" = mesh ]; then
+			unchanged 12 remove
+			mode_only 0 prepare --confirm-0755
+			unchanged 0 remove --dry-run
+			run 0 remove
+			unchanged 0 verify
+			continue
+		fi
 		check grep -qxF "check $variant removal-confirmation-required" "$work/out"
 		unchanged 2 prepare --confirm-0755 --yes
 		unchanged 5 remove

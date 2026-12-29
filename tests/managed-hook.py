@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise signed APK scripts in a fresh networkless root per case. Pass native APK and USIGN."""
+"""Exercise signed APK scripts in a fresh networkless root per case. Pass native APK and USIGN, plus required OPKG for direct IPK upgrades."""
 import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from key_fixture import reserve_args
 import tempfile
 
-apk, usign = (Path(p).resolve(strict=True) for p in sys.argv[1:])
+if len(sys.argv) != 4:
+    sys.exit("usage: managed-hook.py APK USIGN OPKG")
+apk, usign, opkg = (Path(p).resolve(strict=True) for p in sys.argv[1:])
 run = subprocess.check_call
 with tempfile.TemporaryDirectory() as temp:
     work = Path(temp)
     run([usign, "-G", "-s", work/"key", "-p", work/"pub"])
-    run(["openssl", "genrsa", "-out", work/"rsa", "2048"], stderr=subprocess.DEVNULL)
-    args = ["--apk", apk, "--update-key", work/"pub", "--apk-sign-key", work/"rsa", "--installer"]
+    run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", work/"ec.pem"], stderr=subprocess.DEVNULL)
+    args = ["--apk", apk, "--update-key", work/"pub", "--apk-sign-key", work/"ec.pem", "--installer", *reserve_args(work, usign)]
     for name in ("old", "changed", "new"):
         build = work / name
         for src in ("src", "packaging"):
@@ -29,19 +32,33 @@ with tempfile.TemporaryDirectory() as temp:
         run([usign, "-S", "-s", work/"key", "-m", work/(name+"-release")/"release"])
 
     feed = work / "new-release"
-    run(["openssl", "pkey", "-in", work/"rsa", "-pubout", "-out", feed/"test.pem"])
+    run(["openssl", "pkey", "-in", work/"ec.pem", "-pubout", "-out", feed/"test.pem"])
     (work / "keys").mkdir()
     shutil.copy(feed/"test.pem", work/"keys")
-    run([apk, "--keys-dir", work/"keys", "mkndx", "--sign", work/"rsa", "-o", feed/"Packages.adb", *feed.glob("*.apk")])
+    run([apk, "--keys-dir", work/"keys", "mkndx", "--sign", work/"ec.pem", "-o", feed/"Packages.adb", *feed.glob("*.apk")])
 
-    def exercise(action, fault):
+    # The previous cache was signed by the working key. A new feed build
+    # promotes the reserve and carries a different future reserve pair.
+    future = work / "future"
+    future.mkdir()
+    promoted = work / "promoted"
+    run([sys.executable, "packaging/manifest.py", "--apk", apk, "--update-key", work / "reserve.pub",
+         "--apk-sign-key", work / "reserve.pem", "--installer", "--out", promoted, *reserve_args(future, usign)])
+    run([usign, "-S", "-s", work / "reserve.sec", "-m", promoted / "release"])
+    shutil.copy(work / "reserve.pub.pem", promoted / "test.pem")
+    shutil.copy(work / "reserve.pub.pem", work / "keys")
+    run([apk, "--keys-dir", work / "keys", "mkndx", "--sign", work / "reserve.pem",
+         "-o", promoted / "Packages.adb", *promoted.glob("*.apk")])
+
+    def exercise(action, fault, source=feed):
         args = ["bwrap", "--unshare-all", "--uid", "0", "--gid", "0", "--die-with-parent",
                 "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
                 "--ro-bind", "/usr", "/host", "--ro-bind", "/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu",
                 "--ro-bind", "/lib64", "/lib64", "--dir", "/usr/bin", "--dir", "/usr/sbin",
                 "--symlink", "usr/bin", "/bin", "--ro-bind", apk, "/usr/bin/native-apk",
                 "--ro-bind", usign, "/usr/bin/usign", "--ro-bind", work/("changed-release" if fault in ("lost", "changed") else "old-release"), "/old",
-                "--ro-bind", work/"new-release", "/new", "--clearenv", "--setenv", "PATH", "/usr/bin:/usr/sbin",
+                *(["--ro-bind", opkg, "/usr/bin/native-opkg"] if action == "ipk" else []),
+                "--ro-bind", source, "/new", "--clearenv", "--setenv", "PATH", "/usr/bin:/usr/sbin",
                 "/host/bin/dash", "-eu", "-c", r'''
 umask 022
 for tool in sh cat chmod cmp cp cut date df dirname flock grep head id ln ls mkdir mktemp mv \
@@ -59,6 +76,7 @@ cat >/usr/sbin/curl <<'EOF'
 #!/bin/sh
 [ ! -e /tmp/offline ] || exit 1
 while [ "$1" != --output ]; do shift; done
+[ ! -e /tmp/wait-manager ] || : >/tmp/early
 echo "$3" >>/tmp/requests
 if [ -f /tmp/use-old ]; then cp "/old/${3##*/}" "$2"; else cp "/new/${3##*/}" "$2"; fi
 EOF
@@ -76,7 +94,57 @@ case "$*" in
 *) exit 99 ;;
 esac
 EOF
-printf '%s\n' '#!/bin/sh' '[ "$1" != nginx ] || [ ! -f /tmp/unknown ] || exit 2' '[ "$1" = nginx ] && [ ! -f /tmp/stopped ]' >/usr/sbin/pidof
+cat >/usr/sbin/pidof <<'EOF'
+#!/bin/sh
+if [ -f /tmp/wait-manager ] && [ "$1" = "$(cat /tmp/wait-manager)" ]; then
+    if [ -f /tmp/busy ] || [ "$(wc -l </tmp/polls)" -lt 2 ]; then
+        echo busy >>/tmp/polls
+        exit 0
+    fi
+    echo idle >>/tmp/polls
+    rm /tmp/wait-manager
+    exit 1
+fi
+[ "$1" != nginx ] || [ ! -f /tmp/unknown ] || exit 2
+[ "$1" = nginx ] && [ ! -f /tmp/stopped ]
+EOF
+printf '%s\n' '#!/bin/sh' 'echo "$*" >>/tmp/hook-log' >/usr/sbin/logger
+chmod 755 /usr/sbin/logger
+simulate_manager() {
+    case "$2" in
+    busy|delay)
+        : >/tmp/polls
+        : >"/tmp/$2"
+        echo "$1" >/tmp/wait-manager ;;
+    esac
+}
+check_refresh() {
+    if [ "$1" = busy ]; then
+        skip='-t gl-fygc-helper Offline installer cache refresh skipped, package manager busy'
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            if grep -Fxq -- "$skip" /tmp/hook-log 2>/dev/null; then break; fi
+            sleep 1
+        done
+        grep -Fx -- "$skip" /tmp/hook-log
+        [ "$(wc -l </tmp/polls)" = 10 ]
+        [ ! -s /tmp/requests ]
+        cmp /old/release /etc/gl-fygc-cache/release
+        cmp /old/release.sig /etc/gl-fygc-cache/release.sig
+        cmp /old/*.apk /etc/gl-fygc-cache/payload.apk
+        cmp /old/*.ipk /etc/gl-fygc-cache/payload.ipk
+        echo 'busy skip verified'
+        exit 0
+    fi
+    for i in 1 2 3 4 5 6 7 8; do
+        if cmp -s /new/release.sig /etc/gl-fygc-cache/release.sig; then break; fi
+        sleep 1
+    done
+    if [ "$1" = delay ]; then
+        [ "$(cat /tmp/polls)" = "$(printf 'busy\nbusy\nidle')" ]
+        [ ! -e /tmp/early ]
+        echo 'delayed refresh verified'
+    fi
+}
 cat >/usr/bin/apk <<'EOF'
 #!/bin/sh
 case "$*" in
@@ -122,6 +190,40 @@ esac
 exec /usr/bin/native-apk --force-non-repository "$@"
 EOF
 chmod 755 /usr/bin/apk /usr/sbin/curl /usr/sbin/nginx /usr/sbin/pidof
+if [ "$1" = ipk ]; then
+    ulimit -c 0
+    rm /lib/apk/packages/gl-sdk4-cloud.list
+    rmdir /lib/apk/packages /lib/apk
+    printf 'root:x:0:0:root:/root:/bin/sh\n' >/etc/passwd
+    printf 'root:x:0:\n' >/etc/group
+    printf '%s\n' '#!/bin/sh' 'exec /usr/bin/native-opkg -f /etc/opkg.conf "$@"' >/usr/bin/opkg
+    chmod 755 /usr/bin/opkg
+    mkdir -p /usr/lib/oui-httpd/rpc /lib/upgrade/keep.d /usr/lib/opkg/info /var/lock /var/opkg-lists /etc/opkg /etc/rc.d /etc/init.d
+    printf 'dest root /\narch all 1\n' >/etc/opkg.conf
+    printf 'Package: gl-sdk4-cloud\nVersion: 1\nArchitecture: all\nStatus: install ok installed\n\n' >/usr/lib/opkg/status
+    echo /usr/bin/gl-cloud >/usr/lib/opkg/info/gl-sdk4-cloud.list
+    ln -s /host/bin/gzip /usr/bin/gzip
+    ln -s /host/bin/true /usr/bin/update_plugins_db
+    : >/tmp/use-old
+    sh /old/install-gl-fygc-helper.sh
+    rm /tmp/use-old
+    grep -qx 'version 0.0.1' /etc/gl-fygc-cache/release
+    : >/tmp/requests
+    simulate_manager opkg "$2"
+    opkg install /new/*.ipk
+    version=$(awk 'NR==2 {print $2}' /new/release)
+    opkg list-installed gl-fygc-helper | grep -Fx "gl-fygc-helper - $version-1"
+    check_refresh "$2"
+    cat /tmp/requests
+    cmp /new/release.sig /etc/gl-fygc-cache/release.sig
+    cmp /new/*.apk /etc/gl-fygc-cache/payload.apk
+    cmp /new/*.ipk /etc/gl-fygc-cache/payload.ipk
+    [ "$(wc -l </tmp/requests)" = 4 ]
+    [ "$(grep -Fc "/releases/download/v$version/" /tmp/requests)" = 4 ]
+    [ ! -e /etc/gl-fygc-updates ]
+    gl-fygc-helper status | grep -Fx 'cache ready'
+    exit 0
+fi
 apk --no-network --initdb add --virtual gl-sdk4-cloud=1
 if [ "$1" = update ]; then
     cp -a /lib/apk/db /tmp/db
@@ -174,13 +276,11 @@ if [ "$2" = invalid-tamper ]; then : >/tmp/tamper; fi
 rc=0
 case "$1" in
 feed)
+    simulate_manager apk "$2"
     apk upgrade gl-fygc-helper
     version=$(awk 'NR==2 {print $2}' /new/release)
     apk list --installed gl-fygc-helper | grep "^gl-fygc-helper-$version-r1 "
-    for i in 1 2 3 4 5 6 7 8; do
-        if cmp -s /new/release.sig /etc/gl-fygc-cache/release.sig; then break; fi
-        sleep 1
-    done
+    check_refresh "$2"
     cat /tmp/requests
     cmp /new/release.sig /etc/gl-fygc-cache/release.sig
     cmp /new/*.apk /etc/gl-fygc-cache/payload.apk
@@ -220,6 +320,15 @@ fi
         print(action, fault, result.stdout, result.stderr, flush=True)
         assert result.returncode == 0
         output = result.stdout.splitlines()
+        if fault == "busy":
+            assert "busy skip verified" in output
+            return
+        if fault == "delay":
+            assert "delayed refresh verified" in output
+            fault = "ok"
+        if action == "ipk":
+            assert "cache ready" in output
+            return
         if fault == "pin-plan":
             expected = "status 1" if action == "install" else "status 16"
             assert expected in output and "APK registration pinned" in result.stderr
@@ -264,10 +373,31 @@ fi
         else:
             assert "status 1" in output
 
+    for action in ("ipk", "feed"):
+        exercise(action, "delay")
+        exercise(action, "busy")
+    exercise("ipk", "ok")
+    exercise("ipk", "ok", promoted)
+    for role in ("apk", "usign"):
+        mixed = work / ("mixed-" + role)
+        private = work / ("reserve.pem" if role == "apk" else "ec.pem")
+        public = work / ("reserve.pub" if role == "usign" else "pub")
+        secret = work / ("reserve.sec" if role == "usign" else "key")
+        run([sys.executable, "packaging/manifest.py", "--apk", apk, "--update-key", public,
+             "--apk-sign-key", private, "--installer", "--out", mixed,
+             "--reserve-update-key", future / "reserve.pub", "--reserve-apk-public-key", future / "reserve.pub.pem"])
+        run([usign, "-S", "-s", secret, "-m", mixed / "release"])
+        run(["openssl", "pkey", "-in", private, "-pubout", "-out", mixed / "test.pem"])
+        run([apk, "--keys-dir", work / "keys", "mkndx", "--sign", private,
+             "-o", mixed / "Packages.adb", *mixed.glob("*.apk")])
+        print("mixed", role, flush=True)
+        exercise("ipk", "ok", mixed)
+        exercise("feed", "ok", mixed)
     for action in ("install", "update", "register"):
         exercise(action, "pinned")
         exercise(action, "pin-plan")
     exercise("feed", "ok")
+    exercise("feed", "ok", promoted)
     exercise("update", "changed")
     exercise("update", "lost")
     for fault in ("deep", "bad-receipt", "invalid-tamper", "stock-invalid", "changed-conf"):

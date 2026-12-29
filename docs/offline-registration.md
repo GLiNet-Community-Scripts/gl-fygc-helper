@@ -49,8 +49,20 @@ reads its working directory.
 This command does not contact a server. A bare package installation cannot
 populate the pair by itself. A successful version update also tries to fetch
 the companion format and refresh the pair. Notification checks only fetch
-metadata. The cache is optional. Failure to refresh it is logged and does
-not convert a successful update into a failed installation.
+metadata.
+
+The version that starts a managed upgrade determines how FYGC downloads the
+companion package.
+
+- **From 1.0.0 through 1.0.6**, FYGC tries once using the latest release.
+  This includes the upgrade from 1.0.6 to 1.0.7.
+- **From 1.0.7 or later**, FYGC uses the exact release tag of the version
+  just installed. If the download fails and the new verifier cannot authenticate
+  an intact older cache, FYGC retries once using that same tag. A missing cache
+  or a still-trusted older cache does not trigger a retry.
+
+The cache is optional. FYGC logs a failed refresh without marking a successful
+installation as failed.
 
 When upgrading through a package manager, the feed supplies only the native
 package. If a verified cache for a different release remains, FYGC makes
@@ -59,7 +71,12 @@ from the installed version’s GitHub tag. This applies in **all update modes**,
 including Manual, and can also happen after a direct package file upgrade.
 FYGC can skip or stop the refresh if the package manager is busy.
 GitHub sees the version and source IP. There is no scheduled retry or
-installation. A missing or invalid cache does not trigger this download.
+installation. When a package manager installs 1.0.7 or later, the newly
+installed package can also use this one-time refresh to repair an older cache
+whose signature no longer verifies after a key change. Both packages must
+still match the recorded sizes and hashes. These checks only permit a new
+download. FYGC never installs from that unverified cache. Missing, incomplete
+or unsafe caches do not trigger a download.
 If the warning remains, use **Update FYGC** before upgrading firmware.
 That button can also install a newer stable version.
 

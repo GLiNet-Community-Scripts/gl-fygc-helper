@@ -27,7 +27,7 @@ try_reapply() {
 	elif [ "$rc" = 19 ]; then
 		message='Files for review. FYGC left unrecognized files in place. Run gl-fygc-helper status for paths and SHA-256.'
 	elif [ "$rc" = 5 ]; then
-		message='Removal paused for cloud binding or active mesh. Review gl-fygc-helper remove --yes --dry-run'
+		message='Removal paused for cloud binding. Review gl-fygc-helper remove --yes --dry-run'
 	fi
 	logger -t gl-fygc-helper "$message" || :
 	return 0

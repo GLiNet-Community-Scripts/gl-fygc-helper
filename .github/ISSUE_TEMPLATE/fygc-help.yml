@@ -21,7 +21,7 @@ body:
     id: firmware
     attributes:
       label: Router firmware version
-      description: Copy the version at the top of the GL.iNet admin panel, including any beta or OP25 suffix. Enter “Unknown” if you cannot sign in.
+      description: Copy the version at the top of the GL.iNet admin panel, including any beta or OP25 suffix even if the copied details omit the suffix or the entire firmware line. Enter “Unknown” if you cannot sign in.
       placeholder: 4.11.5
     validations:
       required: true
@@ -29,8 +29,8 @@ body:
     id: helper
     attributes:
       label: FYGC Helper version
-      description: Open FYGC Helper and look for the installed version. Enter “Unknown” or “Not installed” if needed.
-      placeholder: 1.0.6
+      description: Look for the installed version in FYGC Helper or the FYGC line under “Need help with FYGC?”. Enter “Unknown” or “Not installed” if needed.
+      placeholder: 1.0.7
     validations:
       required: true
   - type: input
@@ -68,7 +68,9 @@ body:
         `ssh root@192.168.8.1` (replace the address if you changed it). After signing in,
         run `gl-fygc-helper status`. This checks the current state without repeating a change.
         Paste just the lines starting with `state`, `fygc`, `cache` and `registration`, or the error
-        message. Leave out the login prompt and anything that identifies you or your network.
+        message. For FYGC-111 or FYGC-112, also include the `bound`, `mesh`, `hwswitch` and
+        `switch` lines from that command only. Do not paste configuration files.
+        Leave out the login prompt and anything that identifies you or your network.
       render: text
   - type: checkboxes
     id: privacy

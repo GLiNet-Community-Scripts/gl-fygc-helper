@@ -95,7 +95,9 @@ for pm in opkg apk; do
 			echo "$cfg" >"$root$list/mpifd.list"
 			cp "$root$cfg" "$root/rom$cfg" ;;
 		blank) : >"$root$cfg"; unchanged 3 remove --yes; continue ;;
-		enabled) sed -i "s/enable '0'/enable '1'/" "$root$cfg"; unchanged 4 remove --yes; continue ;;
+		enabled) sed -i "s/enable '0'/enable '1'/" "$root$cfg"; unchanged 4 remove --yes
+			check grep -qxF 'check retained-mptun refuse enabled' "$work/out"
+			continue ;;
 		unknown) sed -i "s/enable '0'/enable '2'/" "$root$cfg"; unchanged 3 remove --yes; continue ;;
 		init-only)
 			init="$root/etc/init.d/mptun"

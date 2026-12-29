@@ -7,8 +7,13 @@ import io
 import os
 from pathlib import Path
 import re
+import runpy
+from types import SimpleNamespace
+from unittest.mock import patch
 import subprocess
 import sys
+from key_fixture import reserve_args
+from hook_fixture import redirect
 import tarfile
 import tempfile
 
@@ -19,10 +24,11 @@ with tempfile.TemporaryDirectory() as tmp:
     out = work / "release-dir"
     public, secret = work / "public", work / "secret"
     subprocess.run([usign, "-G", "-s", secret, "-p", public], check=True)
-    subprocess.run(["openssl", "genrsa", "-out", work / "rsa", "2048"], check=True,
+    subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", work / "ec.pem"], check=True,
                    stderr=subprocess.DEVNULL)
+    reserves = reserve_args(work, usign)
     build = [sys.executable, root / "packaging/manifest.py", "--apk", apk,
-             "--apk-sign-key", work / "rsa", "--installer",
+             "--apk-sign-key", work / "ec.pem", "--installer", *reserves,
              "--out", out, "--published", "1000000000"]
     for bad in ([], ["--update-key", secret]):
         result = subprocess.run(build + bad, capture_output=True)
@@ -30,13 +36,78 @@ with tempfile.TemporaryDirectory() as tmp:
         assert secret.read_bytes().splitlines()[1] not in result.stderr + result.stdout
     subprocess.run(build + ["--update-key", public], check=True)
     apk_public = work / "apk.pub"
-    subprocess.run(["openssl", "pkey", "-in", work / "rsa", "-pubout", "-out", apk_public], check=True)
-    audit = [sys.executable, "-B", root / "packaging/verify-release.py", out, "--apk", apk,
+    subprocess.run(["openssl", "pkey", "-in", work / "ec.pem", "-pubout", "-out", apk_public], check=True)
+    audit = [sys.executable, "-B", root / "packaging/verify-release.py", out, "--apk", apk, *reserves,
              "--usign", usign, "--update-key", public, "--apk-public-key", apk_public,
              "--epoch", os.environ.get("SOURCE_DATE_EPOCH", "1797033600"), "--published", "1000000000"]
+    other = work / "other"
+    other.mkdir()
+    unrelated = reserve_args(other, usign)
     precheck = audit + ["--before-usign"]
+    single_out = work / "working-only"
+    single_build = [single_out if a == out else a for a in build if a not in reserves] + ["--update-key", public]
+    single_audit = [single_out if a == out else a for a in audit if a not in reserves]
+    for partial in (reserves[:2], reserves[2:]):
+        assert subprocess.run(single_build + partial, capture_output=True).returncode
+        assert not single_out.exists()
+    subprocess.run(single_build, check=True)
+    for asset in ("release", "install-gl-fygc-helper.sh"):
+        subprocess.run([usign, "-S", "-s", secret, "-m", single_out / asset], check=True)
+    for check in (single_audit, single_audit + ["--before-usign"]):
+        denied = subprocess.run(check + ["--production"], capture_output=True)
+        assert denied.returncode and b"requires both reserve" in denied.stderr
+    result = subprocess.run(single_audit, check=True, capture_output=True)
+    assert result.stdout.splitlines()[-1] == b"WORKING-ONLY compatibility check. No reserve keys. Do not distribute."
+    for asset in ("release.sig", "install-gl-fygc-helper.sh.sig"):
+        (single_out / asset).unlink()
+    result = subprocess.run(single_audit + ["--before-usign"], check=True, capture_output=True)
+    assert result.stdout.splitlines()[-1] == b"WORKING-ONLY compatibility check. No reserve keys. Do not distribute."
+    for asset in ("release", "install-gl-fygc-helper.sh"):
+        subprocess.run([usign, "-S", "-s", secret, "-m", single_out / asset], check=True)
+    for extra in (reserves[:2], reserves[2:], reserves):
+        assert subprocess.run(single_audit + extra, capture_output=True).returncode
+    assert subprocess.run([a for a in precheck if a not in reserves], capture_output=True).returncode
+    for pin in reserves[1::2]:
+        assert pin.read_bytes() not in (single_out / "install-gl-fygc-helper.sh").read_bytes()
+    sys.path.insert(0, str(root / "packaging"))
+    verifier = runpy.run_path(str(root / "packaging/verify-release.py"))
+    sys.path.pop(0)
+    for pin, wrong in zip(reserves[1::2], unrelated[1::2]):
+        tampered = [wrong if arg == pin else arg for arg in precheck]
+        assert subprocess.run(tampered, capture_output=True).returncode
+        # A rebuild that silently uses the original pins still produces an identical
+        # IPK. The independent check must catch each wrong input even in that case.
+        inputs = SimpleNamespace(production=True, directory=out, apk=apk, usign=usign, update_key=public,
+                                 apk_public_key=apk_public, before_usign=True, firmware_warning=False,
+                                 epoch=audit[-3], published=audit[-1],
+                                 reserve_update_key=wrong if pin == reserves[1] else reserves[1],
+                                 reserve_apk_public_key=wrong if pin == reserves[3] else reserves[3])
+        with patch.object(verifier["manifest"], "reserve_args", return_value=reserves):
+            try:
+                verifier["verify"](inputs)
+            except ValueError as exc:
+                assert "Embedded reserve keys differ" in str(exc), exc
+            else:
+                raise AssertionError("Rebuild masked an incorrect reserve pin")
+    for public_file in reserves[1::2]:
+        assert public_file.read_bytes() in (out / "install-gl-fygc-helper.sh").read_bytes()
     result = subprocess.run(precheck, check=True, capture_output=True)
-    assert b"Do not distribute" in result.stdout
+    assert b"Do not distribute" in result.stdout and b"Dual-key" in result.stdout
+    subprocess.run(precheck + ["--production"], check=True)
+    # A reserve signature is valid on-device but must not pass the working release gate.
+    native = next(out.glob("*.apk"))
+    original_apk = native.read_bytes()
+    builder = runpy.run_path(str(root / "packaging/build.py"))
+    files = builder["payload"](public, None, apk_public, reserves[1], reserves[3])
+    digest = hashlib.sha256(files["usr/bin/gl-fygc-helper"][0]).hexdigest().encode()
+    hook = redirect((root / "packaging/reload").read_bytes(), b"@ENGINE_HASH@", digest)
+    native.unlink()
+    builder["build_apk"](out, (out / "release").read_text().splitlines()[1].split()[1],
+                         files, hook, apk, work / "reserve.pem")
+    verifier["manifest"].verify_apk(apk, native, reserves[3].read_bytes().rstrip())
+    refused = subprocess.run(precheck + ["--production"], capture_output=True)
+    assert refused.returncode and b"APK verification failed with the working public key" in refused.stderr, refused
+    native.write_bytes(original_apk)
     assert subprocess.run(audit, capture_output=True).returncode
     for asset in out.iterdir():
         saved = asset.read_bytes()
@@ -64,6 +135,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert subprocess.run(audit, capture_output=True).returncode
     signature.write_bytes(saved)
     assert subprocess.run(precheck, capture_output=True).returncode
+    result = subprocess.run(audit + ["--production"], check=True, capture_output=True)
+    assert b"Dual-key" in result.stdout
+    for asset in (out / "release", installer):
+        sig_path = asset.with_name(asset.name + ".sig")
+        working = sig_path.read_bytes()
+        sig_path.unlink()
+        subprocess.run([usign, "-S", "-s", work / "reserve.sec", "-m", asset], check=True)
+        subprocess.run([usign, "-V", "-p", reserves[1], "-m", asset], check=True)
+        refused = subprocess.run(audit + ["--production"], capture_output=True)
+        assert refused.returncode and b"unexpected signature" in refused.stderr
+        # Keep a valid reserve signature and change only its unauthenticated comment.
+        sig_path.write_bytes(working.splitlines(keepends=True)[0] + sig_path.read_bytes().splitlines(keepends=True)[1])
+        subprocess.run([usign, "-V", "-p", reserves[1], "-m", asset], check=True)
+        refused = subprocess.run(audit + ["--production"], capture_output=True)
+        assert refused.returncode and b"non-zero exit status" in refused.stderr and b"'-V'" in refused.stderr, refused
+        sig_path.write_bytes(working)
     subprocess.run(audit, check=True)
     for asset in out.iterdir():
         original_bytes = asset.read_bytes()
@@ -79,6 +166,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         engine = archive.extractfile("./usr/bin/gl-fygc-helper").read()
         verifier = archive.extractfile("./usr/bin/fygc-verify").read()
+    assert reserves[1].read_bytes() in verifier
+    assert reserves[3].read_bytes() in engine
     assert public.read_bytes().splitlines()[1] in verifier
     assert hashlib.sha256(verifier).hexdigest().encode() in engine
     version = re.search(rb'^VERSION="([^"]+)"$', engine, re.M)[1].decode()
@@ -109,12 +198,12 @@ with tempfile.TemporaryDirectory() as tmp:
     cli = work / "engine"
     lock = work / "etc"
     lock.mkdir()
-    check = engine.decode().replace("verifier=/usr/bin/fygc-verify", f"verifier={script}")
-    check = check.replace("export PATH=/usr/sbin:", f"export PATH={work}:")
-    check = check.replace("exec 9</etc", f"exec 9<{lock}")
-    check = check.replace("/sysupgrade.tgz", str(work / "sysupgrade.tgz"))
+    check = redirect(engine.decode(), "verifier=/usr/bin/fygc-verify", f"verifier={script}")
+    check = redirect(check, "export PATH=/usr/sbin:", f"export PATH={work}:", 4)
+    check = redirect(check, "exec 9</etc", f"exec 9<{lock}")
+    check = redirect(check, "/sysupgrade.tgz", str(work / "sysupgrade.tgz"), 7)
     for path, name in (("/usr/lib/opkg/info", "opkg"), ("/lib/apk/packages", "apk")):
-        check = check.replace(path, str(work / name))
+        check = redirect(check, path, str(work / name), 16 if name == "opkg" else 15)
     cli.write_text(check)
     curl = work / "curl"
     curl.write_text("""#!/bin/sh

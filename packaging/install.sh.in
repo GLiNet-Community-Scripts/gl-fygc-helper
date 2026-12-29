@@ -60,7 +60,7 @@ fi
 fresh
 space /tmp 3072
 stage=$(mktemp -d /tmp/fygc-update.XXXXXX)
-trap 'rm -f "$stage/engine.sha256" "$stage/release" "$stage/release.sig" "$stage/payload.apk" "$stage/payload.ipk" "$stage/keys/fygc.pub"
+trap 'rm -f "$stage/engine.sha256" "$stage/release" "$stage/release.sig" "$stage/payload.apk" "$stage/payload.ipk" "$stage/keys/fygc.pub" "$stage/keys/reserve.pub"
 	if [ -d "$stage/keys" ]; then rmdir "$stage/keys"; fi
 	rmdir "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -82,6 +82,7 @@ if [ "$fmt" = apk ]; then
 	cat >keys/fygc.pub <<'PUBLIC_KEY'
 @APK_KEY@
 PUBLIC_KEY
+	@RESERVE_APK@
 	# The final bare name keeps APK world upgradeable. Restrict the solver
 	# to the installed database and this signed file, even with cached feeds.
 	set -- apk --no-network --no-cache --repositories-file /dev/null --keys-dir "$stage/keys"

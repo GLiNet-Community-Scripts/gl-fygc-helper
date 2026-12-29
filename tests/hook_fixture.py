@@ -11,10 +11,19 @@ def postinst(directory, ipk, lock):
     with tarfile.open(fileobj=io.BytesIO(control)) as archive:
         hook = archive.extractfile("./postinst").read().decode()
     script = directory / "postinst"
-    script.write_text(hook.replace("-ef /etc", f'-ef "${{{lock}}}/etc"')
-                      .replace("$3==0 && $4==0", f"$3=={os.getuid()} && $4=={os.getgid()}")
-                      .replace("engine=/usr/bin/", 'engine="$OFF"/usr/bin/')
-                      .replace("-s /www/", '-s "$OFF"/www/')
-                      .replace("-s /usr/share/", '-s "$OFF"/usr/share/')
-                      .replace("FYGC_ROOT=''", 'FYGC_ROOT="$OFF"'))
+    hook = redirect(hook, "-ef /etc", f'-ef "${{{lock}}}/etc"')
+    hook = redirect(hook, "$3==0 && $4==0", f"$3=={os.getuid()} && $4=={os.getgid()}")
+    hook = redirect(hook, "engine=/usr/bin/", 'engine="$OFF"/usr/bin/')
+    hook = redirect(hook, "-s /www/", '-s "$OFF"/www/')
+    hook = redirect(hook, "-s /usr/share/", '-s "$OFF"/usr/share/')
+    hook = redirect(hook, "FYGC_ROOT=''", 'FYGC_ROOT="$OFF"', 2)
+    script.write_text(hook)
     script.chmod(0o755)
+
+
+def redirect(text, old, new, expected=1):
+    """Fail on fixture drift instead of silently exercising a different path."""
+    actual = text.count(old)
+    if actual != expected:
+        raise AssertionError(f"{old!r}: expected {expected} matches, found {actual}")
+    return text.replace(old, new)

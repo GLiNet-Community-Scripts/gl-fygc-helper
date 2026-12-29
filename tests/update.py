@@ -37,7 +37,7 @@ case "$2" in release|release.sig) ;; *) exit 42 ;; esac
 cp "$FIXTURE/$2" "$2"
 """)
     curl.chmod(0o700)
-    for key in ("trusted", "other"):
+    for key in ("trusted", "reserve", "other"):
         subprocess.run([usign, "-G", "-s", root / key, "-p", root / (key + ".pub")],
                        check=True)
     public = (root / "trusted.pub").read_text().splitlines()[1]
@@ -46,6 +46,13 @@ cp "$FIXTURE/$2" "$2"
         raise RuntimeError("expected one empty update key in verifier")
     pinned = root / "verify"
     pinned.write_text(source.replace("UPDATE_KEY=''", f"UPDATE_KEY='{public}'"))
+    dual = root / "dual"
+    reserve = (root / "reserve.pub").read_text()
+    dual.write_text(pinned.read_text().replace("RESERVE_USIGN=''", f"RESERVE_USIGN='{reserve}'"))
+    padded = root / "padded"
+    measure = 'bytes=$(wc -c <"$1") || return 1'
+    assert dual.read_text().count(measure) == 1
+    padded.write_text(dual.read_text().replace(measure, measure + '\n\tbytes=$(printf "%10d" "$bytes")'))
     valid = manifest()
     warning = b"warning firmware\n"
     count = 0
@@ -93,6 +100,22 @@ cp "$FIXTURE/$2" "$2"
                 count += 1
 
     case("newer", "available " + VERSION)
+    case("reserve absent", signer="reserve")
+    case("unknown with two pins", signer="other", verifier=dual)
+    for signer in ("trusted", "reserve"):
+        case(signer + " inspect", "available " + VERSION + " 1700000000 -",
+             mode="inspect", signer=signer, verifier=dual)
+        case(signer + " downgrade", current="2.0.0", signer=signer, verifier=dual)
+        case(signer + " changed timestamp", tamper="published", signer=signer, verifier=dual)
+        case(signer + " wrong project", release=valid.replace(b"gl-fygc-helper", b"other"),
+             signer=signer, verifier=dual)
+        for fmt, payload in PAYLOADS.items():
+            case(signer + " package", "verified " + VERSION, kind=fmt, mode="package",
+                 payload=payload, signer=signer, verifier=dual)
+            case(signer + " cache", "verified " + VERSION, kind=fmt, mode="exact",
+                 current=VERSION, payload=payload, signer=signer, verifier=dual)
+            case(signer + " altered payload", kind=fmt, mode="package",
+                 payload=payload + b"x", signer=signer, verifier=dual)
     for release, notice in ((valid, "-"), (valid + warning, "firmware")):
         case("latest " + notice, "available " + VERSION, mode="latest", release=release)
         for state, current in (("current", VERSION), ("available", "1.9.99")):
@@ -115,6 +138,14 @@ cp "$FIXTURE/$2" "$2"
         case("published " + stamp, "available " + VERSION, release=manifest(published=stamp))
     for stamp in ("", "999999999", "0123456789", "10000000000", "+123456789", "123456789x"):
         case(f"bad publication {stamp!r}", release=manifest(published=stamp))
+    for kind, small in PAYLOADS.items():
+        for size in (1048576, 1048577):
+            data = bytes(size)
+            row = f"{kind} {len(small)} {sha256(small).hexdigest()}".encode()
+            assert valid.count(row) == 1
+            large = valid.replace(row, f"{kind} {size} {sha256(data).hexdigest()}".encode())
+            case(f"{kind} padded exact {size}", "verified " + VERSION if size == 1048576 else None,
+                 release=large, mode="exact", current=VERSION, payload=data, verifier=padded, kind=kind)
     case("size limit", "available " + VERSION, release=valid.replace(b"ipk 8 ", b"ipk 1048576 "))
     case("patch ordering", "available 1.10.10", current="1.10.9", release=manifest("1.10.10"))
     case("upper bound", "available 999999.999999.999999", release=manifest("999999.999999.999999"))
