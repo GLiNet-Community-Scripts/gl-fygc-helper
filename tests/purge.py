@@ -456,6 +456,11 @@ for pm in ("opkg", "apk"):
             pref.chmod(0o600)
             worker.touch()
             cache = target / "etc/gl-fygc-cache"
+            pending = cache.with_name("gl-fygc-cache.pending")
+            pending.mkdir(mode=0o700)
+            (pending / cache.name).mkdir(mode=0o700)
+            (pending / cache.name / "payload.ipk").write_bytes(b"interrupted")
+            (pending / cache.name / "payload.ipk").chmod(0o600)
             cache.mkdir(mode=0o700)
             for name in ("payload.ipk", "payload.apk", "release", "release.sig"):
                 (cache / name).write_bytes(b"cached " + name.encode())
@@ -488,7 +493,7 @@ for pm in ("opkg", "apk"):
                 assert snapshot(target) == active
                 assert log.read_text().splitlines() == ["detached", "active"]
             assert run(0, *apply).endswith(b"purge done\n")
-            assert not cache.exists()
+            assert not cache.exists() and not pending.exists()
             after = snapshot(target)
             for path in paths:
                 del before[Path(path)]

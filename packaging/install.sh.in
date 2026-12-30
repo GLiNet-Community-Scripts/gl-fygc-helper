@@ -29,7 +29,7 @@ fresh() {
 			fail 'Unsafe dashboard directory'
 	done
 	for file in @FILES@ /etc/gl-fygc-helper /etc/.gl-fygc-restored /etc/gl-fygc-conflicts \
-		/etc/gl-fygc-cache /etc/gl-fygc-updates "$engine.purging" \
+		/etc/gl-fygc-cache /etc/gl-fygc-cache.pending /etc/gl-fygc-updates "$engine.purging" \
 		/etc/nginx/gl-conf.d/fygc.conf.fygc-disabled /etc/nginx/gl-conf.d/fygc.conf.fygc-off; do
 		absent "$file" || fail 'Existing FYGC files or recovery data. Check status before installing.'
 	done

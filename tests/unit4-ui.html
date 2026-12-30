@@ -518,6 +518,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     invalid_args:'Reload the admin page', unsupported:'does not support', constructor:'complete response'
   })) {
     errorCode=code; dialog.close(); manage(); await settle(); check(msg); branded();
+    if (code==='busy') { check('saving recovery files'); check('Give it up to two minutes'); }
     checkCode(({busy:201,refused:111,forbidden:202,failed:207,runtime_unknown:205,wrong_state:114,
       verify_failed:115,confirmation_required:112,invalid_preferences:301,unavailable:203,invalid_args:208,
       unsupported:209,constructor:203,preparation_required:113,preflight_unavailable:206})[code]);
@@ -563,7 +564,16 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     check('Check for and install signed FYGC updates before upgrading router firmware.');
     assert(!dialog.textContent.includes('Never run both'), 'redundant update warning');
     assert(select().value==='manual','default preference');
-    choose('notify'); check('amber dot'); check('public IP address');
+    check('including Manual'); check('missing or outdated'); check('installed version');
+    check('one attempt'); check('These requests reveal your installed version and public IP address');
+    assert(!dialog.textContent.includes('Daily checks reveal'), 'manual has no daily checks');
+    for (const choice of ['automatic','notify']) {
+      choose(choice); check('Daily checks reveal your public IP address');
+      check('They do not send your installed version'); check('including Manual');
+      assert(dialog.textContent.includes('downloading recovery files reveals the new version') ===
+        (choice === 'automatic'), 'automatic recovery disclosure');
+    }
+    check('amber dot');
     const row=select().closest('.settings');
     assert(row.nextElementSibling.getBoundingClientRect().top-row.getBoundingClientRect().bottom>=9.5,
       'update explanation spacing');
@@ -708,7 +718,9 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
         'unsafe recovery action');
     };
     for (mode of Object.keys(refusals)) {
-      click('Update FYGC'); await settle(); check(refusals[mode]); checkCode(({busy:201, refused:307, recovery_review:110, update_preflight:302,update_repair:304})[mode]);
+      click('Update FYGC'); await settle(); check(refusals[mode]);
+      if (mode==='busy') { check('saving recovery files'); check('Give it up to two minutes'); }
+      checkCode(({busy:201, refused:307, recovery_review:110, update_preflight:302,update_repair:304})[mode]);
       await redraw(); manage(); check(refusals[mode]);
       assert(!/may still be running|try again/.test(dialog.textContent),'known refusal '+mode);
       if (mode==='update_repair') {

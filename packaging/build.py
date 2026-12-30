@@ -15,7 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "gl-fygc-helper"
-DESCRIPTION = "Manage GoodCloud removal and restoration on GL.iNet routers"
+DESCRIPTION = ("Remove or restore GoodCloud. Install or upgrade may contact GitHub once "
+               "for recovery files even in Manual mode, revealing version and public IP.")
 EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1797033600"))
 FILES = {
     "usr/bin/gl-fygc-helper": ("scripts/gl-fygc-helper", 0o755),

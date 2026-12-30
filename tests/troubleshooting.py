@@ -23,12 +23,18 @@ for field in ('bound', 'mesh', 'hwswitch', 'switch'):
     assert f'`{field}`' in form.read_text()
 assert 'entire firmware line' in form.read_text()
 readme = (root / 'README.md').read_text()
+privacy = 'This may be your WAN IP even when a VPN is active.'
+assert readme.replace('\n', ' ').count(privacy) == 2 and privacy in ui
 recovery = readme.split('<a name="manual-settings-recovery"></a>', 1)[1].split('</details>', 1)[0]
 assert recovery.index('verify-package') < recovery.index('preferences manual')
 assert 'repair warning' in recovery and 'registration' in recovery
 def section(code):
     return guide.split(f'## FYGC-{code}\n', 1)[1].split('## FYGC-', 1)[0]
 assert '#fygc-101' in section(112) and 'Update FYGC' in section(112) and 'may clear' in section(112)
+flint = section(202).replace('\n', ' ')
+for detail in ('GL-BE9300', 'opkg (IPK)', 'Applications → Plug-ins', 'LuCI or SSH',
+               '../README.md#install-ipk', "Don't uninstall", 'confirm it shows v1.0.8 or later'):
+    assert detail in flint, detail
 assert 'refused the operation' in section(204) and '#fygc-204' in section(203)
 assert readme.split('<a name="retained-scan">')[0].count('<details>') == readme.split('<a name="retained-scan">')[0].count('</details>')
 assert 'System → Software → Installed' in section(204) and 'manual-settings-recovery' in section(301)

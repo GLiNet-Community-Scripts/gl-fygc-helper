@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline package contract and lifecycle test. Pass an apk-tools v3 executable."""
+import fcntl
 import hashlib
 import io
 import json
@@ -10,7 +11,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
+
+from hook_fixture import engine_log, managed_hook, postinst, redirect, redirect_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = sys.argv[1]
@@ -39,6 +41,9 @@ def compare_packages(ipk, apk):
     assert list(outer) == ["debian-binary", "data.tar.gz", "control.tar.gz"]
     assert outer["debian-binary"][0] == b"2.0\n"
     control = unpack(outer["control.tar.gz"][0])
+    description = next(line.removeprefix("Description: ") for line in
+                       control["control"][0].decode().splitlines() if line.startswith("Description: "))
+    assert "GitHub" in description and "Manual" in description and "public IP" in description
     assert control["postrm"] == (POSTREMOVE, 0o755)
     payload = unpack(outer["data.tar.gz"][0])
     digest = hashlib.sha256(payload["usr/bin/gl-fygc-helper"][0]).hexdigest().encode()
@@ -52,6 +57,7 @@ def compare_packages(ipk, apk):
     assert payload["etc/nginx/gl-conf.d/fygc.conf"][1] == 0o600
     doc = json.loads(subprocess.check_output([APK, "adbdump", "--format", "json", apk]))
     assert doc["info"]["arch"] == "noarch"
+    assert doc["info"]["description"] == description
     assert doc["scripts"] == {"post-install": hook.decode(), "post-upgrade": hook.decode(),
                               "post-deinstall": POSTREMOVE.decode()}
     seen = set()
@@ -113,7 +119,21 @@ if [ "$1" = -t ] && [ "${2:-}" != -q ]; then echo 'syntax is ok' >&2; fi
     pidof.chmod(0o755)
     install = work / "postinst"
     helper = work / "guard"
-    helper.write_text('#!/bin/sh\necho "$*" >> "$LOG"\nexit "$GUARD"\n')
+    helper.write_text('''#!/bin/sh
+echo "$*" >> "$LOG"
+case "${PROBE:-}" in
+    transient) [ "$(grep -c tick "$LOG")" -le 2 ] || exit 0 ;;
+    delayed) [ "$(grep -c tick "$LOG")" -le 24 ] || exit 0 ;;
+    held) ;;
+    upgrade) exit 9 ;;
+    failed) echo "cache reason user-private-value"; exit 14 ;;
+    invalid) echo "cache reason invalid-cache"; exit 0 ;;
+    reason-*) echo "cache reason ${PROBE#reason-}"; exit 14 ;;
+    *) exit "$GUARD" ;;
+esac
+echo "check busy refuse writer-lock"
+exit 9
+''')
     helper.chmod(0o755)
     digest = hashlib.sha256(helper.read_bytes()).hexdigest()
     install.write_text(HOOK.decode().replace("@ENGINE_HASH@", digest)
@@ -122,6 +142,8 @@ if [ "$1" = -t ] && [ "${2:-}" != -q ]; then echo 'syntax is ok' >&2; fi
                        .replace("/usr/share/gl-ngx/oui-access.lua", str(stub))
                        .replace("/usr/bin/gl-fygc-helper", str(helper)))
     install.chmod(0o755)
+    cache = work / "cache"
+    cache.mkdir(mode=0o700)  # incomplete cache must not launch a worker
     for offline, arg, fail, expected in [
         ("", "configure", "", ["-t -q", "-s reload"]),
         ("", "remove", "", ["-t -q", "-s reload"]),
@@ -149,43 +171,95 @@ if [ "$1" = -t ] && [ "${2:-}" != -q ]; then echo 'syntax is ok' >&2; fi
 
     # Redirect every device path before exercising direct native deletion.
     hook, pref, engine = work / "postremove", work / "pref", work / "engine"
-    cache = work / "cache"
-    cache.mkdir(mode=0o700)
-    (cache / "release.sig").touch()
+    cache.rmdir()
     original_probe = pidof.read_bytes()
     # Drive the actual opkg configure hook with a controlled clock and manager.
     # A failed process probe must never count as an idle package manager.
     for name, body in {
         "sleep": 'if [ -e /proc/$$/fd/7 ]; then echo inherited >>"$LOG"; fi; echo tick >>"$LOG"',
-        "logger": 'echo skipped >>"$LOG"',
+        "logger": 'echo "$*" >>"$LOG"',
         "pidof": """
 case "$1" in
 nginx) exit 0 ;;
 apk) exit 1 ;;
 opkg)
     case "$PROBE" in
+        delayed) [ "$(grep -c tick "$LOG")" -le 9 ] ;;
         busy) exit 0 ;;
         error) exit 2 ;;
-        finished) [ "$(grep -c tick "$LOG")" -eq 1 ] ;;
+        fresh|finished) [ "$(grep -c tick "$LOG")" -eq 1 ] ;;
+        *) exit 1 ;;
     esac ;;
 esac""",
     }.items():
         tool = work / name
         tool.write_text("#!/bin/sh\n" + body + "\n")
         tool.chmod(0o755)
-    for probe, expected in (("finished", ["tick", "tick", "refresh-cache"]),
-                            ("busy", ["tick"] * 10 + ["skipped"]),
-                            ("error", ["tick", "skipped"])):
+    # Source and wait for children so a mistaken launch cannot escape the assertion.
+    for kind in ("empty", "file", "dangling", "linked"):
+        if kind == "empty":
+            cache.mkdir()
+        elif kind == "file":
+            cache.touch()
+        else:
+            cache.symlink_to(work / ("absent" if kind == "dangling" else "foreign"))
+            if kind == "linked":
+                (work / "foreign").mkdir()
+                (work / "foreign/release.sig").touch()
+        log.write_text("")
+        env = dict(PATH=f"{work}:/usr/bin:/bin", LOG=str(log), FAIL="", GUARD="0", PROBE="fresh")
+        subprocess.run(["dash", "-c", '. "$0"; wait', install, "configure"], env=env, check=True, timeout=5)
+        assert log.read_text().splitlines() == ["-t -q", "-s reload"], kind
+        cache.rmdir() if kind == "empty" else cache.unlink()
+    prefix = "-t gl-fygc-helper "
+    failure = prefix + "Offline installer cache refresh failed "
+    skipped = prefix + "Offline installer cache refresh skipped, "
+    for probe, expected in (("fresh", ["tick", "tick", "refresh-cache"]),
+                            ("transient", ["tick", "refresh-cache"] * 3),
+                            ("delayed", ["tick"] * 9 + ["tick", "refresh-cache"] * 16),
+                            ("held", ["tick", "refresh-cache"] * 20 + [skipped + "writer lock busy (rc=9)"]),
+                            ("upgrade", ["tick", "refresh-cache", failure + "(rc=9 reason=unknown)"]),
+                            ("failed", ["tick", "refresh-cache", failure + "(rc=14 reason=unknown)"]),
+                            ("invalid", ["tick", "refresh-cache", skipped + "invalid-cache"]),
+                            *(("reason-" + why, ["tick", "refresh-cache", failure + f"(rc=14 reason={why})"])
+                              for why in ("verifier firmware cleanup preferences repair package registration dashboard none uninstalling lock unconfirmed partial recovery preflight staging pending native companion installation verification unsafe-cache measurement space source publication transaction").split()),
+                            ("finished", ["tick", "tick", "refresh-cache"]),
+                            ("busy", ["tick"] * 10 + [skipped + "package manager busy"]),
+                            ("error", ["tick", prefix + "Package manager status unknown"])):
+        if probe == "finished":
+            cache.mkdir(mode=0o700)
+            (cache / "release.sig").touch()
         log.write_text("")
         env = dict(PATH=f"{work}:/usr/bin:/bin", LOG=str(log), FAIL="", GUARD="0", PROBE=probe)
-        subprocess.run(["dash", "-c", 'exec 7<"$LOG"; exec "$1" configure', "test", install],
+        subprocess.run(["dash", "-c", 'exec 7<"$LOG"; . "$0"; wait', install, "configure"],
                        env=env, check=True, timeout=5)
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            if log.read_text().endswith(("refresh-cache\n", "skipped\n")):
-                break
-            time.sleep(0.01)
         assert log.read_text().splitlines() == ["-t -q", "-s reload", *expected], log.read_text()
+    # A managed engine warning must not look like a postinst worker launch.
+    guarded = work / "guarded"
+    guarded_text = redirect(managed_hook(install.read_text()), "-ef /etc", '-ef "$WORK/etc"')
+    guarded_text = redirect(guarded_text, "$3==0 && $4==0", f"$3=={os.getuid()} && $4=={os.getgid()}")
+    guarded.write_text(redirect(guarded_text, "/tmp/fygc-update.??????/", '"$WORK"/'))
+    env["WORK"] = str(work)
+    (work / "etc").mkdir()
+    (work / "tools").mkdir()
+    (work / "tools/engine-logger").symlink_to(work / "logger")
+    engine_text = engine_log((ROOT / "src/scripts/gl-fygc-helper").read_text())
+    start = engine_text.index('if ! fetch_companion "$stage"')
+    warning = engine_text[start:engine_text.index('\n\t\tfi', start)] + '\nfi'
+    marker = work / "hook-worker"
+    for shell in (["dash"], ["busybox", "sh"]):
+        log.write_text("")
+        subprocess.run([*shell, "-c", 'fetch_companion() { return 1; }\n' + warning], env=env, check=True)
+        assert log.read_text().strip() == "-t gl-fygc-helper Offline installer cache unavailable"
+        # The next managed install must deliver its receipt without launching a worker.
+        subprocess.run([*shell, "-c", 'exec 9<etc 8>engine.sha256; flock -n 9 || exit 1; '
+                        'dash ./guarded configure; exit $?'], cwd=work, env=env, check=True, timeout=5)
+        assert (work / "engine.sha256").read_text().strip() == digest
+        assert not marker.exists()
+        # Without a receipt, the same hook must trip the guard even for a silent launch.
+        result = subprocess.run(["dash", guarded, "configure"], env=env, timeout=5)
+        assert result.returncode == 1 and marker.exists()
+        marker.unlink()
     pidof.write_bytes(original_probe)
     (work / "sleep").unlink()
     (work / "logger").unlink()
@@ -208,6 +282,25 @@ esac""",
     assert cache.exists()
     engine.unlink()
     saved = pref.rename(work / "saved")
+    pending = work / "cache.pending"
+    pending.mkdir(mode=0o700)
+    (pending / "cache").mkdir(mode=0o700)
+    partial = pending / "cache/payload.ipk"
+    partial.touch(mode=0o600)
+    foreign = pending / ".other"
+    foreign.touch()
+    remove()
+    assert partial.exists() and foreign.exists()
+    foreign.unlink()
+    with_lock = os.open(work, os.O_RDONLY)
+    try:
+        fcntl.flock(with_lock, fcntl.LOCK_EX)
+        remove()
+        assert partial.exists()
+    finally:
+        os.close(with_lock)
+    remove()
+    assert not pending.exists()
     pref.symlink_to(saved)
     assert remove() == ["-t -q", "-s reload"] and pref.is_symlink()
     assert not cache.exists()
@@ -242,6 +335,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for package in (ipk, apk):
         assert package.read_bytes() == (work / "b" / package.name).read_bytes()
     files = compare_packages(ipk, apk)
+    postinst(work, ipk, "OFF")
+    assert 'cache="$OFF"/etc/gl-fygc-cache' in (work / "postinst").read_text()
+    old = 'if [ -f /etc/gl-fygc-cache/release.sig ]; then'
+    assert '$OFF/etc/gl-fygc-cache/release.sig' in redirect_cache(old, True)
+    for drift, legacy in ((old, False), (HOOK.decode(), True),
+                          (HOOK.decode().replace("cache=/etc", "dir=/etc"), False),
+                          (HOOK.decode() + old, False)):
+        try:
+            redirect_cache(drift, legacy)
+        except AssertionError:
+            continue
+        raise AssertionError("cache redirect accepted unexpected hook")
     for parent in (0o755, 0o775):
         lifecycle(work / str(parent), apk, files, parent)
     print("Reproducible IPK and APK, identical payloads, offline APK add and delete passed")
