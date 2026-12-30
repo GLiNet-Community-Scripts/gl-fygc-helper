@@ -78,7 +78,7 @@ exec "$APK" --root "$OFF" "$@"
         body = redirect(text, "export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin", "export LC_ALL=C")
         body = redirect(body, '$(id -u)" = 0', '$(id -u)" = ' + str(os.getuid()))
         body, hits = re.subn(r'(?<![a-zA-Z0-9])/(etc|lib|usr|www)(?=/| |$)', str(off)+r'/\1', body, flags=re.M)
-        assert hits == 39, hits
+        assert hits == 40, hits
         body = redirect(body, "$3==0 && $4==0", f"$3=={os.getuid()} && $4=={os.getgid()}", 2)
         body = redirect(body, '"$engine" guard-ui', 'FYGC_ROOT="$OFF" "$engine" guard-ui')
         # Installed files and registration come from real native tools. The
@@ -101,6 +101,14 @@ exec "$APK" --root "$OFF" "$@"
         assert "Cannot determine package manager" in invoke("ambiguous").stderr
         other.rmdir()
         before = db.read_bytes()
+        pending = off / "etc/gl-fygc-cache.pending"
+        pending.mkdir(mode=0o700)
+        for name in ("release", ".foreign"):
+            (pending / name).touch(mode=0o600)
+            assert "Existing FYGC files" in invoke("pending").stderr
+            assert db.read_bytes() == before and not engine.exists()
+            (pending / name).unlink()
+        pending.rmdir()
         for case in ("release.sig", "payload.apk", "payload.ipk"):
             assert "verify" in invoke(case).stderr
             assert not engine.exists() and db.read_bytes() == before

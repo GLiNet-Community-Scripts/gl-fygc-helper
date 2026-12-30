@@ -46,10 +46,10 @@ reads its working directory.
 | `payload.ipk` | IPK named by the release version |
 | `payload.apk` | APK named by the release version |
 
-This command does not contact a server. A bare package installation cannot
-populate the pair by itself. A successful version update also tries to fetch
-the companion format and refresh the pair. Notification checks only fetch
-metadata.
+This command does not contact a server. A direct package install supplies only one
+format. Starting with v1.0.8, its install hook can fetch the pair as described
+below. A successful version update also tries to fetch the companion format
+and refresh the pair. Notification checks only fetch metadata.
 
 The version that starts a managed upgrade determines how FYGC downloads the
 companion package.
@@ -64,27 +64,48 @@ companion package.
 The cache is optional. FYGC logs a failed refresh without marking a successful
 installation as failed.
 
-When upgrading through a package manager, the feed supplies only the native
-package. If a verified cache for a different release remains, FYGC makes
-at most one background attempt to fetch the signed manifest, signature, IPK and APK
-from the installed version’s GitHub tag. This applies in **all update modes**,
-including Manual, and can also happen after a direct package file upgrade.
-FYGC can skip or stop the refresh if the package manager is busy.
-GitHub sees the version and source IP. There is no scheduled retry or
-installation. When a package manager installs 1.0.7 or later, the newly
-installed package can also use this one-time refresh to repair an older cache
-whose signature no longer verifies after a key change. Both packages must
-still match the recorded sizes and hashes. These checks only permit a new
-download. FYGC never installs from that unverified cache. Missing, incomplete
-or unsafe caches do not trigger a download.
+A direct package install or upgrade (gl-open-repo, LuCI, `opkg install` or `apk add`) can trigger
+one background download attempt in **every mode, including Manual**.
+
+- Starting with v1.0.8, a missing cache directory qualifies, including on first install.
+  An existing empty directory counts as incomplete. FYGC leaves it alone.
+- A verified cache for a different release qualifies for refresh. Starting with
+  v1.0.7, an intact older pair whose signature no longer verifies after a key change
+  can also trigger a fresh download. Both files must still match the recorded sizes
+  and hashes. FYGC never installs from that unverified cache.
+- A current cache needs no download. Incomplete or unsafe caches do not qualify.
+
+Once the package manager finishes, FYGC checks registration and installation integrity.
+It requires a verified stock or FYGC-removed state. Partial removal blocks the download.
+It requests the manifest, signature, IPK and APK from the installed version’s GitHub tag.
+GitHub and its download providers can see the version and public source IP. The worker
+verifies both packages before saving them. It never installs software, changes the
+update mode or records an update check. A busy router or failed download can leave the
+cache unavailable. Before downloading, the worker can wait for a short dashboard
+operation to finish. There is no scheduled retry or download during boot registration.
+The FYGC SSH installer downloads both formats itself and skips this background attempt.
+
+The system log records a short reason when a background refresh fails.
+For example, `partial` means removal is incomplete, `space` means FYGC could
+not confirm enough free space, and `native` or `companion` means it could
+not download or verify that part of the release. A skipped `invalid-cache`
+means FYGC left an existing cache untouched. The reason `none` means no target
+packages were found, `uninstalling` indicates a pending uninstall and `lock`
+means the worker could not verify its lock. With `unconfirmed`, the files were
+saved but FYGC could not confirm the installation afterward. Check status
+again once package operations have finished.
+
 If the warning remains, [check recovery readiness](#check-recovery-readiness)
 before updating FYGC or upgrading firmware.
 
 FYGC uses `/etc/gl-fygc-cache/` with private files. It checks for space for
-both packages plus a 1 MiB reserve before replacement. It removes the previous
-signature first and writes the new signature last. An interruption can leave
-no usable cache. Signature, exact version, size and digest are always checked
+both packages plus a 1 MiB reserve before replacement. Starting with v1.0.8,
+FYGC stages and verifies both packages in a private sibling directory before
+clearing the previous cache and renaming the staged directory. An interruption
+between clearing and renaming can still leave no usable cache. Signature, exact version, size and digest are always checked
 again before installation. If space drops below the reserve, repair stops.
+If only the empty staging directory remains after a successful rename, FYGC
+logs the cleanup delay and retries cleanup on the next cache write.
 
 The early removal hook does not wait for package recovery. If the signature
 exists, a background process waits 120 seconds before invoking

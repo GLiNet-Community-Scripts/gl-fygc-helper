@@ -6,6 +6,11 @@ case "$*" in dash|'busybox sh') shell=$* ;; *) exit 2 ;; esac
 case "$(readlink /proc/1/exe)" in */bwrap) ;; *) exit 2 ;; esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "$repo/tests/tmp/migration.XXXXXX")
+# Use released engines for the two newly accepted journal writers.
+for release in 1.0.6 1.0.7; do
+	git -C "$repo" show "v$release:src/scripts/gl-fygc-helper" >"$work/$release"
+	grep -Fxq "VERSION=\"$release\"" "$work/$release"
+done
 PATH=$repo/tests/stubs:$PATH
 export PATH
 state=etc/gl-fygc-helper
@@ -308,12 +313,16 @@ for pm in opkg apk; do
 	check cmp -s "$root/rom/usr/bin/gl-cloud" "$root/usr/bin/gl-cloud"
 	check cmp -s "$from/$state/saved$cfg" "$root/etc/gl-fygc-conflicts/saved$cfg"
 	# Exercise the replacement's post-install contract under the old writer's inherited
-	# directory lock. Only the journal version is modeled here, not a package install.
-	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.4 1.0.5; do
+	# directory lock. Use tagged engines for 1.0.6 and 1.0.7 and change the current
+	# engine's version to model earlier journal writers.
+	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.4 1.0.5 1.0.6 1.0.7; do
 		label=older-writer-$pm-$writer
 		image 5.4 cloud "$label"
 		src=$repo/src/scripts/gl-fygc-helper
-		sed "s/^VERSION=.*/VERSION=\"$writer\"/" "$src" >"$work/previous"
+		case "$writer" in
+		1.0.6|1.0.7) cp "$work/$writer" "$work/previous" ;;
+		*) sed "s/^VERSION=.*/VERSION=\"$writer\"/" "$src" >"$work/previous" ;;
+		esac
 		# shellcheck disable=SC2086
 		FYGC_ROOT="$root" $shell "$work/previous" remove --yes >"$work/out"
 		job=/etc/gl_crontabs/crontabs.d/aw_arp_scan
@@ -1022,14 +1031,21 @@ for pm in opkg apk; do
 	check cmp -s "$work/before" "$work/after"
 	# Interrupt a real sealed checkpoint before rename, or the first UCI
 	# commit after it changes the mode. Use different firmware strings too.
-	for label in sealed switch; do
+	for label in sealed sealed-1.0.6 sealed-1.0.7 sealed-9.9.9 switch; do
 		root=$work/$pm-$label
 		cp -a "$fresh" "$root"
+		writer=$repo/src/scripts/gl-fygc-helper
+		case "$label" in
+		sealed-1.0.6|sealed-1.0.7) writer=$work/${label#sealed-} ;;
+		sealed-*)
+			sed "s/^VERSION=.*/VERSION=\"${label#sealed-}\"/" "$writer" >"$work/previous"
+			writer=$work/previous ;;
+		esac
 		printf '10.0.1\n' >"$root/etc/glversion"
 		printf '10.0.1\n' >"$root/rom/etc/glversion"
 		rc=0
 		# shellcheck disable=SC2086,SC2016
-		FYGC_ROOT="$root" STOP="$label" $shell -c '
+		FYGC_ROOT="$root" STOP="${label%%-*}" $shell -c '
 			mv() {
 				case "$STOP:$2" in sealed:*/gl-fygc-helper/state)
 					if grep -qxF phase=removing "$1" && grep -q ^sha256= "$1"; then kill -TERM "$$"; fi ;;
@@ -1045,9 +1061,17 @@ for pm in opkg apk; do
 				return 0
 			}
 			. "$0"
-		' "$repo/src/scripts/gl-fygc-helper" reapply >"$work/out" 2>"$work/err" || rc=$?
+		' "$writer" reapply >"$work/out" 2>"$work/err" || rc=$?
 		check test "$rc" = 143
 		check test -L "$root/etc/rc.d/S99gl-cloud"
+		case "$label" in
+		sealed-9.9.9) unchanged 3 reapply; continue ;;
+		sealed-*)
+			unchanged 0 remove --yes --dry-run
+			run 0 reapply
+			unchanged 0 verify
+			continue ;;
+		esac
 		if [ "$label" = sealed ]; then
 			set -- "$root/$state"/state.tmp.*
 			unchanged 1 restore --dry-run

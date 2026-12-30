@@ -110,19 +110,55 @@ local removed = step("status", "fygc removed\nstate removed\n")
 local clean = step("verify", "verify clean\n")
 local partial = step("status", "fygc removing\nstate partial\n")
 for _, method in ipairs({"recover","header", "status", "prepare", "remove", "restore", "delete", "update", "preferences"}) do
-    session = {aclgroup = "guest"}
-    expect(method, {}, "forbidden")
-    session = {aclgroup = "root"}
-    ngx.ctx.sid = ""
-    expect(method, {}, "forbidden")
-    ngx.ctx.sid = "test"
+    -- Valid identities reach argument validation. Denials must precede it,
+    -- even for an empty or malformed request to a mutating endpoint.
+    for _, admin in ipairs({{aclgroup="root"}, {username="root", aclgroup="root"},
+                            {username="root", timeout=120}}) do
+        session = admin
+        expect(method, nil, "invalid_args")
+        for _, sid in ipairs({"", " ", false, 42}) do
+            ngx.ctx.sid = sid
+            expect(method, {}, "forbidden")
+        end
+        ngx.ctx.sid = nil
+        expect(method, {}, "forbidden")
+        ngx.ctx.sid = "test"
+    end
+    for _, denied in ipairs({
+        {}, {is_local=true}, {remote_addr="127.0.0.1"}, {username="guest"}, {aclgroup="guest"},
+        {username="root", aclgroup="guest"}, {username="guest", aclgroup="root"},
+        {username="root", aclgroup=""}, {username=false, aclgroup="root"},
+        {username="root", aclgroup=false}, {username="ROOT"}, {username="root "},
+        {username="root", is_local=true}, "root", 1
+    }) do
+        session = denied
+        expect(method, {}, "forbidden")
+    end
     session = nil
     expect(method, {}, "forbidden")
     session = false
     commands = {}
     check(not pcall(api[method], {}) and #commands == 0, "abort on session failure")
 end
-session = {aclgroup = "root"}
+-- Reuse the cached module across requests, including an expired session.
+for _, admin in ipairs({{username="root", aclgroup="root"}, {username="root", timeout=120}}) do
+    session = admin
+    expect("status", {}, "stock", stock)
+    expect("remove", remove, "removed", stock, step("remove"), removed, clean)
+    expect("restore", restore, "stock", removed, clean, step("restore"), stock)
+    session = {is_local=false, remote_addr="192.0.2.1"}
+    expect("status", {}, "forbidden")
+    expect("remove", remove, "forbidden")
+end
+-- Run the full workflow against each session format in unit4-contract.sh.
+local admins = {
+    legacy = {aclgroup = "root"},
+    beta2 = {username = "root", aclgroup = "root", timeout = 120},
+    beta3 = {username = "root", timeout = 120}
+}
+local format = os.getenv("FYGC_TEST_SESSION") or "legacy"
+local admin = assert(admins[format], "unknown test session")
+session = admin
 for _, value in ipairs({"on","off","unknown","on extra"}) do
     local _, _, _, info = expect("status", {}, "stock", step("status","mesh " .. value .. "\nfygc none\nstate stock\n"))
     check(info.mesh == (value == "on" and true or nil), "mesh is informational only")
@@ -136,7 +172,7 @@ do
     end}
     session = {aclgroup = "guest"}
     expect("header", {}, "forbidden")
-    session = {aclgroup = "root"}
+    session = admin
     expect("header", nil, "invalid_args")
     expect("header", {path=path}, "invalid_args")
     check(lookups == 0, "unauthorized or malformed probe touched filesystem")
@@ -169,7 +205,7 @@ do
     check(not missing(), "failed filesystem check")
     package.loaded["oui.fs"] = nil
 end
-session = {aclgroup = "root"}
+session = admin
 do
     local digest = string.rep("1a", 32)
     local binary = "unrecognized /usr/bin/mptun " .. digest .. "\n"
@@ -686,4 +722,4 @@ do
     expect("recover",request("finish-disable"),"verify_failed",stopped,step("finish-disable"),stopped)
     expect("recover",request("finish-disable"),"partial",stopped,step("finish-disable"),partial)
 end
-print("Unit 4 RPC checks passed", checks)
+print("Unit 4 RPC checks passed", checks, format)

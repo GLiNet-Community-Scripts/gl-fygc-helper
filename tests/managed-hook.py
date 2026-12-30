@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise signed APK scripts in a fresh networkless root per case. Pass native APK and USIGN, plus required OPKG for direct IPK upgrades."""
-import re
+import io
+import tarfile
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,14 +21,17 @@ with tempfile.TemporaryDirectory() as temp:
     args = ["--apk", apk, "--update-key", work/"pub", "--apk-sign-key", work/"ec.pem", "--installer", *reserve_args(work, usign)]
     for name in ("old", "changed", "new"):
         build = work / name
-        for src in ("src", "packaging"):
-            shutil.copytree(src, build/src, symlinks=True)
-        if name != "new":
+        if name == "new":
+            for src in ("src", "packaging"):
+                shutil.copytree(src, build/src, symlinks=True)
+        else:
+            archive = subprocess.check_output(["git", "archive", "v1.0.7", "src", "packaging"])
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tag:
+                tag.extractall(build, filter="data")
+            assert 'VERSION="1.0.7"' in (build/"src/scripts/gl-fygc-helper").read_text()
             if name == "changed":
                 with (build/"src/nginx/fygc.conf").open("a") as f:
                     f.write("# previous release\n")
-            engine = build/"src/scripts/gl-fygc-helper"
-            engine.write_text(re.sub(r'^VERSION=".*"$', 'VERSION="0.0.1"', engine.read_text(), flags=re.M))
         run([sys.executable, build/"packaging/manifest.py", *args, "--out", work/(name+"-release")])
         run([usign, "-S", "-s", work/"key", "-m", work/(name+"-release")/"release"])
 
@@ -89,7 +93,7 @@ case "$*" in
         [ ! -e /etc/nginx/gl-conf.d/fygc.conf ]; then echo fallback >>/tmp/events; fi
     [ ! -f /tmp/written ] || [ ! -f /tmp/stock-invalid ] || exit 1
     [ ! -f /tmp/invalid ] || [ ! -f /tmp/written ] || [ ! -e /etc/nginx/gl-conf.d/fygc.conf ] ||
-    grep -qxF 'VERSION="0.0.1"' /usr/bin/gl-fygc-helper ;;
+    grep -qxF 'VERSION="1.0.7"' /usr/bin/gl-fygc-helper ;;
 '-s reload') [ ! -f /tmp/fail-reload ] && [ ! -f /tmp/stopped ] ;;
 *) exit 99 ;;
 esac
@@ -135,10 +139,17 @@ check_refresh() {
         echo 'busy skip verified'
         exit 0
     fi
-    for i in 1 2 3 4 5 6 7 8; do
-        if cmp -s /new/release.sig /etc/gl-fygc-cache/release.sig; then break; fi
+    # Signature visibility can precede the final registration check and sync.
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        if cmp -s /new/release.sig /etc/gl-fygc-cache/release.sig &&
+            (exec 8</etc; flock -n 8); then break; fi
         sleep 1
     done
+    if ! cmp -s /new/release.sig /etc/gl-fygc-cache/release.sig ||
+        ! (exec 8</etc; flock -n 8); then
+        cat /tmp/hook-log /tmp/requests >&2
+        exit 1
+    fi
     if [ "$1" = delay ]; then
         [ "$(cat /tmp/polls)" = "$(printf 'busy\nbusy\nidle')" ]
         [ ! -e /tmp/early ]
@@ -204,10 +215,14 @@ if [ "$1" = ipk ]; then
     echo /usr/bin/gl-cloud >/usr/lib/opkg/info/gl-sdk4-cloud.list
     ln -s /host/bin/gzip /usr/bin/gzip
     ln -s /host/bin/true /usr/bin/update_plugins_db
-    : >/tmp/use-old
-    sh /old/install-gl-fygc-helper.sh
-    rm /tmp/use-old
-    grep -qx 'version 0.0.1' /etc/gl-fygc-cache/release
+    if [ "$2" != fresh ]; then
+        : >/tmp/use-old
+        sh /old/install-gl-fygc-helper.sh
+        rm /tmp/use-old
+        grep -qx 'version 1.0.7' /etc/gl-fygc-cache/release
+    else
+        [ ! -e /etc/gl-fygc-cache ]
+    fi
     : >/tmp/requests
     simulate_manager opkg "$2"
     opkg install /new/*.ipk
@@ -229,6 +244,7 @@ if [ "$1" = update ]; then
     cp -a /lib/apk/db /tmp/db
     cp /etc/apk/world /tmp/world
     apk --no-network --allow-untrusted add /old/*.apk
+    [ ! -e /etc/gl-fygc-cache ]
     if [ "$2" = lost ]; then
         mv /lib/apk/db /tmp/registered
         mv /tmp/db /lib/apk/db
@@ -248,16 +264,18 @@ elif [ "$1" = feed ]; then
     cp /new/test.pem /etc/apk/keys/
     mkdir -p /etc/apk/repositories.d
     echo /new/Packages.adb >/etc/apk/repositories.d/test.list
-    : >/tmp/use-old
-    sh /old/install-gl-fygc-helper.sh
-    rm /tmp/use-old
+    if [ "$2" != fresh ]; then
+        : >/tmp/use-old
+        sh /old/install-gl-fygc-helper.sh
+        rm /tmp/use-old
+        grep -qx gl-fygc-helper /etc/apk/world
+        apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-1.0.7-r1 '
+        # Reproduce the GL Plug-ins command independently of the upgrade.
+        apk add --force-overwrite gl-fygc-helper
+        grep -qx 'version 1.0.7' /etc/gl-fygc-cache/release
+        apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-1.0.7-r1 '
+    fi
     : >/tmp/requests
-    grep -qx gl-fygc-helper /etc/apk/world
-    apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-0.0.1-r1 '
-    # Reproduce the GL Plug-ins command independently of the upgrade.
-    apk add --force-overwrite gl-fygc-helper
-    grep -qx 'version 0.0.1' /etc/gl-fygc-cache/release
-    apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-0.0.1-r1 '
 elif [ "$1" = manual ]; then
     # An abandoned receipt alone must never suppress a manual reload or validation.
     mkdir -m 700 /tmp/fygc-update.abcdef
@@ -277,7 +295,12 @@ rc=0
 case "$1" in
 feed)
     simulate_manager apk "$2"
-    apk upgrade gl-fygc-helper
+    if [ "$2" = fresh ]; then
+        [ ! -e /etc/gl-fygc-cache ]
+        apk add --force-overwrite gl-fygc-helper
+    else
+        apk upgrade gl-fygc-helper
+    fi
     version=$(awk 'NR==2 {print $2}' /new/release)
     apk list --installed gl-fygc-helper | grep "^gl-fygc-helper-$version-r1 "
     check_refresh "$2"
@@ -288,8 +311,43 @@ feed)
     [ "$(wc -l </tmp/requests)" = 4 ]
     [ "$(grep -Fc "/releases/download/v$version/" /tmp/requests)" = 4 ]
     [ ! -e /etc/gl-fygc-updates ] ;;
-install) sh /new/install-gl-fygc-helper.sh || rc=$? ;;
-manual) apk --no-network --allow-untrusted add /new/*.apk || rc=$? ;;
+install)
+    if [ "$2" = cache-full ]; then
+        printf '%s\n' '#!/bin/sh' 'if [ -e /tmp/written ]; then echo "root 2000 1999 1 99% /"; else exec /host/bin/df "$@"; fi' >/usr/sbin/df
+        chmod 755 /usr/sbin/df
+    fi
+    sh /new/install-gl-fygc-helper.sh || rc=$?
+    if [ "$2" = cache-full ]; then
+        [ "$rc" = 1 ]
+        sleep 12
+        [ "$(wc -l </tmp/requests)" = 4 ]
+        [ ! -e /etc/gl-fygc-cache ] && [ ! -s /tmp/hook-log ] || exit 1
+        echo 'managed failure isolated'
+        exit 0
+    fi ;;
+manual)
+    [ ! -e /etc/gl-fygc-cache ]
+    case "$2" in
+        lock) exec 6</etc; flock -n 6 ;;
+        ok) ;;
+        *) mkdir -m 700 /etc/gl-fygc-cache ;;
+    esac
+    apk --no-network --allow-untrusted add /new/*.apk || rc=$?
+    if [ "$2" = lock ]; then
+        sleep 3
+        [ ! -s /tmp/requests ] && [ ! -e /etc/gl-fygc-cache ] || exit 1
+        exec 6<&-
+    fi
+    if [ "$2" = ok ] || [ "$2" = lock ]; then
+        check_refresh ok
+        version=$(awk 'NR==2 {print $2}' /new/release)
+        cmp /new/release.sig /etc/gl-fygc-cache/release.sig
+        cmp /new/*.apk /etc/gl-fygc-cache/payload.apk
+        cmp /new/*.ipk /etc/gl-fygc-cache/payload.ipk
+        [ "$(wc -l </tmp/requests)" = 4 ]
+        [ "$(grep -Fc "/releases/download/v$version/" /tmp/requests)" = 4 ]
+        [ ! -e /etc/gl-fygc-updates ]
+    fi ;;
 update) gl-fygc-helper update --confirm-stock || rc=$? ;;
 register) gl-fygc-helper register-local || rc=$? ;;
 esac
@@ -320,6 +378,12 @@ fi
         print(action, fault, result.stdout, result.stderr, flush=True)
         assert result.returncode == 0
         output = result.stdout.splitlines()
+        if fault == "cache-full":
+            assert "managed failure isolated" in output and "offline recovery cache could not be saved" in result.stderr
+            return
+        if action == "feed" and fault == "fresh":
+            assert "cached" in output and "status 0" in output
+            return
         if fault == "busy":
             assert "busy skip verified" in output
             return
@@ -366,7 +430,7 @@ fi
             assert "active" in output and output.count("-s reload") == count
         if fault == "stopped" and action != "manual":
             assert "cached" in output and "repair" not in output
-        if fault in ("ok", "stopped", "changed", "pinned") or (action == "manual" and fault == "invalid"):
+        if fault in ("ok", "stopped", "changed", "pinned", "lock") or (action == "manual" and fault == "invalid"):
             assert "status 0" in output
         elif action in ("update", "register"):
             assert "status 16" in output and "repair" in output
@@ -376,6 +440,10 @@ fi
     for action in ("ipk", "feed"):
         exercise(action, "delay")
         exercise(action, "busy")
+    exercise("ipk", "fresh")
+    exercise("feed", "fresh")
+    exercise("install", "cache-full")
+    exercise("manual", "lock")
     exercise("ipk", "ok")
     exercise("ipk", "ok", promoted)
     for role in ("apk", "usign"):

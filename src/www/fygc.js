@@ -294,8 +294,9 @@
     'If the warning remains, select Report an issue on GitHub before reinstalling. Wait to upgrade firmware.';
   const updateUnknown = 'The update may still be running. Wait a few minutes, select Check status, then reload the admin page. ' +
     'Compare the installed version with the latest stable FYGC release on GitHub. Check that GoodCloud is in the same state and no warnings appear. If anything is unclear, report it on GitHub before updating, deleting or reinstalling FYGC or upgrading firmware.';
+  const busyMessage = 'Another operation is in progress. If you just installed or upgraded FYGC, it may be saving recovery files. Give it up to two minutes, then select Check status. If a firmware upgrade is running, wait until it finishes.';
   const updateStops = {
-    busy:'Wait for the firmware upgrade or other operation to finish, then select Check status.',
+    busy:busyMessage,
     refused:'FYGC stopped before installing the update. Select Check status and resolve any warning before updating again.',
     recovery_review:'FYGC stopped before installation because it could not verify recovery data. ' + reviewMessage,
     update_preflight:'No update was installed. Check Internet in the admin panel. Include any download or storage warning if you report the issue. ' +
@@ -304,7 +305,7 @@
   };
   const removalChecks = 'Check whether GoodPAS (AstroWarp) or Site-to-Site is on, or the hardware switch is assigned to GoodPAS. Turn these off or reassign the switch only if you no longer need them.';
   const messages = {
-    busy:'Another operation is in progress. Wait for it to finish, then select Check status.',
+    busy:busyMessage,
     invalid_preferences:'FYGC cannot verify its update settings. Select Check status. Dashboard changes are blocked. If this returns, select Report an issue on GitHub.',
     confirmation_required:'FYGC found a GoodCloud account link. The dashboard cannot remove GoodCloud while this link remains. ' +
       'Connect by Wi-Fi or Ethernet. If you own the account and no longer need remote access, you can unlink the router in GoodCloud. This may clear the link on the router. If the warning remains or you need remote access, select Report an issue on GitHub.',
@@ -845,10 +846,10 @@
     function describe() {
       save.disabled = select.value === updates.mode && !updates.overdue;
       explanation.textContent = select.value === 'manual' ? 'FYGC checks for updates only when you select Update FYGC.' :
-        'FYGC checks GitHub daily and shows firmware warnings here. A red dot signals a warning. GitHub and its download providers can see the public IP address used by the router. This may be your WAN IP even when a VPN is active. ' +
-        (select.value === 'automatic' ? 'Signed stable updates install automatically without rebooting.' :
+        'FYGC checks GitHub daily and shows firmware warnings here. A red dot signals a warning. Daily checks reveal your public IP address to GitHub and its download providers. They do not send your installed version. ' +
+        (select.value === 'automatic' ? 'Signed stable updates install automatically without rebooting. After installation, downloading recovery files reveals the new version to GitHub.' :
           'An amber dot signals an update. You choose when to install it.');
-      explanation.textContent += ' In all modes, a package manager upgrade that leaves an outdated recovery cache triggers one GitHub download attempt for the installed version.';
+      explanation.textContent += ' In all modes, including Manual, a package install or upgrade may make one attempt to fetch missing or outdated recovery files from GitHub. These requests reveal your installed version and public IP address to GitHub and its download providers. This may be your WAN IP even when a VPN is active.';
     }
     select.addEventListener('change',describe);
     describe();

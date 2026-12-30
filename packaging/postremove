@@ -6,6 +6,37 @@
 [ "${1:-}" != upgrade ] || exit 0
 result=0
 cache=/etc/gl-fygc-cache
+# Only reclaim an interrupted copy when no active worker owns the writer lock.
+# Reject the whole directory on any unexpected name, link, mode or owner.
+discard_pending() (
+	pending=$cache.pending
+	[ -d "$pending" ] && [ ! -L "$pending" ] || exit 0
+	exec 7<"${cache%/*}"
+	flock -n 7 || exit 0
+	[ ! -e /usr/bin/gl-fygc-helper ] || exit 0
+	cd -P "$pending" && [ "$(pwd -P)" = "$pending" ] || exit 0
+	# shellcheck disable=SC2012
+	ls -ldn . | awk '$1=="drwx------" && $3==0 && $4==0 {ok=1} END{exit !ok}' || exit 0
+	for path in * .[!.]* ..?*; do
+		[ -e "$path" ] || [ -L "$path" ] || continue
+		[ "$path" = "${cache##*/}" ] && [ -d "$path" ] && [ ! -L "$path" ] || exit 0
+	done
+	child=$pending/${cache##*/}
+	if [ ! -d "$child" ]; then rmdir "$pending"; exit $?; fi
+	cd -P "$child" && [ "$(pwd -P)" = "$child" ] || exit 0
+	# shellcheck disable=SC2012
+	ls -ldn . | awk '$1=="drwx------" && $3==0 && $4==0 {ok=1} END{exit !ok}' || exit 0
+	for name in * .[!.]* ..?*; do
+		[ -e "$name" ] || [ -L "$name" ] || continue
+		case "$name" in release|release.sig|payload.ipk|payload.apk) ;; *) exit 0 ;; esac
+		# shellcheck disable=SC2012
+		ls -ldn "$name" | awk '$1=="-rw-------" && $2==1 && $3==0 && $4==0 && $5<=1048576 {ok=1} END{exit !ok}' || exit 0
+	done
+	# shellcheck disable=SC3013
+	[ . -ef "$child" ] || exit 0
+	rm -f release.sig release payload.ipk payload.apk && rmdir "$child" && rmdir "$pending"
+)
+if [ ! -e /usr/bin/gl-fygc-helper ]; then discard_pending || result=1; fi
 # Keep the cache through upgrades and remove only our four fixed files.
 if [ ! -e /usr/bin/gl-fygc-helper ] && [ -d "$cache" ] && [ ! -L "$cache" ] &&
 	[ "$(cd -P "$cache" && pwd -P)" = "$cache" ]; then
