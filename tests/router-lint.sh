@@ -66,6 +66,20 @@ receipt_probe() {
 trial package-receipt receipt_probe
 exec 9<&-
 trial mv mv "$dir/copy" "$dir/moved"
+cache_move() (
+	mkdir -p "$dir/source/cache" "$dir/target" || exit 1
+	cd -P "$dir/source/cache" && echo original >marker || exit 1
+	mv -n "$dir/source/cache" "$dir/target/" || exit 1
+	# shellcheck disable=SC3013
+	[ . -ef "$dir/target/cache" ] && [ ! -e "$dir/source/cache" ] || exit 1
+	mkdir "$dir/source/cache" && echo incoming >"$dir/source/cache/marker" || exit 1
+	# Some implementations silently skip a collision. Check both directories.
+	mv -n "$dir/source/cache" "$dir/target/" || :
+	# shellcheck disable=SC3013
+	[ . -ef "$dir/target/cache" ] && [ ! -e "$dir/target/cache/cache" ] &&
+		grep -qx original marker && grep -qx incoming "$dir/source/cache/marker"
+)
+trial cache-move cache_move
 trial chmod chmod 600 "$dir/moved"
 trial ln ln -s file "$dir/link"
 read_link() { [ "$(readlink "$dir/link")" = file ]; }

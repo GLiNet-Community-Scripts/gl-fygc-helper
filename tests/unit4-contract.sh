@@ -56,6 +56,8 @@ for pm in opkg apk; do
 	grep -qxF "unrecognized /usr/bin/mptun ${sum%% *}" "$work/partial"
 	check_ddns >"$work/after"
 	cmp "$work/before" "$work/after"
-	FYGC_CONTRACT="$work" texlua tests/unit4-rpc.lua
+	for session in legacy beta2 beta3; do
+		FYGC_CONTRACT="$work" FYGC_TEST_SESSION="$session" texlua tests/unit4-rpc.lua
+	done
 	echo "$pm $* helper contract and enabled DDNS passed"
 done

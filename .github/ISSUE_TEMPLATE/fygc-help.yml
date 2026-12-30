@@ -30,7 +30,7 @@ body:
     attributes:
       label: FYGC Helper version
       description: Look for the installed version in FYGC Helper or the FYGC line under “Need help with FYGC?”. Enter “Unknown” or “Not installed” if needed.
-      placeholder: 1.0.7
+      placeholder: 1.0.8
     validations:
       required: true
   - type: input

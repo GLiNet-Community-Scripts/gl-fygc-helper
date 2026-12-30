@@ -3,9 +3,15 @@
 local rpc = require "oui.rpc"
 local function is_root()
     local sid = ngx.ctx.sid
-    if type(sid) ~= "string" or sid == "" then return false end
+    if type(sid) ~= "string" or sid == "" or sid:find("[%s%c]") then return false end
     local session = rpc.session()
-    return type(session) == "table" and session.aclgroup == "root"
+    -- GL returns an address-only fallback when session lookup fails.
+    if type(session) ~= "table" or session.is_local then return false end
+    -- Flint 3 4.11.0 beta 3 dropped aclgroup. Require every identity
+    -- field supplied by GL to agree, including on earlier firmware.
+    local group, user = session.aclgroup, session.username
+    if group == nil then return user == "root" end
+    return group == "root" and (user == nil or user == "root")
 end
 
 local commands = {

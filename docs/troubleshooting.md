@@ -283,7 +283,9 @@ recovery options, leave FYGC installed and [open a GitHub issue][report].
 
 **FYGC is busy**
 
-Another operation is using the router. Wait for it to finish, then select **Check status**.
+If you just installed or upgraded FYGC, it may still be saving recovery files.
+Give it up to two minutes, then select **Check status**. If another operation such as a firmware
+upgrade is running, wait until it finishes first.
 If FYGC stays busy after other operations finish, [open a GitHub issue][report]. Do not start another update.
 
 ## FYGC-202
@@ -292,7 +294,23 @@ If FYGC stays busy after other operations finish, [open a GitHub issue][report].
 
 The router could not authorize your request. Sign back in to the admin panel as the router
 administrator and reopen FYGC Helper. Check the current state before repeating the action.
-If you can sign in but FYGC still shows this code, [open a GitHub issue][report].
+
+**Flint 3 (GL-BE9300) on 4.11.0 beta 3** changed how the router identifies an
+administrator. FYGC v1.0.7 can show this message even after a successful sign-in.
+This build uses opkg (IPK). Reinstalling the same version won't help.
+Choose one way to update to v1.0.8 or later in place.
+Don't uninstall FYGC or rerun the first-time SSH installer.
+
+- **Installed through gl-open-repo** — Open **Applications → Plug-ins** in the
+  GL.iNet admin panel, refresh the package list and select **Update** for
+  `gl-fygc-helper` if the feed offers v1.0.8 or later.
+- **Installed through LuCI or SSH** — Follow the [LuCI IPK instructions](../README.md#install-ipk)
+  to download the newer package, verify its checksum and upload it in LuCI.
+
+Reload the admin page, open FYGC Helper and confirm it shows v1.0.8 or later.
+
+If the message persists, [open a GitHub issue][report] and include the exact
+firmware build and FYGC version. Don't post session IDs or browser cookies.
 
 ## FYGC-203
 
@@ -408,7 +426,11 @@ Leave FYGC installed. Wait for help before updating FYGC, reinstalling it or upg
 **Offline recovery files need attention**
 
 FYGC needs a valid offline installer to restore package registration after a firmware upgrade.
-Postpone the firmware upgrade. If prompted, select **Reload admin page** and reopen FYGC Helper.
+Postpone the firmware upgrade. If you just installed v1.0.8 or later through LuCI,
+gl-open-repo or a direct package command, wait up to two minutes and reopen FYGC Helper. Even in **Manual only** mode,
+FYGC can make one attempt to download missing recovery files from GitHub.
+If FYGC reports a partial removal, resolve that warning before trying to update.
+If prompted, select **Reload admin page** and reopen FYGC Helper.
 
 If you also see [FYGC-306](#fygc-306), follow that guidance first, even if **Update FYGC** appears.
 Otherwise, if FYGC says the cache is missing or outdated and offers **Update FYGC**, select it even if

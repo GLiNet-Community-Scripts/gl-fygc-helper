@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Isolated update integration. Run in a networkless bwrap PID namespace.
 Run once normally, once with FYGC_TEST_RESERVE=1 for promotion, and once
-with FYGC_TEST_LEGACY=1 for a tagged v1.0.6 single-key upgrade.
+with FYGC_TEST_LEGACY=1.0.6 (or 1) and 1.0.7 for tagged upgrade sources.
 FYGC_TEST_SINGLE=1 checks a working-only build. Combine with FYGC_TEST_RESERVE=1
 to check rejection of the same signer when its public files were omitted.
 FYGC_TEST_MIXED=apk or usign switches just that signer to the reserve.
@@ -25,7 +25,7 @@ from key_fixture import reserve_args
 import tarfile
 from tempfile import TemporaryDirectory
 
-from hook_fixture import postinst, redirect
+from hook_fixture import engine_log, managed_hook, postinst, redirect
 
 assert os.readlink("/proc/1/exe").endswith("/bwrap")
 apk, usign, opkg = [Path(x).resolve(strict=True) for x in sys.argv[1:]]
@@ -84,19 +84,24 @@ with TemporaryDirectory(dir=root / "tests/tmp") as temp:
     run(usign, "-S", "-s", work / ("reserve.sec" if use_reserve else "key"), "-m", out / "release")
     version = (out / "release").read_text().splitlines()[1].split()[1]
     old = work / "old"
-    legacy = os.environ.get("FYGC_TEST_LEGACY") == "1"
+    tag_version = os.environ.get("FYGC_TEST_LEGACY", "")
+    if tag_version == "1":
+        tag_version = "1.0.6"
+    assert tag_version in ("", "1.0.6", "1.0.7")
+    legacy = tag_version == "1.0.6"
     cache_only = os.environ.get("FYGC_TEST_CACHE_ONLY") == "1"
     single = os.environ.get("FYGC_TEST_SINGLE") == "1"
-    assert sum((legacy, cache_only, single or bool(mixed))) <= 1
+    assert sum((bool(tag_version), cache_only, single or bool(mixed))) <= 1
     assert not (single and mixed) or mixed == "apk"
     if single:
         args = args[len(reserves):]
-    if legacy:
+    if tag_version:
         assert not recovery
-        archive = subprocess.check_output(["git", "archive", "v1.0.6", "src", "packaging"])
+        archive = subprocess.check_output(["git", "archive", "v" + tag_version, "src", "packaging"])
         with tarfile.open(fileobj=io.BytesIO(archive)) as tag:
             tag.extractall(old, filter="data")
-        args = args[len(reserves):]
+        if legacy:
+            args = args[len(reserves):]
     else:
         shutil.copytree("src", old / "src", symlinks=True)
         shutil.copytree("packaging", old / "packaging")
@@ -111,14 +116,17 @@ with TemporaryDirectory(dir=root / "tests/tmp") as temp:
     run(usign, "-S", "-s", work / "retired", "-m", cache_source / "release", "-x", work / "retired.sig")
     old_manifest = work / "retired-release"
     old_manifest.write_bytes(redirect((cache_source / "release").read_bytes(),
-                                      b"version 1.0.6" if legacy else b"version 0.3.0", b"version 0.2.0"))
+                                      ("version " + (tag_version or "0.3.0")).encode(), b"version 0.2.0"))
     run(usign, "-S", "-s", work / "retired", "-m", old_manifest)
     run(usign, "-S", "-s", work / "key", "-m", old_manifest, "-x", work / "trusted-old.sig")
     postinst(out, next(out.glob("*.ipk")), "FYGC_ROOT")
-    postinst(cache_source, next(cache_source.glob("*.ipk")), "FYGC_ROOT")
+    postinst(cache_source, next(cache_source.glob("*.ipk")), "FYGC_ROOT", legacy=bool(tag_version))
     for kind in ("apk", "ipk"):
         next(cache_source.glob("*." + kind)).rename(cache_source / ("payload." + kind))
     cache_source.chmod(0o700)
+    wrapper("engine-logger", 'echo "$*" >>"$WORK/engine-log"')
+    for script in (out / "postinst", cache_source / "postinst"):
+        script.write_text(managed_hook(script.read_text()))
     wrapper("padded-wc", """printf '%10d\\n' "$(/usr/bin/wc -c)" """)
     wrapper("pidof", '[ "$1" = nginx ] && [ "$CASE" != starting ]')
     wrapper("df", 'if [ "$CASE" = full ]; then echo "root 2000 1999 1 99% /"; else exec /bin/df "$@"; fi')
@@ -183,6 +191,17 @@ else
 fi
 if [ "$CASE" = corrupt ] && [ "$2" = "payload.$FMT" ]; then printf x >>"$2"; fi
 if [ "$CASE" = race ]; then touch /tmp/sysupgrade.img; fi
+if [ "$2" = "payload.$OTHER" ]; then
+    case "$CASE" in
+    unregistered) mv "$TEST_DB" "$TEST_DB.saved" ;;
+    uninstalled) mv "$FYGC_ROOT/www/fygc.js" "$FYGC_ROOT/www/fygc.js.saved" ;;
+    esac
+fi
+if [ "$CASE" = appeared ] && [ "$2" = "payload.$OTHER" ]; then
+    mkdir -m 700 "$FYGC_ROOT/etc/gl-fygc-cache"
+    echo preserve >"$FYGC_ROOT/etc/gl-fygc-cache/release"
+    chmod 600 "$FYGC_ROOT/etc/gl-fygc-cache/release"
+fi
 ''')
     wrapper("opkg", r'''
 "$OPKG" -f "$WORK/opkg.conf" --offline-root "$OFF" "$@"
@@ -240,7 +259,7 @@ esac ;; esac
     for pm, fmt in (("opkg", "ipk"), ("apk", "apk")):
         other = "apk" if fmt == "ipk" else "ipk"
         for phase, registered in product(("stock", "removed"), (False, True)):
-            if (legacy or cache_only or single or mixed) and not registered:
+            if (tag_version or cache_only or single or mixed) and not registered:
                 continue
             base = work / (pm + phase + str(registered))
             off = work / ("native-" + base.name)
@@ -259,7 +278,7 @@ esac ;; esac
                 rows = subprocess.check_output(args, text=True).splitlines()
                 return any(row.startswith(("gl-fygc-helper-", "gl-fygc-helper ")) for row in rows)
 
-            expected_old = "1.0.6" if legacy else "0.3.0"
+            expected_old = tag_version or "0.3.0"
 
             def seed():
                 off.mkdir()
@@ -307,10 +326,11 @@ esac ;; esac
             script = redirect(script, '"$plugin_engine" verify-package',
                                     'FYGC_ROOT="$OFF" "$OFF$plugin_engine" verify-package')
             script = redirect(script, "exists /sysupgrade.tgz", 'exists "$ROOT/sysupgrade.tgz"', 2)
+            script = engine_log(script, tagged=bool(tag_version))
             # BusyBox can prefer its built-in date over PATH.
             script = redirect(script, "date +%s", '"$WORK/tools/date" +%s', 3)
-            for applet in ("pidof", "df"):
-                script = redirect(script, applet + " ", '"$WORK/tools/' + applet + '" ', 4 if applet == "pidof" else 3)
+            script = redirect(script, "pidof ", '"$WORK/tools/pidof" ', 4)
+            script = redirect(script, "df -", '"$WORK/tools/df" -', 3)
             # Real upgrades replace /usr/bin/fygc-verify before downloading the companion.
             call = 'if ! "$verifier" "$next" "$other" companion' if legacy else 'if ! fetch_companion'
             script = redirect(script, call, 'verifier=$OFF/usr/bin/fygc-verify; ' + call)
@@ -319,6 +339,7 @@ esac ;; esac
             engine.write_text(script)
             if registered:
                 db = base / ("usr/lib/opkg/status" if pm == "opkg" else "lib/apk/db/installed")
+                env["TEST_DB"] = str(db)
                 with db.open("a") as f:
                     f.write("\nPackage: gl-fygc-helper\nStatus: install user installed\n" if pm == "opkg" else "\nP:gl-fygc-helper\n")
                 if pm == "opkg":
@@ -394,7 +415,7 @@ esac ;; esac
                 assert snapshot(off) == native_before and not cache.exists()
                 print(pm, phase, "unconfigured reserve refused", flush=True)
                 continue
-            if legacy or single or mixed:
+            if tag_version or single or mixed:
                 if mixed:
                     invoke("cache-release")
                     check_status("ready")
@@ -410,16 +431,117 @@ esac ;; esac
                     assert snapshot(cache) == prior
                 else:
                     check_cache(out)
-                print(pm, phase, expected_old, mixed or "single-key", "upgrade passed", flush=True)
+                print(pm, phase, expected_old, mixed or ("tagged" if tag_version else "single-key"), "upgrade passed", flush=True)
                 continue
             invoke("cache-release", scenario="full", rc=14)
             assert not cache.exists()
             check_status("missing")
-            invoke("refresh-cache")
+            if not registered:
+                assert invoke("refresh-cache", rc=4) == "cache reason registration\n"
+                assert not cache.exists()
             if registered:
                 env["CURRENT"] = "1"
                 command = ("update", "--confirm-" + phase)
                 native_before = snapshot(off)
+                # First direct install requests only the installed tag, even in Manual.
+                if phase == "stock":
+                    cloud = base / "usr/bin/gl-cloud"
+                    cloud.rename(base / "missing-cloud")
+                    assert invoke("refresh-cache", rc=4) == "cache reason partial\n"
+                    (base / "missing-cloud").rename(cloud)
+                dashboard = base / "etc/nginx/gl-conf.d"
+                dashboard.chmod(0o775)
+                assert invoke("refresh-cache", rc=4) == "cache reason dashboard\n"
+                dashboard.chmod(0o755)
+                env["CHANNEL"] = "download/v0.3.0"
+                for failure, count in (("corrupt", 3), ("no-companion", 4), ("full", 4)):
+                    reason = {"corrupt": "native", "no-companion": "companion", "full": "space"}[failure]
+                    assert invoke("refresh-cache", scenario=failure, requests=count, rc=14) == f"cache reason {reason}\n"
+                    assert not cache.exists()
+                for failure, path in (("unregistered", db), ("uninstalled", base / "www/fygc.js")):
+                    assert invoke("refresh-cache", scenario=failure, requests=4, rc=14) == "cache reason installation\n"
+                    assert not cache.exists() and not path.exists()
+                    path.with_name(path.name + ".saved").rename(path)
+                ticket = base / "usr/bin/gl-fygc-helper.purging"
+                ticket.touch()
+                assert invoke("refresh-cache", rc=4) == "cache reason uninstalling\n"
+                ticket.unlink()
+                # Inject failure after the final file has been opened for writing.
+                faulty = work / "failed-copy"
+                faulty.write_text(redirect(engine.read_text(), 'cat "$source_dir/$name"',
+                    'if [ "$name" = release.sig ]; then false; else cat "$source_dir/$name"; fi'))
+                assert invoke("refresh-cache", executable=faulty, requests=4, rc=14) == "cache reason publication\n"
+                pending = cache.with_name("gl-fygc-cache.pending")
+                assert not cache.exists() and not pending.exists()
+                check_status("missing")
+                # The installer and same-version managed repair use the same staged writer.
+                invoke("cache-release", executable=faulty, rc=14)
+                assert not cache.exists() and not pending.exists()
+                invoke("cache-release")
+                check_cache(cache_source)
+                preserved = snapshot(cache)
+                invoke("cache-release", executable=faulty, rc=14)
+                assert snapshot(cache) == preserved and not pending.exists()
+                shutil.rmtree(cache)
+                # A power loss leaves a private partial copy. Unknown files block cleanup.
+                pending.mkdir(mode=0o700)
+                (pending / cache.name).mkdir(mode=0o700)
+                (pending / cache.name / "release").touch(mode=0o600)
+                (pending / ".foreign").touch()
+                assert invoke("refresh-cache", rc=14) == "cache reason pending\n"
+                assert (pending / cache.name / "release").exists() and (pending / ".foreign").exists()
+                (pending / ".foreign").unlink()
+                invoke("refresh-cache", requests=4)
+                assert not pending.exists()
+                check_cache(cache_source)
+                shutil.rmtree(cache)
+                # Competing creation between the final existence check and rename.
+                move = 'mv -n "$tmp" "${CACHE%/*}/"'
+                faulty.write_text(redirect(engine.read_text(), move,
+                    'mkdir "$CACHE" && echo preserve >"$CACHE/owner" && ' + move))
+                assert invoke("refresh-cache", executable=faulty, requests=4, rc=14) == "cache reason publication\n"
+                assert [p.name for p in cache.iterdir()] == ["owner"]
+                assert (cache / "owner").read_text() == "preserve\n"
+                assert not pending.exists()
+                (cache / "owner").unlink()
+                cache.rmdir()
+                # Registration can be temporarily unreadable during another package operation.
+                faulty.write_text(redirect(engine.read_text(), move,
+                    'mv "$TEST_DB" "$TEST_DB.saved" && ' + move))
+                assert invoke("refresh-cache", executable=faulty, requests=4, rc=14) == "cache reason unconfirmed\n"
+                assert not db.exists() and engine.exists() and not pending.exists()
+                db.with_name(db.name + ".saved").rename(db)
+                check_cache(cache_source)
+                shutil.rmtree(cache)
+                # Native postremove saw no cache. The last registration check
+                # passed, but the package disappears immediately before rename.
+                faulty.write_text(redirect(engine.read_text(), move,
+                    'mv "$TEST_DB" "$TEST_DB.saved" && mv "$ROOT$plugin_engine" "$ROOT/gone" && ' + move))
+                assert invoke("refresh-cache", executable=faulty, requests=4, rc=14) == "cache reason publication\n"
+                assert not db.exists() and not cache.exists() and not pending.exists()
+                db.with_name(db.name + ".saved").rename(db)
+                (base / "gone").rename(engine)
+                invoke("refresh-cache", scenario="appeared", requests=4, rc=14)
+                assert (cache / "release").read_text() == "preserve\n"
+                assert invoke("refresh-cache") == "cache reason invalid-cache\n"  # incomplete directory
+                (cache / "release").unlink()
+                invoke("refresh-cache")  # empty directory is not a missing path
+                cache.rmdir()
+                cache.symlink_to(base / "absent")
+                invoke("refresh-cache")
+                assert cache.is_symlink()
+                cache.unlink()
+                for mode in ("manual", "notify", "automatic"):
+                    invoke("preferences", mode)
+                    prefs = pref.read_bytes() if pref.exists() else None
+                    invoke("refresh-cache", requests=4)
+                    check_cache(cache_source)
+                    check_status("ready")
+                    invoke("refresh-cache")  # already ready
+                    assert snapshot(off) == native_before
+                    assert (pref.read_bytes() if pref.exists() else None) == prefs
+                    shutil.rmtree(cache)
+                del env["CHANNEL"]
                 invoke("preferences", "automatic")
                 invoke("scheduled", requests=2)
                 invoke("preferences", "manual")
@@ -427,6 +549,10 @@ esac ;; esac
                 for failure, count in (("corrupt", 3), ("no-companion", 4), ("full", 4)):
                     invoke(*command, scenario=failure, rc=14, requests=count)
                     assert not cache.exists()
+                faulty.write_text(redirect(engine.read_text(), 'cat "$source_dir/$name"',
+                    'if [ "$name" = release.sig ]; then false; else cat "$source_dir/$name"; fi'))
+                invoke(*command, executable=faulty, requests=4, rc=14)
+                assert not cache.exists() and not pending.exists()
                 assert invoke(*command, requests=4) == "current 0.3.0\n"
                 check_cache(cache_source)
                 check_status("ready")
@@ -445,6 +571,9 @@ esac ;; esac
                 # A newer signed release returned for the tag must never trigger an install.
                 invoke("refresh-cache", requests=2, rc=14)
                 env["CURRENT"] = "1"
+                invoke("refresh-cache", scenario="unregistered", requests=4, rc=14)
+                assert snapshot(cache) == stale and not db.exists()
+                db.with_name(db.name + ".saved").rename(db)
                 for failure, count in (("corrupt", 3), ("no-companion", 4), ("full", 4)):
                     invoke("refresh-cache", scenario=failure, requests=count, rc=14)
                     assert snapshot(cache) == stale
@@ -856,8 +985,12 @@ esac ;; esac
             retry = recovery and registered
             transient = retry and phase == "stock"
             scenario = "transient" if transient else "no-companion" if registered else "starting"
+            (work / "engine-log").write_text("")
             result = invoke("scheduled", clock="1800086400", requests=5 if retry else 4, scenario=scenario)
             failed_refresh = registered and not transient
+            assert not (work / "hook-worker").exists()
+            if failed_refresh:
+                assert "Offline installer cache unavailable" in (work / "engine-log").read_text()
             assert result == f"installed {version}\n", result
             assert native_installed()
             if pm == "apk":

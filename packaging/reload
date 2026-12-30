@@ -43,27 +43,57 @@ else
 	printf '%s\n' 'FYGC installed with dashboard disabled. Check firmware compatibility.' >&2
 fi
 
-# A direct feed upgrade can leave a signed pair for the previous release.
+# Direct installs lack the companion package. Upgrades can leave an older pair.
+# Leave incomplete directories and dangling links alone. The worker checks again
+# under the writer lock before contacting the installed release tag.
 # Never nest package-manager operations or keep the caller's output pipes open.
 # Managed installs have already returned via the receipt above.
-if [ -f /etc/gl-fygc-cache/release.sig ]; then
+cache=/etc/gl-fygc-cache
+if [ ! -L "$cache" ] && { [ ! -e "$cache" ] || [ -f "$cache/release.sig" ]; }; then
 	(
 		# Drop inherited low descriptors before sleeping, including manager locks.
 		exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 		cd / || exit 1
-		for _ in 1 2 3 4 5 6 7 8 9 10; do
+		manager_left=10
+		lock_left=20
+		while [ "$manager_left" -gt 0 ] && [ "$lock_left" -gt 0 ]; do
 			sleep 1 || exit 1
+			busy='package manager busy'
 			for manager in apk opkg; do
-				if pidof "$manager" >/dev/null; then continue 2; else
+				if pidof "$manager" >/dev/null; then
+					manager_left=$((manager_left - 1))
+					continue 2
+				else
 					[ "$?" = 1 ] || { logger -t gl-fygc-helper "Package manager status unknown"; exit 1; }
 				fi
 			done
 			[ -f "$engine" ] && [ ! -L "$engine" ] && sum=$(sha256sum <"$engine") &&
 				[ "${sum%% *}" = "$digest" ] || exit 1
-			FYGC_ROOT='' "$engine" refresh-cache ||
-				logger -t gl-fygc-helper 'Offline installer cache refresh failed'
+			rc=0
+			result=$(FYGC_ROOT='' "$engine" refresh-cache) || rc=$?
+			if [ "$rc" = 0 ]; then
+				if [ "$result" = 'cache reason invalid-cache' ]; then
+					logger -t gl-fygc-helper 'Offline installer cache refresh skipped, invalid-cache'
+				fi
+				exit 0
+			fi
+			# Only this exact pre-download refusal can be retried. Exit 9
+			# alone can also mean a firmware upgrade started mid-download.
+			if [ "$rc" = 9 ] && [ "$result" = 'check busy refuse writer-lock' ]; then
+				busy='writer lock busy (rc=9)'
+				lock_left=$((lock_left - 1))
+				continue
+			fi
+			# Only log known reason codes, never arbitrary output.
+			reason=${result#cache reason }
+			case "$reason" in
+			verifier|firmware|cleanup|preferences|repair|package|registration|dashboard|none|uninstalling|lock|unconfirmed|partial|recovery|preflight|staging|pending|native|companion|installation|verification|unsafe-cache|measurement|space|source|publication|transaction)
+				[ "$result" = "cache reason $reason" ] || reason=unknown ;;
+			*) reason=unknown ;;
+			esac
+			logger -t gl-fygc-helper "Offline installer cache refresh failed (rc=$rc reason=$reason)"
 			exit 0
 		done
-		logger -t gl-fygc-helper 'Offline installer cache refresh skipped, package manager busy'
+		logger -t gl-fygc-helper "Offline installer cache refresh skipped, $busy"
 	) </dev/null >/dev/null 2>&1 &
 fi
