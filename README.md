@@ -92,8 +92,9 @@ On the Beryl AX, we tested automatic removal after these firmware upgrades with
 
 ### Community success reports
 
-Community members on Discord and Reddit report that FYGC works on **Flint 2, Flint 3,
-Flint 3e, Flint 4, Mango 2, Mudi 7, Slate Plus and Slate 7**.
+Community members on Discord and Reddit report that FYGC works on **Brume 3** (4.9.2),
+**Flint 2, Flint 3, Flint 3e, Flint 4, Mango 2, Mudi 7, Slate Plus, Slate 7** and
+**Spitz AX** (4.8.5).
 
 FYGC collects no telemetry. These results are self-reported and may vary by firmware version.
 
