@@ -269,7 +269,7 @@ If you use mesh or have a linked GoodCloud account, read the [removal guidance](
    If you see **Files for review** instead, leave FYGC installed and follow
    [FYGC-104](docs/troubleshooting.md#fygc-104). Some controls may be unavailable.
 
-After a direct package installation, give FYGC up to two minutes to finish
+After installing through gl-open-repo, LuCI, opkg or apk, give FYGC up to two minutes to finish
 downloading recovery files, then reopen it and check for warnings. You can also
 [check recovery readiness over SSH](docs/offline-registration.md#check-recovery-readiness)
 before upgrading firmware. If the only warning is a missing or outdated offline installer,
@@ -788,8 +788,8 @@ recovery instructions independently before installing another build.
 | Check daily and notify | Daily | An amber dot on the cloud icon or FYGC control signals an available update. Review the release notes, then select **Update FYGC** to install. |
 | Check and install daily | Daily | FYGC verifies and installs the update automatically. It does not reboot the router. |
 
-**Offline recovery in all modes, including Manual.** Starting with v1.0.8, a direct
-package installation can fill a missing recovery cache. Package upgrades can also
+**Offline recovery in all modes, including Manual.** Starting with v1.0.8, installing
+through gl-open-repo, LuCI, opkg or apk can fill a missing recovery cache. Package upgrades can also
 refresh an outdated cache. FYGC makes at most one background attempt per installation
 to fetch the signed manifest, its signature and both the IPK and APK from GitHub
 for the exact version installed. It verifies both packages before saving them.

@@ -87,8 +87,9 @@ The FYGC SSH installer downloads both formats itself and skips this background a
 
 The system log records a short reason when a background refresh fails.
 For example, `partial` means removal is incomplete, `space` means FYGC could
-not confirm enough free space, and `native` or `companion` means it could
-not download or verify that part of the release. A skipped `invalid-cache`
+not confirm enough free space, and `native` means the download or verification
+failed for the manifest, its signature or the router’s package. The reason
+`companion` indicates failure while fetching or verifying the other package. A skipped `invalid-cache`
 means FYGC left an existing cache untouched. The reason `none` means no target
 packages were found, `uninstalling` indicates a pending uninstall and `lock`
 means the worker could not verify its lock. With `unconfirmed`, the files were

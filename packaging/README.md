@@ -220,7 +220,7 @@ to clear the pin before requesting an upgrade by name.
 
 A direct package hook checks once per second. It allows ten busy package-manager
 checks and twenty busy writer-lock checks, with separate budgets. Only a confirmed lock refusal
-before downloading can retry. Other failures log the exit code and stop.
+before downloading can retry. Other `refresh-cache` failures log the exit code and a reason, then stop.
 The internal `refresh-cache` command can fill a missing
 cache (v1.0.8 onward), refresh a verified stale pair or replace an intact older
 pair whose signature no longer verifies. The worker stages and verifies all four
@@ -231,8 +231,8 @@ After an interruption, a later refresh or uninstall can reclaim the private
 staging directory. Unexpected contents prevent cleanup. The SSH installer refuses
 any existing staging path before installation. FYGC budgets 24 KiB for rounding
 and metadata and checks the 1 MiB free-space reserve again after staging.
-The SSH installer and managed updater handle caching
-themselves and skip the background worker.
+The SSH installer and managed updater handle caching themselves. The hook skips
+the worker when it confirms the parent’s lock and writes the installation receipt.
 The worker uses the FYGC writer lock and the same installation and state
 checks as an update. It requests only the installed tag, verifies both
 formats and never changes the update schedule or the last check result.
