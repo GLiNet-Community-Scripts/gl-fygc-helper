@@ -97,6 +97,10 @@ exec "$APK" --root "$OFF" "$@"
             assert not list(Path("/tmp").glob("fygc-update.??????"))
             return r
         other = off / ("usr/lib/opkg/info" if fmt == "apk" else "lib/apk/packages")
+        marker = Path("/tmp/sysupgrade.tar")
+        marker.touch(exist_ok=False)
+        assert "Firmware upgrade pending" in invoke("emmc").stderr
+        marker.unlink()
         other.mkdir(parents=True)
         assert "Cannot determine package manager" in invoke("ambiguous").stderr
         other.rmdir()

@@ -38,6 +38,88 @@ when nginx is running. Check the package manager separately after such a warning
 cannot be verified, preserve any `/usr/bin/gl-fygc-helper.purging` receipt. If the engine is
 gone, request help before reinstalling or attempting manual cleanup.
 
+## Recovery after a firmware change
+
+In v1.0.9, FYGC checks the firmware and live opkg lists before retiring a
+record for `/etc/init.d/rtty` and its startup links. An absent script alone
+is insufficient. FYGC expects the terminal binary and RPC handler to remain.
+FYGC does not fetch a missing script from an older image. A modified startup
+script saved as configuration is different. If the image lacks that script,
+dashboard restoration stops for review. An explicit SSH restore can put the
+saved code and its startup link back. Check the script before restoring.
+Same-version offline registration can proceed during this review with a
+verified cache and sealed record if no required source is missing
+and no recovery file is pending. It
+leaves the journal and review in place. Restoration and updates remain
+blocked on the dashboard.
+
+An interrupted v1.0.6 removal without a sealed record cannot establish
+that the missing rtty startup script was retired. Rollback may fail. To keep
+GoodCloud removed, preview `gl-fygc-helper remove --yes --dry-run` locally.
+Only after a successful preview without refusals, run `gl-fygc-helper remove --yes`
+and check `gl-fygc-helper verify`. Leave the original record in place.
+
+**If the built-in updater is blocked on an older release**, do not uninstall
+FYGC or use the first-install script. Back up your settings locally. If your
+configured feed offers v1.0.9 or later, use the router’s existing package
+manager to upgrade FYGC in place. Stop if it proposes removal, replacement
+of another package or a downgrade. If unsure, [report the issue](../docs/troubleshooting.md)
+first. Verify the installed version with `gl-fygc-helper status` before continuing.
+
+**If an older FYGC version was interrupted**, leave the recovery folder in
+place. Connect locally and back up the router settings. For an interrupted
+removal, preview with `gl-fygc-helper remove --yes --dry-run`. For an interrupted
+restore, preview with `gl-fygc-helper restore --dry-run`. Review the plan and
+stop on any refusal, conflict or incomplete preview. Only repeat the same
+command without `--dry-run` if you want to finish that action. Check status
+afterward. The dashboard does not resume another version’s interrupted work.
+If restoration has started, finish it before removing again. Restored services
+may start on reboot. Check remote access before rebooting.
+
+**If you rebuilt the record after an incomplete restore**, the two original
+startup links may be missing from the new record. No action is needed to keep
+GoodCloud removed. Ordinary restoration follows the saved record. To deliberately
+use the current firmware’s defaults for both services instead, use a local
+connection and back up your settings first.
+
+1. Preview with `gl-fygc-helper restore --firmware-links --dry-run`.
+2. Check for both `S95gl_s2s` and `S99gl-cloud` and a successful exit.
+   Stop on any refusal. Do not create links by hand.
+3. Only if you want GoodCloud restored and both startup links reinstated, run
+   `gl-fygc-helper restore --firmware-links`. Review remote access settings
+   afterward. If interrupted, repeat the preview and retry with the same option.
+
+This option checks the sealed removal record, matching firmware version,
+package ownership, saved configuration and firmware link targets. Neither
+service may already have a recorded startup link. The defaults cannot tell
+you whether either service was disabled before removal. No archived record
+is needed. FYGC records this choice for the duration of the restore.
+Before the choice is saved, a validated temporary file does not authorize
+adding links. Boot can discard it when its complete digest matches. To cancel
+manually, follow [FYGC-103](../docs/troubleshooting.md#fygc-103). After the
+choice is saved, retry with the same option. Do not downgrade during recovery.
+With the unpublished file in place, v1.0.8 can show status but its
+`reapply` refuses the temporary (exit 3). After the rename even `status`
+rejects the saved choice. Do not downgrade in either case.
+
+A short write, including an empty checkpoint, cannot establish which
+operation was interrupted. Boot refuses it. For a clean removal with a
+matching prefix, follow [Pending checkpoint](../docs/troubleshooting.md#pending-checkpoint).
+The explicit cancellation removes only that temporary and syncs the change.
+A different warning may need attention first.
+
+**If the offline installer is missing**, v1.0.9 can run
+`gl-fygc-helper refresh-cache` over SSH for the installed release.
+This contacts GitHub even in Manual mode. The download can expose the installed
+version and public IP address, including the WAN address when a VPN is active.
+Check `gl-fygc-helper status` for `cache ready`. During recovery review this only
+fills an empty cache if package registration is present, the removal is sealed
+and verified and no recovery file is pending.
+It cannot replace a stale cache during review, install an upgrade or clear FYGC-110.
+This preserves the existing pair while the recovery record is in question.
+An older pair cannot register the new version. Postpone firmware upgrades
+until the review is resolved and the cache is ready.
+
 ## Interrupted operations
 
 * If the dashboard fails after an upgrade, use SSH. The early removal hook
@@ -58,6 +140,25 @@ gone, request help before reinstalling or attempting manual cleanup.
   active package and both files against their original builds, preserve the
   earlier disabled file outside the nginx include directory, then rerun the
   guard and check `nginx -t`. Never overwrite an unidentified file.
+* After a Keep Settings upgrade, FYGC checks for a matching retained state in
+  either `/sysupgrade.tgz` or `/tmp/sysupgrade.tar` before tightening a stock
+  0775 `/etc`. It refuses ambiguous archives. Once startup finishes, a verified
+  completed removal can qualify for **Repair permissions and reapply** under
+  [FYGC-120](../docs/troubleshooting.md#fygc-120). This requires confirmation
+  and can disconnect cloud management. Recheck status after repair.
+  If the first startup attempt refuses an archive, look in the system log
+  for `Boot archive guard`. The fixed label identifies the failing check
+  (for example `absent`, `ambiguous`, `member` or `mismatch`). A later retry
+  may still succeed for these archive checks.
+  `Boot archive guard temporary` means a temporary recovery file or switch
+  marker blocked reapplication, even if no upgrade archive was involved.
+  Startup does not retry this refusal. Follow the code shown in the dashboard.
+  An interrupted removal can show FYGC-102. After a recorded removal,
+  a pending recovery file usually shows FYGC-121. Other warnings can take
+  priority, including FYGC-103 for a pending startup-link choice, FYGC-110
+  for a recovery review and FYGC-120 for changed permissions. See
+  [Pending checkpoint](../docs/troubleshooting.md#pending-checkpoint).
+  Never create or edit an upgrade archive to force recovery.
 * If a completed removal or sealed checkpoint recorded 0755 but startup missed the first-boot
   repair, verify your backup and the retained installation before using
   `gl-fygc-helper prepare --recover-0755` locally. This separately authorized
@@ -70,7 +171,10 @@ gone, request help before reinstalling or attempting manual cleanup.
   and run `gl-fygc-helper verify` after removal.
 * If power failed during reapplication and another upgrade reset /etc to
   0775, a leftover switch marker or temporary checkpoint can block both
-  repair paths. Cloud services may be active. Preserve the complete journal
+  repair paths. A single private startup-defaults temporary can pass if
+  its full digest and all remaining bytes match the candidate derived from
+  the verified removal record. It never grants permission to restore links
+  or tighten permissions. Short or altered checkpoints still block repair. Cloud services may be active. Preserve the complete journal
   and the last good backup. Stop further upgrades and request help verifying
   the checkpoint against that backup before recovery. Do not delete markers
   or change permissions to bypass a refusal.
@@ -376,10 +480,13 @@ The startup hook never starts nginx.
 Run `python3 tests/managed-hook.py APK USIGN OPKG` with native tools to test
 APK and IPK upgrade hooks with scripts enabled in networkless namespaces.
 The suite simulates nginx and downloads. All three tool paths are required.
-It builds the previous package from the local v1.0.7 Git tag. For the separate
-install-update suite, set `FYGC_TEST_LEGACY=1.0.7` to test that tagged updater
-or `FYGC_TEST_LEGACY=1.0.6` for the earlier single-key updater. The migration
-suite reads both tagged engines to generate real interrupted journals.
+It builds the previous package from the local v1.0.8 Git tag. For the separate
+install-update suite, set `FYGC_TEST_LEGACY=1.0.8` or `FYGC_TEST_LEGACY=1.0.7`
+or `FYGC_TEST_LEGACY=1.0.6` for the earlier single-key updater. In a separate
+run, set `FYGC_TEST_CACHE_ONLY=1` to test offline cache handling and local
+registration while a saved startup script requires review. The migration
+suite reads tagged engines to generate real interrupted journals. Run
+`tests/rtty-migration.sh` with the same sandbox and shells for the Flint 3 transition.
 It checks both direct hooks with working, promoted and mixed signers. Run `tests/router-lint.sh` on the target to check the lock handoff primitives.
 
 Run `tests/installer.py APK USIGN OPKG` with absolute paths to native tools in

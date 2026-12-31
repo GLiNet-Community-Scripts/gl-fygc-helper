@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Isolated update integration. Run in a networkless bwrap PID namespace.
 Run once normally, once with FYGC_TEST_RESERVE=1 for promotion, and once
-with FYGC_TEST_LEGACY=1.0.6 (or 1) and 1.0.7 for tagged upgrade sources.
+with FYGC_TEST_LEGACY=1.0.6 (or 1) and 1.0.7 or 1.0.8 for tagged upgrade sources.
 FYGC_TEST_SINGLE=1 checks a working-only build. Combine with FYGC_TEST_RESERVE=1
 to check rejection of the same signer when its public files were omitted.
 FYGC_TEST_MIXED=apk or usign switches just that signer to the reserve.
@@ -87,7 +87,7 @@ with TemporaryDirectory(dir=root / "tests/tmp") as temp:
     tag_version = os.environ.get("FYGC_TEST_LEGACY", "")
     if tag_version == "1":
         tag_version = "1.0.6"
-    assert tag_version in ("", "1.0.6", "1.0.7")
+    assert tag_version in ("", "1.0.6", "1.0.7", "1.0.8")
     legacy = tag_version == "1.0.6"
     cache_only = os.environ.get("FYGC_TEST_CACHE_ONLY") == "1"
     single = os.environ.get("FYGC_TEST_SINGLE") == "1"
@@ -120,7 +120,7 @@ with TemporaryDirectory(dir=root / "tests/tmp") as temp:
     run(usign, "-S", "-s", work / "retired", "-m", old_manifest)
     run(usign, "-S", "-s", work / "key", "-m", old_manifest, "-x", work / "trusted-old.sig")
     postinst(out, next(out.glob("*.ipk")), "FYGC_ROOT")
-    postinst(cache_source, next(cache_source.glob("*.ipk")), "FYGC_ROOT", legacy=bool(tag_version))
+    postinst(cache_source, next(cache_source.glob("*.ipk")), "FYGC_ROOT", legacy=tag_version in ("1.0.6", "1.0.7"))
     for kind in ("apk", "ipk"):
         next(cache_source.glob("*." + kind)).rename(cache_source / ("payload." + kind))
     cache_source.chmod(0o700)
@@ -259,7 +259,8 @@ esac ;; esac
     for pm, fmt in (("opkg", "ipk"), ("apk", "apk")):
         other = "apk" if fmt == "ipk" else "ipk"
         for phase, registered in product(("stock", "removed"), (False, True)):
-            if (tag_version or cache_only or single or mixed) and not registered:
+            custom_init = cache_only and phase == "removed" and not registered
+            if (tag_version or cache_only or single or mixed) and not registered and not custom_init:
                 continue
             base = work / (pm + phase + str(registered))
             off = work / ("native-" + base.name)
@@ -305,6 +306,9 @@ esac ;; esac
             (base / "etc/nginx").chmod(0o755)
             (base / "etc/nginx/gl-conf.d").chmod(0o755)
             engine = base / "usr/bin/gl-fygc-helper"
+            if custom_init:
+                with (base / "etc/init.d/rtty").open("a") as f:
+                    f.write("# local startup script\n")
             if phase == "removed":
                 run(*shell, engine, "remove", "--yes", env=env, stdout=subprocess.DEVNULL)
             # Redirect only device boundaries. Start with a Keep Settings orphan.
@@ -326,7 +330,7 @@ esac ;; esac
             script = redirect(script, '"$plugin_engine" verify-package',
                                     'FYGC_ROOT="$OFF" "$OFF$plugin_engine" verify-package')
             script = redirect(script, "exists /sysupgrade.tgz", 'exists "$ROOT/sysupgrade.tgz"', 2)
-            script = engine_log(script, tagged=bool(tag_version))
+            script = engine_log(script, tagged=tag_version in ("1.0.6", "1.0.7"))
             # BusyBox can prefer its built-in date over PATH.
             script = redirect(script, "date +%s", '"$WORK/tools/date" +%s', 3)
             script = redirect(script, "pidof ", '"$WORK/tools/pidof" ', 4)
@@ -335,7 +339,7 @@ esac ;; esac
             call = 'if ! "$verifier" "$next" "$other" companion' if legacy else 'if ! fetch_companion'
             script = redirect(script, call, 'verifier=$OFF/usr/bin/fygc-verify; ' + call)
             if phase == "removed":
-                script = redirect(script, "wc -c <", '"$WORK/tools/padded-wc" -c <', 20 if legacy else 24)
+                script = redirect(script, "wc -c <", '"$WORK/tools/padded-wc" -c <', 20 if legacy else (24 if tag_version else 27))
             engine.write_text(script)
             if registered:
                 db = base / ("usr/lib/opkg/status" if pm == "opkg" else "lib/apk/db/installed")
@@ -380,6 +384,41 @@ esac ;; esac
                     assert source.read_bytes() == path.read_bytes()
                     assert path.stat().st_mode & 0o777 == 0o600
 
+            if custom_init:
+                invoke("cache-release")
+                check_cache(cache_source)
+                (base / "rom/etc/init.d/rtty").unlink()
+                assert "review custom startup" in invoke("status")
+                pending_state = base / "etc/gl-fygc-helper/state.tmp.735"
+                pending_state.write_bytes(b"p")
+                pending_state.chmod(0o600)
+                retained = snapshot(base / "etc")
+                invoke("register-local", rc=4)
+                assert not native_installed() and retained == snapshot(base / "etc")
+                pending_state.unlink()
+                invoke("restore", rc=13)
+                assert "check purge refuse recovery" in invoke("purge", "--dry-run", rc=4)
+                required = base / "rom/usr/sbin/rtty"
+                held = required.with_suffix(".held")
+                required.rename(held)
+                invoke("register-local", rc=4)
+                held.rename(required)
+                assert not native_installed()
+                saved = snapshot(base / "etc")
+                assert invoke("register-local") == "installed 0.3.0\n"
+                assert native_installed() and saved == snapshot(base / "etc")
+                assert "recovery review" in invoke("status")
+                # Mirror registration in the separate engine fixture so a
+                # missing APK registration cannot mask a review failure.
+                db = base / ("lib/apk/db/installed" if pm == "apk" else "usr/lib/opkg/status")
+                with db.open("a") as f:
+                    f.write("\nP:gl-fygc-helper\n" if pm == "apk" else "\nPackage: gl-fygc-helper\nStatus: install user installed\n")
+                assert "registration present" in invoke("status")
+                assert "check purge refuse recovery" in invoke("purge", "--dry-run", rc=4)
+                invoke("update", "--confirm-removed", rc=4)
+                assert saved == snapshot(base / "etc")
+                print(pm, "custom startup registration preserved journal and review", flush=True)
+                continue
             if mixed == "foreign" or (single and mixed == "apk"):
                 if pm != "apk":
                     continue
@@ -443,6 +482,10 @@ esac ;; esac
                 env["CURRENT"] = "1"
                 command = ("update", "--confirm-" + phase)
                 native_before = snapshot(off)
+                marker = base / "tmp/sysupgrade.tar"
+                marker.touch(exist_ok=False)
+                assert invoke("refresh-cache", rc=9) == "cache reason firmware\n"
+                marker.unlink()
                 # First direct install requests only the installed tag, even in Manual.
                 if phase == "stock":
                     cloud = base / "usr/bin/gl-cloud"
@@ -454,6 +497,60 @@ esac ;; esac
                 assert invoke("refresh-cache", rc=4) == "cache reason dashboard\n"
                 dashboard.chmod(0o755)
                 env["CHANNEL"] = "download/v0.3.0"
+                if phase == "removed":
+                    # Missing firmware source blocks restoration and upgrades, but an
+                    # intact sealed journal permits filling an empty same-version cache.
+                    source = base / "rom/etc/init.d/rtty"
+                    journal = base / "etc/gl-fygc-helper"
+                    journal.chmod(0o755)
+                    assert invoke("refresh-cache", rc=3) == "cache reason permissions\n"
+                    journal.chmod(0o700)
+                    # Block repairs even on a clean removal with an empty cache.
+                    pending_state = journal / "state.tmp.735"
+                    pending_state.write_bytes(b"p")
+                    pending_state.chmod(0o600)
+                    retained = snapshot(base / "etc")
+                    assert invoke("refresh-cache", rc=4) == "cache reason recovery\n"
+                    invoke("cache-release", rc=4)
+                    invoke("preferences", "automatic", rc=4)
+                    assert not cache.exists() and retained == snapshot(base / "etc")
+                    pending_state.unlink()
+                    # A sealed duplicate-only review keeps both copies intact.
+                    clean_record = work / (base.name + "-before-duplicate")
+                    shutil.copytree(journal, clean_record)
+                    config = base / "etc/config/mptun"
+                    config.write_bytes((base / "rom/etc/config/mptun").read_bytes() + b"# generated\n")
+                    invoke("reapply")
+                    assert (journal / "saved/etc/config/mptun.fygc-1").is_file()
+                    assert "recovery review" in invoke("status")
+                    preserved = snapshot(journal)
+                    invoke("refresh-cache", requests=4)
+                    check_cache(cache_source)
+                    assert snapshot(journal) == preserved
+                    assert "recovery review" in invoke("status")
+                    shutil.rmtree(cache)
+                    shutil.rmtree(journal)
+                    shutil.move(clean_record, journal)
+                    source.rename(base / "missing-init")
+                    preserved = snapshot(journal)
+                    assert "recovery review" in invoke("status")
+                    invoke(*command, rc=4)
+                    record = journal / "state"
+                    sealed = record.read_bytes()
+                    record.write_bytes(b"".join(row for row in sealed.splitlines(keepends=True)
+                                                if not row.startswith((b"format=", b"sha256="))))
+                    assert invoke("refresh-cache", rc=4) == "cache reason recovery\n"
+                    record.write_bytes(sealed)
+                    invoke("refresh-cache", scenario="no-companion", requests=4, rc=14)
+                    assert not cache.exists()
+                    invoke("refresh-cache", requests=4)
+                    check_cache(cache_source)
+                    check_status("ready")
+                    assert "recovery review" in invoke("status")
+                    invoke(*command, rc=4)
+                    assert snapshot(journal) == preserved and snapshot(off) == native_before
+                    shutil.rmtree(cache)
+                    (base / "missing-init").rename(source)
                 for failure, count in (("corrupt", 3), ("no-companion", 4), ("full", 4)):
                     reason = {"corrupt": "native", "no-companion": "companion", "full": "space"}[failure]
                     assert invoke("refresh-cache", scenario=failure, requests=count, rc=14) == f"cache reason {reason}\n"
@@ -566,6 +663,11 @@ esac ;; esac
                 stale_pair()
                 check_status("stale")
                 stale = snapshot(cache)
+                if phase == "removed":
+                    source.rename(base / "missing-init")
+                    assert invoke("refresh-cache", rc=4) == "cache reason recovery\n"
+                    assert snapshot(cache) == stale
+                    (base / "missing-init").rename(source)
                 env["CHANNEL"] = "download/v0.3.0"
                 del env["CURRENT"]
                 # A newer signed release returned for the tag must never trigger an install.

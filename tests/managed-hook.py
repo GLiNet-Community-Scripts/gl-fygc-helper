@@ -25,10 +25,10 @@ with tempfile.TemporaryDirectory() as temp:
             for src in ("src", "packaging"):
                 shutil.copytree(src, build/src, symlinks=True)
         else:
-            archive = subprocess.check_output(["git", "archive", "v1.0.7", "src", "packaging"])
+            archive = subprocess.check_output(["git", "archive", "v1.0.8", "src", "packaging"])
             with tarfile.open(fileobj=io.BytesIO(archive)) as tag:
                 tag.extractall(build, filter="data")
-            assert 'VERSION="1.0.7"' in (build/"src/scripts/gl-fygc-helper").read_text()
+            assert 'VERSION="1.0.8"' in (build/"src/scripts/gl-fygc-helper").read_text()
             if name == "changed":
                 with (build/"src/nginx/fygc.conf").open("a") as f:
                     f.write("# previous release\n")
@@ -93,7 +93,7 @@ case "$*" in
         [ ! -e /etc/nginx/gl-conf.d/fygc.conf ]; then echo fallback >>/tmp/events; fi
     [ ! -f /tmp/written ] || [ ! -f /tmp/stock-invalid ] || exit 1
     [ ! -f /tmp/invalid ] || [ ! -f /tmp/written ] || [ ! -e /etc/nginx/gl-conf.d/fygc.conf ] ||
-    grep -qxF 'VERSION="1.0.7"' /usr/bin/gl-fygc-helper ;;
+    grep -qxF 'VERSION="1.0.8"' /usr/bin/gl-fygc-helper ;;
 '-s reload') [ ! -f /tmp/fail-reload ] && [ ! -f /tmp/stopped ] ;;
 *) exit 99 ;;
 esac
@@ -219,7 +219,7 @@ if [ "$1" = ipk ]; then
         : >/tmp/use-old
         sh /old/install-gl-fygc-helper.sh
         rm /tmp/use-old
-        grep -qx 'version 1.0.7' /etc/gl-fygc-cache/release
+        grep -qx 'version 1.0.8' /etc/gl-fygc-cache/release
     else
         [ ! -e /etc/gl-fygc-cache ]
     fi
@@ -269,11 +269,11 @@ elif [ "$1" = feed ]; then
         sh /old/install-gl-fygc-helper.sh
         rm /tmp/use-old
         grep -qx gl-fygc-helper /etc/apk/world
-        apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-1.0.7-r1 '
+        apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-1.0.8-r1 '
         # Reproduce the GL Plug-ins command independently of the upgrade.
         apk add --force-overwrite gl-fygc-helper
-        grep -qx 'version 1.0.7' /etc/gl-fygc-cache/release
-        apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-1.0.7-r1 '
+        grep -qx 'version 1.0.8' /etc/gl-fygc-cache/release
+        apk list --installed gl-fygc-helper | grep '^gl-fygc-helper-1.0.8-r1 '
     fi
     : >/tmp/requests
 elif [ "$1" = manual ]; then

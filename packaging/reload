@@ -87,7 +87,7 @@ if [ ! -L "$cache" ] && { [ ! -e "$cache" ] || [ -f "$cache/release.sig" ]; }; t
 			# Only log known reason codes, never arbitrary output.
 			reason=${result#cache reason }
 			case "$reason" in
-			verifier|firmware|cleanup|preferences|repair|package|registration|dashboard|none|uninstalling|lock|unconfirmed|partial|recovery|preflight|staging|pending|native|companion|installation|verification|unsafe-cache|measurement|space|source|publication|transaction)
+			permissions|verifier|firmware|cleanup|preferences|repair|package|registration|dashboard|none|uninstalling|lock|unconfirmed|partial|recovery|preflight|staging|pending|native|companion|installation|verification|unsafe-cache|measurement|space|source|publication|transaction)
 				[ "$result" = "cache reason $reason" ] || reason=unknown ;;
 			*) reason=unknown ;;
 			esac

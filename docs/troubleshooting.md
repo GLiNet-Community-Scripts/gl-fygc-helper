@@ -62,6 +62,48 @@ I still want to remove GoodCloud. What should I do first?”
 
 If the advice conflicts with the dashboard or this guide, pause and [ask the FYGC maintainers][report].
 
+## Restoring startup defaults
+
+If you want GoodCloud to stay removed, cancel the restore. You don't need
+to add startup links. If a command-line restore stopped, see [FYGC-103](#fygc-103).
+
+If the dashboard says both startup links are missing, **Restore GoodCloud**
+puts the files back without setting GoodCloud and Site-to-Site to start at boot.
+FYGC cannot tell whether you previously disabled either service.
+
+To use both firmware defaults instead, cancel and [open a GitHub issue][report].
+Mention the missing startup links and your firmware version. You don't need
+to use SSH or recreate links yourself.
+
+## Pending checkpoint
+
+FYGC found a temporary recovery file. An interrupted change can leave one
+behind. Automatic removal may have stopped, and GoodCloud may be back after
+a firmware upgrade. Leave FYGC installed and postpone further upgrades.
+Do not delete files or change permissions yourself.
+
+While this file is pending, FYGC blocks updates, turning on daily checks,
+offline cache repair and package registration repair. Existing Notify checks
+can still contact GitHub. To switch to Manual, select **Stop daily checks**
+when offered or use `gl-fygc-helper preferences manual` over SSH.
+
+After resolving this warning, select **Check status**. If [FYGC-306](#fygc-306)
+remains on an APK router, registration can retry at the next reboot if the
+offline installer is ready.
+
+If you also see [FYGC-120](#fygc-120), follow that guide first and check
+status again. If another warning appears, GoodCloud files are present again
+or FYGC cannot confirm their status, [ask for help][report]. Include the
+warnings and your firmware versions before and after the upgrade. File
+presence alone does not mean remote access is enabled.
+
+Only continue if FYGC says GoodCloud files appear to be removed and there
+are no other warnings. If you are uncomfortable using SSH, [ask for help][report].
+Otherwise connect locally and preview with `gl-fygc-helper remove --yes --dry-run`. Only if the
+preview says `WOULD discard unpublished checkpoint`, reports a clean verification
+and shows no refusals, run `gl-fygc-helper remove --yes`. Then select **Check status**.
+Otherwise [open a GitHub issue][report] with the warnings you see.
+
 ## FYGC-101
 
 **GoodCloud state needs review**
@@ -86,9 +128,15 @@ Some cloud services may still be installed. Connect directly to the router by Wi
 - **Restore GoodCloud** puts the saved components back and stops automatic removal.
   A separately disabled AstroWarp scan stays disabled.
 
-Review the confirmation before proceeding. If neither option appears, select **Check status**.
+Review the confirmation before proceeding. If a different FYGC version started the
+removal, the dashboard cannot safely offer either button. [Open a GitHub issue][report] and include
+the **Recorded FYGC** version from the dashboard details and your previous firmware version if known. Do not uninstall or move any files.
+
+Otherwise, if neither option appears, select **Check status**.
 If still blocked, [open a GitHub issue][report]. Leave FYGC installed and postpone firmware upgrades
-until recovery finishes.
+until recovery finishes. An unfinished removal from v1.0.6 may lack a verified
+record of the old startup files. If the firmware dropped the remote terminal
+script, you may need help finishing removal before you can restore.
 
 ## FYGC-103
 
@@ -97,8 +145,22 @@ until recovery finishes.
 Some cloud components may still be missing. Connect by Wi-Fi or Ethernet and select **Retry restoration** if
 offered. After restoration, review remote access settings before enabling any services.
 
-If the button is missing, select **Check status**. If restoration remains incomplete, leave FYGC
-installed and [open a GitHub issue][report] before upgrading firmware.
+If a different FYGC version started the restoration, the dashboard cannot safely
+retry it. Leave FYGC installed and [open a GitHub issue][report] with the **Recorded FYGC**
+version from the dashboard details. If no button appears, select **Check status**.
+
+If you chose firmware startup defaults over SSH, stay connected locally.
+
+- **Stopped before saving your choice** and want GoodCloud to stay removed?
+  Follow [Pending checkpoint](#pending-checkpoint).
+- **Want to finish restoring?** Preview with `gl-fygc-helper restore --firmware-links --dry-run`.
+  Only if the preview succeeds and you want both startup links, run
+  `gl-fygc-helper restore --firmware-links`. Once FYGC saves your choice, use
+  that same option to finish. Review remote access afterward.
+
+Do not downgrade during recovery. Even when v1.0.8 can still display status,
+it can refuse automatic removal at boot. It cannot read a saved startup choice.
+If unsure or still blocked, [open a GitHub issue][report] before upgrading firmware.
 
 ## FYGC-104
 
@@ -178,10 +240,26 @@ available. Read the new confirmation. If the choice is unclear, cancel and [open
 
 **Recovery files need review**
 
+If FYGC also mentions an unfinished recovery file, follow [Pending checkpoint](#pending-checkpoint) first.
+
 Some original files may be missing from this firmware, or saved settings may conflict.
 Select **Check status** if available. If this warning remains, leave FYGC installed and
 [open a GitHub issue][report] before restoring, reinstalling or upgrading firmware.
 Do not upload saved settings.
+
+On some firmware upgrades the manufacturer removed the startup script for the remote
+terminal. Starting with v1.0.9, FYGC can recognize this change from the router's package
+lists and firmware files. If FYGC saved a startup script and the new
+firmware lacks it, FYGC blocks dashboard restoration for review. Restoring
+FYGC’s package registration from its local cache does not run that script
+or clear the warning. If you already moved your old recovery folder aside, keep
+it private. Tell us in the issue before you restore GoodCloud. A new removal may have
+missed startup settings from the previous installation. If you already deleted the old
+record, there is no need to recreate it to keep GoodCloud removed. Firmware defaults
+may differ from your old settings. Ask for help before restoring them.
+
+**Update FYGC** may be unavailable during review. See [FYGC-305](#fygc-305) if the
+offline installer is also missing.
 
 ## FYGC-111
 
@@ -278,6 +356,37 @@ FYGC saved a private copy and disabled the AstroWarp scan. GoodCloud removal may
 Connect by Wi-Fi or Ethernet and select **Check status**. If offered, choose **Resume removal** to finish or **Restore GoodCloud**
 to undo the removal. Neither choice reactivates the scan. If removal remains unfinished with no
 recovery options, leave FYGC installed and [open a GitHub issue][report].
+
+## FYGC-120
+
+**Recovery permissions changed**
+
+After a firmware upgrade, the router may have changed who can access FYGC’s recovery
+folders. Automatic removal may have stopped, so GoodCloud may be back.
+
+1. Connect locally by Wi-Fi or Ethernet. Wait for the upgrade to finish and back up
+   your router settings. Do not uninstall FYGC.
+2. If you want GoodCloud removed, select **Repair permissions and reapply** when
+   offered. Read the confirmation before continuing. FYGC makes its recovery folders
+   private, removes group write access from `/etc` if needed and retries removal.
+   This can disconnect cloud management. Restoring GoodCloud later leaves `/etc` at 0755.
+   If APK registration is missing, FYGC can also try once to register the installed
+   version from a verified local installer. This step does not download an update.
+3. Select **Check status** and look for **GoodCloud removed**. Follow any separate
+   installer or registration warning before upgrading firmware again.
+
+If FYGC says the status changed, select **Check status** and review the new prompt.
+If [FYGC-306](#fygc-306) remains, follow its instructions before upgrading.
+If the button is missing or repair fails, [open a GitHub issue][report].
+Include your firmware versions before and after the upgrade. Do not upload your backup.
+
+## FYGC-121
+
+**Recovery file pending**
+
+FYGC found an unfinished recovery file. Follow [Pending checkpoint](#pending-checkpoint)
+before upgrading firmware or trying to restore GoodCloud. If you are unsure whether
+GoodCloud is still removed, [open a GitHub issue][report].
 
 ## FYGC-201
 
@@ -425,12 +534,23 @@ Leave FYGC installed. Wait for help before updating FYGC, reinstalling it or upg
 
 **Offline recovery files need attention**
 
+If FYGC also mentions an unfinished recovery file, follow [Pending checkpoint](#pending-checkpoint) first.
+
 FYGC needs a valid offline installer to restore package registration after a firmware upgrade.
 Postpone the firmware upgrade. If you just installed v1.0.8 or later through LuCI,
 gl-open-repo or a direct package command, wait up to two minutes and reopen FYGC Helper. Even in **Manual only** mode,
 FYGC can make one attempt to download missing recovery files from GitHub.
 If FYGC reports a partial removal, resolve that warning before trying to update.
 If prompted, select **Reload admin page** and reopen FYGC Helper.
+
+If you also see [FYGC-110](#fygc-110), leave GoodCloud removed. Starting with v1.0.9,
+the installer can fill an empty cache during review if FYGC verifies the completed
+removal and package registration. If **Update FYGC** is unavailable and you use SSH,
+run `gl-fygc-helper refresh-cache` once, then `gl-fygc-helper status` and look for
+`cache ready`. This contacts GitHub even in Manual mode and can expose your installed
+version and public IP address. It cannot replace an outdated cache during review. Wait until the review is resolved
+before upgrading firmware because an old installer cannot register the new version. A ready cache does not clear a separate restore warning.
+If either warning persists, [open a GitHub issue][report] before upgrading firmware.
 
 If you also see [FYGC-306](#fygc-306), follow that guidance first, even if **Update FYGC** appears.
 Otherwise, if FYGC says the cache is missing or outdated and offers **Update FYGC**, select it even if

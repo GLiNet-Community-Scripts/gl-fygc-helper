@@ -148,6 +148,13 @@ if [ "$VARIANT" != none ]; then
 		cat >"$D/etc/init.d/$svc" <<'INIT'
 #!/bin/sh
 root=${0%/etc/init.d/*}
+if [ "$1" = stop ] && [ -s "$root/tmp/boot-pipe" ]; then
+	IFS= read -r pipe <"$root/tmp/boot-pipe" || exit 90
+	for fd in /proc/$$/fd/*; do
+		if [ "$(readlink "$fd")" = "$pipe" ]; then : >"$root/tmp/stop-pipe"; fi
+	done
+	: >"$root/tmp/checked-pipe"
+fi
 printf '%s %s\n' "${0##*/}" "$1" >>"$root/tmp/fygc-calls"
 if [ "$1" = stop ]; then rm -f "$root/tmp/procd-${0##*/}"; fi
 if [ "${0##*/}" = gl-cloud ] && [ "$1" = stop ]; then
