@@ -26,7 +26,19 @@ run() {
 	code=0
 	# The two supported shell commands are selected above.
 	# shellcheck disable=SC2086
-	FYGC_ROOT="$root" $shell "$engine" "$@" >"$work/out" 2>"$work/err" || code=$?
+	if [ "${CAPTURE_PIPE:-0}" = 1 ]; then
+		# Record the actual S11 pipe before exec, independent of fd number.
+		# The child shell expands its own pid and arguments.
+		# shellcheck disable=SC2016
+		outcome=$(FYGC_ROOT="$root" $shell -c '
+			pipe=$(readlink /proc/$$/fd/1) || exit 90
+			echo "$pipe" >"$FYGC_ROOT/tmp/boot-pipe" || exit 90
+			exec "$@"
+		' probe $shell "$engine" "$@" 2>"$work/err") || code=$?
+		printf '%s\n' "$outcome" >"$work/out"
+	else
+		FYGC_ROOT="$root" $shell "$engine" "$@" >"$work/out" 2>"$work/err" || code=$?
+	fi
 	check test "$code" = "$want"
 	if grep -qE 'SECRET-CANARY-7731|1700000000|owner-copy-test' "$work/out" "$work/err"; then
 		echo 'config value in engine output' >&2; exit 1
@@ -238,6 +250,39 @@ for pm in opkg apk; do
 	' "$engine" reapply >"$work/out" 2>"$work/err" || rc=$?
 	check test "$rc" = 143
 	archive "$work/mid.tar"
+	# Interrupt the next edit before its unsealed intent replaces the
+	# sealed removing record. A new package member forces an edit.
+	for dir in "$root" "$root/rom"; do
+		echo 'new content' >"$dir/usr/bin/new-cloud-file"
+	done
+	echo '/usr/bin/new-cloud-file' >>"$lists/gl-sdk4-cloud.list"
+	rc=0
+	# shellcheck disable=SC2086,SC2016
+	FYGC_ROOT="$root" $shell -c '
+		mv() {
+			case "$2" in */gl-fygc-helper/state)
+				if grep -qx phase=removing "$1" && ! grep -q ^sha256= "$1"; then exit 73; fi ;;
+			esac
+			command mv "$@"
+		}
+		. "$0"
+	' "$engine" reapply >"$work/out" 2>"$work/err" || rc=$?
+	check test "$rc" = 73
+	check grep -q ^sha256= "$root/$state/state"
+	unchanged 3 reapply
+	check grep -qx 'archive guard temporary' "$work/out"
+	FYGC_CORE_ONLY=1 unchanged 0 status
+	check grep -qx 'fygc removing' "$work/out"
+	check grep -qx 'state partial' "$work/out"
+	resume=$(sed -n 's/^can resume-removal //p' "$work/out")
+	check test "${#resume}" = 64
+	check grep -q '^can rollback-removal ' "$work/out"
+	FYGC_CORE_ONLY=1 FYGC_REVIEW="$resume" run 0 resume-removal
+	check test -z "${FYGC_REVIEW:-}${FYGC_CORE_ONLY:-}"
+	check grep -qx 'verify clean' "$work/out"
+	set -- "$root/$state"/state.tmp.*
+	check test ! -e "$1"
+	unchanged 0 verify
 	for way in boot cli; do
 		label="$pm sealed checkpoint $way"
 		fixture "mid-$way" stock
@@ -282,6 +327,14 @@ for pm in opkg apk; do
 	# Simulate the next engine without relying on a source version bump. A complete
 	# sealed checkpoint from a released writer may be discarded at boot. A partial
 	# checkpoint, a restore intent or an unknown writer must not pass that gate.
+	# begin_edit writes the fields without a seal before changing the journal.
+	temp=$st/state.tmp.123
+	sed '/^format=/d; /^sha256=/d; s/^phase=.*/phase=removing/' "$st/state" >"$temp"
+	chmod 600 "$temp"
+	unchanged 3 reapply
+	FYGC_CORE_ONLY=1 unchanged 0 status
+	check grep -qx 'checkpoint pending' "$work/out"
+	rm "$temp"
 	current=$engine
 	sed 's/^VERSION="[0-9.]*"$/VERSION="9.8.7"/' "$current" >"$work/candidate"
 	engine=$work/candidate
@@ -306,6 +359,9 @@ for pm in opkg apk; do
 				cp "$temp" "$work/complete"
 				sed -i '$d' "$temp"
 				unchanged 3 reapply
+				check grep -qx 'archive guard temporary' "$work/out"
+				FYGC_CORE_ONLY=1 unchanged 0 status
+				check grep -qx 'checkpoint pending' "$work/out"
 				cp "$work/complete" "$temp"
 				run 0 reapply
 				check test ! -e "$temp"
@@ -449,11 +505,28 @@ for pm in opkg apk; do
 		if [ "$replacement" = same ]; then
 			echo '{"gl-cloud":{"instances":{"instance1":{"running":true,"command":["eco","owner-copy-test"]}}}}' >"$root/tmp/procd-gl-cloud"
 		fi
-		run 0 reapply
+		# As at S11, stdout is the pipe used for command substitution.
+		CAPTURE_PIPE=1 run 0 reapply
 		check grep -qxF reapplied "$work/out"
 		if [ "$replacement" = same ]; then
 			printf 'gl-cloud stop\n' >"$work/expected-calls"
 			check cmp -s "$work/expected-calls" "$root/tmp/fygc-calls"
+			check grep -q '^pipe:' "$root/tmp/boot-pipe"
+			check test -e "$root/tmp/checked-pipe"
+			check test ! -e "$root/tmp/stop-pipe"
+			# Positive control. Only fd 7 carries the pipe to the same stop stub.
+			control=$work/control-$pm
+			mkdir -p "$control/etc/init.d" "$control/tmp"
+			cp "$root/rom/etc/init.d/gl-cloud" "$control/etc/init.d/gl-cloud"
+			# shellcheck disable=SC2016
+			probe=$(sh -c '
+				pipe=$(readlink /proc/$$/fd/1) || exit 90
+				echo "$pipe" >"$1/tmp/boot-pipe"
+				exec "$1/etc/init.d/gl-cloud" stop 7>&1 >/dev/null
+			' probe "$control")
+			check test -z "$probe"
+			check grep -q '^pipe:' "$control/tmp/boot-pipe"
+			check test -e "$control/tmp/stop-pipe"
 		else
 			check test ! -e "$root/tmp/fygc-calls"
 		fi
@@ -508,6 +581,7 @@ for pm in opkg apk; do
 	gzip -c "$work/no-parent.tar" >"$root/sysupgrade.tgz"
 	chmod 775 "$root/etc" "$root/rom/etc"
 	unchanged 6 reapply
+	check grep -qx "archive guard prior-mode" "$work/out"
 
 	for scenario in removing restoring missing-state bad-state missing-man missing-modes missing-copy \
 		bad-man partial-line lost-entry lost-mode edited-mode truncated-backup edited-backup altered-scope \
@@ -747,6 +821,14 @@ twice|repair-transient|repeat)
 	elif [ ! -e "$RECORD/second" ]; then : >"$RECORD/second"; exit 7
 	elif [ "$OUTCOME" = repeat ] && [ ! -s "$RECORD/sleeps" ]; then exit 7; fi
 	printf 'reapplied\n' ;;
+archive-temporary) echo 'archive guard temporary'; exit 3 ;;
+archive-private) echo 'archive guard private-data'; exit 3 ;;
+archive-chmod|archive-retry|archive-invalid)
+	if [ ! -s "$RECORD/sleeps" ]; then
+		if [ "$OUTCOME" = archive-chmod ]; then echo "archive guard chmod"; elif [ "$OUTCOME" = archive-retry ]; then echo 'archive guard member'; else echo 'archive guard private-data'; fi
+		exit 6
+	fi
+	echo reapplied; exit 0 ;;
 transient|invalid|interrupted|timeout)
 	if [ ! -s "$RECORD/sleeps" ]; then exit 6; fi
 	case "$OUTCOME" in
@@ -795,7 +877,7 @@ hook repaired boot
 check test "$(wc -l <"$work/calls")" -eq 2
 check test "$(cat "$work/log")" = '-t gl-fygc-helper Removal reapplied'
 check test ! -e "$work/sleeps"
-for scenario in busy busy-timeout confirmation refused runtime runtime-refusal runtime-timeout twice repair-transient repeat transient invalid interrupted timeout; do
+for scenario in archive-temporary archive-private archive-chmod archive-retry archive-invalid busy busy-timeout confirmation refused runtime runtime-refusal runtime-timeout twice repair-transient repeat transient invalid interrupted timeout; do
 	rm -f "$work/first" "$work/second"
 	label="hook $scenario"
 	: >"$work/calls"
@@ -805,10 +887,15 @@ for scenario in busy busy-timeout confirmation refused runtime runtime-refusal r
 	hook "$scenario" boot
 	attempts=2; pauses=1; message='Removal check failed'
 	case "$scenario" in
-	refused) attempts=1; pauses=0 ;;
+	archive-temporary) attempts=1; pauses=0; message='Boot archive guard temporary' ;;
+	archive-private|refused) attempts=1; pauses=0 ;;
 	busy-timeout) attempts=46; pauses=45; message='Removal lock still busy' ;;
 	confirmation) attempts=1; pauses=0; message='Removal paused for cloud binding. Review gl-fygc-helper remove --yes --dry-run' ;;
-	busy|runtime) message='Removal reapplied' ;;
+	archive-chmod) message='Boot archive guard chmod
+-t gl-fygc-helper Removal reapplied' ;;
+	archive-retry) message='Boot archive guard member
+-t gl-fygc-helper Removal reapplied' ;;
+	archive-invalid|busy|runtime) message='Removal reapplied' ;;
 	runtime-refusal) message='Removal check failed' ;;
 	runtime-timeout) attempts=46; pauses=45; message='Removal service query failed' ;;
 	twice) attempts=3; pauses=0; message='Removal reapplied' ;;

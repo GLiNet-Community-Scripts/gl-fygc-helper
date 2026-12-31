@@ -135,6 +135,11 @@ for pm in opkg apk; do
 	unchanged 0 status
 	offer resume-removal >/dev/null || fail mesh-resume
 	cp -p "$state/state" "$work/prev"
+	sed -i 's/^engine=.*/engine=1.0.6/' "$state/state"
+	unchanged 0 status
+	grep -qx 'interrupted engine 1.0.6' "$work/out" || fail engine-mismatch
+	blocked resume-removal
+	cp -p "$work/prev" "$state/state"
 	sed -i 's/^firmware=.*/firmware=9.9.8/' "$state/state"
 	blocked resume-removal
 	cp -p "$work/prev" "$state/state"

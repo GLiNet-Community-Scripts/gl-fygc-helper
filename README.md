@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.8"><img src="docs/images/badge-release.svg" alt="Release v1.0.8"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.9"><img src="docs/images/badge-release.svg" alt="Release v1.0.9"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -207,14 +207,14 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.0.8 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.8/gl-fygc-helper_1.0.8-1_all.ipk) to your computer.
-2. In the download folder, run `Get-FileHash .\gl-fygc-helper_1.0.8-1_all.ipk` in Windows
-   PowerShell or `shasum -a 256 gl-fygc-helper_1.0.8-1_all.ipk` in macOS Terminal.
-   On Linux, use `sha256sum gl-fygc-helper_1.0.8-1_all.ipk`. Compare the result with the value below,
+1. [Download the v1.0.9 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.9/gl-fygc-helper_1.0.9-1_all.ipk) to your computer.
+2. In the download folder, run `Get-FileHash .\gl-fygc-helper_1.0.9-1_all.ipk` in Windows
+   PowerShell or `shasum -a 256 gl-fygc-helper_1.0.9-1_all.ipk` in macOS Terminal.
+   On Linux, use `sha256sum gl-fygc-helper_1.0.9-1_all.ipk`. Compare the result with the value below,
    ignoring capitalization. **Stop if the checksum differs.**
 
    ```text
-   98b1e8026db415e4a133ed4c490f74d484078eefce39004bbd91531100341e62
+   95012dc203de5a0cb0f6216be7853a4fd786240af09b9ff8ca52ae88288bbb8c
    ```
 
 3. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
@@ -222,7 +222,7 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 #### Install through LuCI (OP25 routers, APK)
 
 1. Download the [RemoteToHome APK public key](https://remotetohome.io/keys/rth-plugin-apk-2026.pub.pem) and the
-   [v1.0.8 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.8/gl-fygc-helper-1.0.8-r1.apk).
+   [v1.0.9 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.9/gl-fygc-helper-1.0.9-r1.apk).
    If your browser displays the key, save the PEM file or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -246,8 +246,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.8/install-gl-fygc-helper.sh -o "$f" &&
-  echo "3631936ebd12a82033173408de79629bd5bd51b526dde9b8bfa7480c487d89c9  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.9/install-gl-fygc-helper.sh -o "$f" &&
+  echo "66613485bd8014a4d6edf634a6c0ba8ed17d2938978299dc6feb8722d2261131  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -700,6 +700,12 @@ If the restore preview marks a file as `retired`, FYGC leaves the obsolete file 
 Switching firmware branches can also change package managers. Review
 [registration recovery](docs/offline-registration.md) before relying on Keep Settings.
 
+If GoodCloud returns after a **Keep Settings** upgrade, leave FYGC installed
+and open the dashboard from a local connection. Back up your settings first.
+If you see [FYGC-120](docs/troubleshooting.md#fygc-120), select **Repair permissions
+and reapply** when offered. If FYGC reports an [unfinished recovery file](docs/troubleshooting.md#pending-checkpoint),
+resolve that warning before trying to update or repair the offline installer.
+
 After Keep Settings, FYGC can use its [signed offline cache](docs/offline-registration.md)
 to register the same version with the new package manager. Registration can
 succeed while two saved configurations still need review. It leaves both
@@ -711,6 +717,9 @@ dashboard changes until you verify the installation.
 If FYGC reports missing files or conflicting saved settings after an upgrade, the dashboard
 withholds Restore. Leave FYGC installed. If you use SSH, inspect `gl-fygc-helper restore --dry-run`.
 Running the command without `--dry-run` can restore only part of the installation.
+If FYGC says the GoodCloud and Site-to-Site startup links are missing,
+[review your startup options](docs/troubleshooting.md#restoring-startup-defaults)
+before restoring.
 
 If the preview reports `additional-copy`, FYGC saved more than one version of a
 configuration. Back up `/etc/gl-fygc-helper/` privately before proceeding. To restore

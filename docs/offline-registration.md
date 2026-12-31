@@ -77,6 +77,10 @@ one background download attempt in **every mode, including Manual**.
 
 Once the package manager finishes, FYGC checks registration and installation integrity.
 It requires a verified stock or FYGC-removed state. Partial removal blocks the download.
+Starting with v1.0.9, FYGC can fill a missing cache during a recovery review
+if it verifies the completed removal and package registration. It cannot replace
+a stale cache during review. A [pending recovery file](troubleshooting.md#pending-checkpoint)
+blocks both cache repair and registration repair.
 It requests the manifest, signature, IPK and APK from the installed version’s GitHub tag.
 GitHub and its download providers can see the version and public source IP. The worker
 verifies both packages before saving them. It never installs software, changes the
@@ -160,7 +164,7 @@ can separately contact GitHub after startup.
 
 The new firmware can generate a second configuration while FYGC retains the
 original. For a completed removal with a verified journal, offline registration
-can proceed if all recovery sources are accounted for. FYGC checks the full
+can proceed if all recovery sources are accounted for and no recovery file is pending. FYGC checks the full
 archive, including the duplicate files, modes and hashes. The cache must still
 match the installed version. This exception applies only when native
 registration is absent. It does not authorize a remote update or deletion.

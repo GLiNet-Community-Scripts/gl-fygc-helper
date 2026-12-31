@@ -202,8 +202,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check = redirect(check, "export PATH=/usr/sbin:", f"export PATH={work}:", 4)
     check = redirect(check, "exec 9</etc", f"exec 9<{lock}")
     check = redirect(check, "/sysupgrade.tgz", str(work / "sysupgrade.tgz"), 7)
+    check = redirect(check, "/tmp/sysupgrade.tar", str(work / "sysupgrade.tar"), 7)
     for path, name in (("/usr/lib/opkg/info", "opkg"), ("/lib/apk/packages", "apk")):
-        check = redirect(check, path, str(work / name), 16 if name == "opkg" else 15)
+        check = redirect(check, path, str(work / name), 19 if name == "opkg" else 15)
     cli.write_text(check)
     curl = work / "curl"
     curl.write_text("""#!/bin/sh
@@ -250,10 +251,10 @@ esac
         run("ok", 0, 2)
         run("fail", 3, 1)
         run("oversize", 3, 1)
-        marker = work / "sysupgrade.tgz"
-        marker.touch()
-        run("ok", 3, 0)
-        marker.unlink()
+        for marker in (work / "sysupgrade.tgz", work / "sysupgrade.tar"):
+            marker.touch()
+            run("ok", 3, 0)
+            marker.unlink()
         directory.rmdir()
     directory.mkdir()
     script.write_bytes(verifier + b"\n")

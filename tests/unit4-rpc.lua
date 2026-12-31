@@ -43,8 +43,15 @@ local function expect(method, args, desired, ...)
         check(k == "ok" or k == key or
             (k == "control" and method == "remove" and desired == "refused" and
                 (result[k]=="goodpas" or result[k]=="s2s" or result[k]=="hwswitch")) or
+            (k == "checkpoint_files" and result.checkpoint_pending and (result[k]=="present" or result[k]=="removed")) or
+            (k == "checkpoint_pending" and success and result[k] == true) or
+            (k == "custom_init" and result.recovery_review and result[k] == true) or
             (k == "mesh" and success and result[k] == true) or
             (k == "device" and success and type(result.device) == "table") or
+            (k == "recorded_engine" and result.interrupted and result[k] == "1.0.6") or
+            ((k == "firmware_links" or k == "pending_links") and result.interrupted == "restoring" and result[k] == true) or
+            (k == "startup_defaults" and desired=="removed" and result[k]==true) or
+            (k == "permissions" and desired == "partial" and result[k] == true) or
             (k == "interrupted" and desired == "partial" and (result[k]=="removing" or result[k]=="restoring")) or
             (k == "actions" and success and type(result.actions) == "table") or
             (k == "recovered" and method == "recover" and success) or
@@ -346,6 +353,11 @@ local manual = {confirm="manual"}
 local opted_out = reviewing("manual")
 for _, mode in ipairs({"notify", "automatic"}) do
     local active = reviewing(mode)
+    local pending = "checkpoint pending\n" .. keyed
+    local _,_,_,paused = expect("preferences", manual, "removed", reviewing(mode,pending), clean,
+        step("preferences manual"), reviewing("manual",pending), clean)
+    check(paused.checkpoint_pending and paused.mode=="manual" and not paused.updatable,"checkpoint opt-out")
+    expect("preferences", notify, "recovery_review", reviewing(mode,pending), clean)
     _, _, _, info = expect("status", {}, "removed", active, clean)
     check(info.mode == mode and info.installed == "0.3.0" and not info.updatable, "opt-out missing")
     _, _, _, info = expect("preferences", manual, "removed", active, clean,
@@ -512,6 +524,8 @@ local _, _, needs_review = expect("status", {}, "removed", review, clean)
 check(needs_review == true, "migration warning missing")
 expect("restore", restore, "recovery_review", review, clean)
 expect("restore", restore, "recovery_review", removed, clean, step("restore", "", 13))
+expect("restore", restore, "checkpoint", removed, clean, step("restore", "check checkpoint pending\n", 13))
+expect("restore", restore, "recovery_review", removed, clean, step("restore", "check checkpoint pending\nextra\n", 13))
 expect("status", {}, "failed", step("status", "fygc none\nrecovery review\nstate stock\n"))
 expect("status", {}, "failed", step("status", "fygc removed\nrecovery review\nrecovery review\nstate removed\n"))
 expect("status", {}, "verify_failed", removed, step("verify", "verify clean\n", 1))
@@ -569,6 +583,9 @@ do
     local needed = step("status","fygc removed\narchive required\nstate removed\n")
     local kept = step("status","fygc none\narchive present\nstate stock\n")
     local consent = {confirm="restore_archive"}
+    local pending = step("status","fygc removed\narchive required\ncheckpoint pending\nstate removed\n")
+    expect("restore", consent, "wrong_state", pending, clean)
+    expect("restore", restore, "wrong_state", pending, clean)
     expect("restore", restore, "wrong_state", needed, clean)
     expect("restore", consent, "wrong_state", removed, clean)
     _, _, _, result = expect("restore", consent, "stock", needed, clean, step("restore"), kept)
@@ -663,6 +680,84 @@ do
         return step("status", "fygc " .. phase .. "\ncan " .. name .. " " .. token .. "\n" ..
             (extra or "") .. "state partial\n")
     end
+    local name = "repair-permissions"
+    local perm = step("status","permission recovery "..token.."\n")
+    local unsafe = step("status","permission recovery unavailable\n")
+    expect("status", {}, "partial", perm)
+    local header="gl-fygc-helper 1.0.9\nmodel GL-BE14000\nfirmware 4.11.0\n"
+    local _,_,_,diag=expect("status", {}, "partial",step("status",header.."permission recovery unavailable\n"))
+    check(diag.device.model=="GL-BE14000" and diag.device.helper=="1.0.9" and diag.device.firmware=="4.11.0","permission diagnostics")
+    expect("status", {}, "failed",step("status",header.."unexpected\npermission recovery "..token.."\n"))
+    expect("recover",request(name),"wrong_state",perm,step(name,"",22))
+    local _,_,_,notice=expect("status",{},"removed",step("status","fygc removed\nstartup defaults available\nstate removed\n"),clean)
+    check(notice.startup_defaults,"missing startup notice")
+    expect("status",{},"failed",step("status","fygc none\nstartup defaults available\nstate stock\n"))
+    local function registration(pm, cache, reg, extra, warning)
+        return step("status","fygc removed\n"..(extra or "")..keyed.."package-manager "..pm..
+            "\nregistration "..reg.."\ncache "..cache.."\nupdates manual 0.3.0 - "..(warning or "- - -").."\nstate removed\n")
+    end
+    local custom = "recovery review\nreview custom startup\n"
+    local lost = registration("apk","ready","absent",custom)
+    local restored = registration("apk","ready","present",custom)
+    local _,_,_,reviewed=expect("recover",request(name),"removed",perm,step(name),lost,clean,step("register-local"),restored,clean)
+    check(reviewed.custom_init and reviewed.recovery_review and not reviewed.updatable,"registration cleared review")
+    expect("status",{},"failed",registration("apk","ready","absent","review custom startup\n"))
+    expect("recover",request(name),"refused",perm,step(name,"",4))
+    local missing_apk=registration("apk","ready","absent")
+    local present=registration("apk","ready","present")
+    local _,_,_,repaired=expect("recover",request(name),"removed",perm,step(name),missing_apk,clean,step("register-local"),present,clean)
+    check(repaired.registration=="present","registration not checked")
+    local _,_,_,failed=expect("recover",request(name),"removed",perm,step(name),missing_apk,clean,step("register-local","",14),missing_apk,clean)
+    check(failed.registration_required,"lost registration warning")
+    expect("recover",request(name),"verify_failed",perm,step(name),missing_apk,clean,step("register-local"),stock)
+    local busy = step("status","",9)
+    expect("recover",request(name),"verify_failed",perm,step(name),busy)
+    expect("recover",request(name),"verify_failed",perm,step(name),missing_apk,clean,step("register-local"),busy)
+    expect("recover",request(name),"removed",perm,step(name),missing_apk,clean,step("register-local","",9),present,clean)
+    for _,skip in ipairs({registration("apk","ready","absent",custom.."checkpoint pending\n"),
+        registration("apk","ready","absent","recovery review\n"),
+        registration("apk","ready","absent","","repair repair 1800000000"),present,registration("opkg","ready","absent"),registration("apk","stale","absent"),registration("apk","missing","absent")}) do
+        expect("recover",request(name),"removed",perm,step(name),skip,clean)
+    end
+    expect("status", {}, "failed", step("status","permission recovery invalid\n"))
+    expect("recover",request(name),"wrong_state",unsafe)
+    expect("recover",request(name),"wrong_state",stock)
+    expect("recover",request(name),"removed",perm,step(name),removed,clean)
+    expect("recover",request(name),"verify_failed",perm,step(name),stock)
+    expect("status", {}, "failed",step("status","fygc removing\ninterrupted engine 01.1.2\nstate partial\n"))
+    local checkpoint = "checkpoint pending\n"
+    for _,prefix in ipairs({"",header}) do
+        local _,_,_,diag=expect("status",{},"partial",step("status",prefix..checkpoint.."permission recovery unavailable\n"))
+        check(diag.checkpoint_pending and diag.permissions and not diag.actions,"checkpoint hidden by permissions")
+        expect("status",{},"failed",step("status",prefix..checkpoint..checkpoint.."permission recovery unavailable\n"))
+    end
+    local _,_,_,stock_pending=expect("status",{},"partial",step("status","fygc removed\n"..checkpoint.."state stock\n"))
+    local _,_,_,ready = expect("status",{},"partial",step("status",header..checkpoint.."permission recovery "..token.."\n"))
+    check(ready.permissions and ready.checkpoint_pending and ready.actions[name]==token,"repair hidden by pending checkpoint")
+    local absent = "fygc removed\ncheckpoint pending removed\nstate "
+    local _,_,_,files = expect("status",{},"partial",step("status",absent.."partial\n"))
+    check(files.checkpoint_files=="removed" and not files.actions,"checkpoint file status")
+    expect("status",{},"failed",step("status",absent.."stock\n"))
+    expect("status",{},"failed",step("status","unrecognized /etc/init.d/mptun unavailable\n"..absent.."partial\n"))
+    check(stock_pending.checkpoint_files=="present" and stock_pending.checkpoint_pending and not stock_pending.actions,"stock hid pending checkpoint")
+    local _,_,_,mixed=expect("status",{},"removed",registration("apk","ready","present","recovery review\n"..checkpoint),clean)
+    check(mixed.checkpoint_pending and mixed.recovery_review,"lost mixed warning")
+    expect("status",{},"partial",step("status","fygc removed\n"..checkpoint.."state partial\n"))
+    expect("status",{},"failed",step("status","fygc none\n"..checkpoint.."state stock\n"))
+    local defaults = "interrupted firmware links\n"
+    local _,_,_,pending = expect("status", {}, "partial",step("status","fygc removed\n"..defaults.."state partial\n"))
+    check(pending.pending_links and pending.interrupted=="restoring" and not pending.actions,"unsafe pending choice")
+    expect("status", {}, "failed",step("status","fygc removed\n"..defaults.."state removed\n"))
+    expect("status", {}, "partial",step("status","fygc restoring\n"..defaults.."state partial\n"))
+    expect("status", {}, "failed",interrupted("retry-restore","restoring",defaults))
+    local changed = "interrupted engine 1.0.6\n"
+    for _, phase in ipairs({"removing","restoring"}) do
+        local _,_,_,info = expect("status", {}, "partial", step("status",
+            "fygc " .. phase .. "\n" .. changed .. "state partial\n"))
+        check(info.recorded_engine=="1.0.6" and not info.actions, "cross-version recovery offered")
+    end
+    expect("status", {}, "failed", interrupted("resume-removal","removing",changed))
+    expect("status", {}, "failed", step("status", "fygc removed\n" .. changed .. "state removed\n"))
     for name, phase in pairs({["resume-removal"]="removing", ["rollback-removal"]="removing",
                                ["retry-restore"]="restoring"}) do
         local before = interrupted(name,phase)

@@ -119,6 +119,136 @@ for pm in opkg apk; do
 	unchanged 0 verify
 	# Keep files only. Parent directory metadata is recreated by the new image.
 	(cd "$root" && find "$state" -type f -print | tar -czf "$work/keep.tgz" -T -)
+	# GL eMMC restores an uncompressed tar in sticky /tmp. Model an
+	# interrupted upgrade with the same payload and restored parent modes.
+	# Files can return while the removal receipt and a truncated next
+	# checkpoint survive. No failed boot check may mutate this fixture.
+	fixture checkpoints ddns-on
+	(cd "$root" && tar -xzf "$work/keep.tgz")
+	cp "$work/keep.tgz" "$root/sysupgrade.tgz"
+	chmod 600 "$root/sysupgrade.tgz"
+	temp=$root/$state/state.tmp.987
+	for size in 0 1 80; do
+		head -c "$size" "$root/$state/state" >"$temp"
+		chmod 600 "$temp"
+		for parent in 775 755; do
+			chmod "$parent" "$root/etc"
+			chmod 755 "$root/$state" "$root/$state/saved"
+			unchanged 3 reapply
+			check grep -qx 'archive guard temporary' "$work/out"
+			FYGC_CORE_ONLY=1 unchanged 0 status
+			check grep -qx 'checkpoint pending' "$work/out"
+			check grep -qx 'permission recovery unavailable' "$work/out"
+		done
+		chmod 700 "$root/$state" "$root/$state/saved"
+		FYGC_CORE_ONLY=1 unchanged 0 status
+		check grep -qx 'state stock' "$work/out"
+		check grep -qx 'checkpoint pending' "$work/out"
+	done
+	for variant in plain manual late loose missing root-mode rom-mode journal stat unreadable chmod second unsafe both altered mismatch duplicate linked writable; do
+		fixture "emmc-$variant" ddns-on
+		(cd "$root" && tar -xzf "$work/keep.tgz")
+		chmod 1777 "$root/tmp"
+		plain=$root/tmp/sysupgrade.tar
+		gzip -dc "$work/keep.tgz" >"$plain"
+		case "$variant" in
+		manual|late|loose|missing)
+			rm "$plain"
+			unchanged 6 reapply
+			check grep -qx "archive guard absent" "$work/out"
+			[ "$variant" != loose ] || chmod 755 "$root/etc"
+			FYGC_CORE_ONLY=1 unchanged 0 status
+			check grep -qxE 'gl-fygc-helper [0-9]+\.[0-9]+\.[0-9]+' "$work/out"
+			token=$(sed -n 's/^permission recovery //p' "$work/out")
+			check test "${#token}" = 64
+			FYGC_CORE_ONLY=1 FYGC_REVIEW=$(printf '%064d' 0) unchanged 22 repair-permissions
+			FYGC_REVIEW=$token unchanged 2 repair-permissions
+			if [ "$variant" = manual ]; then
+				chmod 755 "$root/etc"
+				FYGC_CORE_ONLY=1 FYGC_REVIEW=$token unchanged 22 repair-permissions
+				chmod 775 "$root/etc"
+			fi
+			if [ "$variant" = missing ]; then
+				echo x >>"$root/$state/saved/etc/config/gl-cloud"
+				FYGC_CORE_ONLY=1 unchanged 0 status
+				check grep -qx 'permission recovery unavailable' "$work/out"
+				FYGC_CORE_ONLY=1 FYGC_REVIEW=$token unchanged 22 repair-permissions
+				continue
+			fi
+			if [ "$variant" = late ]; then
+				# Simulate an upgrade starting immediately after tightening /etc.
+				# shellcheck disable=SC2016
+				{ echo 'chmod() { command chmod "$@" || return 1; if [ "$1" = g-w ]; then touch "$FYGC_ROOT/tmp/late"; fi; }'; sed '/^update_idle() {/a [ ! -e "$ROOT/tmp/late" ] || return 1' "$engine"; } >"$work/marker"
+				original=$engine; engine=$work/marker
+				FYGC_CORE_ONLY=1 FYGC_REVIEW=$token run 4 repair-permissions
+				check test "$(stat -c %a "$root/etc")" = 755
+				check test "$(stat -c %a "$root/$state")" = 755
+				rm "$root/tmp/late"
+				engine=$original
+				continue
+			fi
+			FYGC_CORE_ONLY=1 FYGC_REVIEW=$token run 0 repair-permissions
+			unchanged 0 verify
+			check test "$(stat -c %a "$root/etc")" = 755
+			for dir in "$state" "$state/saved"; do check test "$(stat -c %a "$root/$dir")" = 700; done
+			FYGC_CORE_ONLY=1 FYGC_REVIEW=$token unchanged 22 repair-permissions
+			continue ;;
+		plain)
+			FYGC_CORE_ONLY=1 unchanged 0 status
+			check grep -qx 'permission recovery unavailable' "$work/out"
+			# Use the BusyBox tar applet as well as the host implementation.
+			old_path=$PATH
+			if [ "$shell" = 'busybox sh' ]; then
+				mkdir "$work/$pm-tools"
+				ln -s "$(command -v busybox)" "$work/$pm-tools/tar"
+				PATH=$work/$pm-tools:$PATH
+			fi
+			mode_only 7 reapply
+			PATH=$old_path
+			run 0 reapply
+			unchanged 0 verify
+			continue ;;
+		root-mode) chmod 750 "$root" ;;
+		rom-mode) chmod 755 "$root/rom/etc" ;;
+		unreadable) echo truncated >"$plain" ;;
+		journal|stat|chmod|second)
+			original=$engine
+			# Fail inside the guard, after ordinary validation succeeds.
+			# shellcheck disable=SC2016
+			case "$variant" in
+			journal) sed '/^first_boot_archive() (/a single_file() { return 1; }' "$original" ;;
+			stat) echo 'ls() { case "$2" in */sysupgrade.tar) return 1;; esac; command ls "$@"; }'; cat "$original" ;;
+			chmod) echo 'chmod() { return 1; }'; cat "$original" ;;
+			second) sed '/^repair_boot_parent() {/a exact_dir() { return 1; }' "$original" ;;
+			esac >"$work/fault"
+			engine=$work/fault
+			unchanged 6 reapply
+			reason=$variant
+			if [ "$variant" = second ]; then reason='root-mode'; fi
+			check grep -qx "archive guard $reason" "$work/out"
+			engine=$original
+			continue ;;
+		unsafe) chmod 777 "$root/tmp" ;;
+		both) cp "$work/keep.tgz" "$root/sysupgrade.tgz" ;;
+		altered) tar -cf "$plain" -C "$root" "$state/manifest" ;;
+		mismatch)
+			mkdir -p "$work/$pm-wrong/$state"
+			sed 's/^engine=.*/engine=9.9.9/' "$root/$state/state" >"$work/$pm-wrong/$state/state"
+			tar -cf "$plain" -C "$work/$pm-wrong" "$state/state" ;;
+		duplicate) tar -cf "$plain" -C "$root" "$state/state" "$state/state" ;;
+		linked) mv "$plain" "$root/other"; ln -s "$root/other" "$plain" ;;
+		writable) chmod 666 "$plain" ;;
+		esac
+		unchanged 6 reapply
+		case "$variant" in
+		root-mode|rom-mode|unreadable) reason=$variant ;;
+		unsafe) reason=tmp-mode ;; both) reason=ambiguous ;; altered|duplicate) reason=member ;;
+		mismatch) reason=mismatch ;; linked) reason='file' ;; writable) reason=metadata ;;
+		esac
+		check grep -qx "archive guard $reason" "$work/out"
+		case "$variant" in root-mode|rom-mode|unreadable) continue ;; esac
+		unchanged refuse prepare --recover-0755
+	done
 	fixture upgrade ddns-on
 	(cd "$root" && tar -xzf "$work/keep.tgz")
 	unchanged 6 reapply
