@@ -23,7 +23,8 @@ local commands = {
     manual = "preferences manual", notify = "preferences notify", automatic = "preferences automatic"
 }
 -- Allow two complete runtime scans during verification, including the final remove check.
-local limits = {status = 60000, verify = 45000, prepare = 90000, remove = 120000, restore = 90000}
+commands.register = "register-local >/dev/null"
+local limits = {register = 120000, status = 60000, verify = 45000, prepare = 90000, remove = 120000, restore = 90000}
 limits.preview, limits.delete_stock, limits.delete_removed = 60000, 90000, 90000
 limits.update_stock, limits.update_removed = 180000, 180000
 local modes = {manual=true, notify=true, automatic=true}
@@ -42,6 +43,7 @@ local update_failures = {
 -- These are the only recovery verbs which can reach the shell. A token
 -- binds an explicit confirmation to the object checked under the engine lock.
 local actions = {
+    ["repair-permissions"]="permissions",
     ["resume-removal"]="removing", ["rollback-removal"]="removing",
     ["retry-restore"]="restoring", ["stop-review"]="active",
     ["disable-review"]="active", ["finish-disable"]="startup", ["isolate-scan"]="schedule"
@@ -90,7 +92,7 @@ local function run(action, archive_confirmed, token)
         if digest(scan) then return nil, "scan_review", scan end
         return nil, "schedule_conflict"
     end
-    if rc == "19" and (action == "resume-removal" or action == "isolate-scan") then
+    if rc == "19" and (action == "repair-permissions" or action == "resume-removal" or action == "isolate-scan") then
         return nil, "incomplete_removal"
     end
     if rc == "15" and (actions[action] or action == "prepare" or action == "remove" or action == "restore"
@@ -116,6 +118,10 @@ local function run(action, archive_confirmed, token)
         end
         return nil, "refused", control
     end
+    if action == "restore" and rc == "13" and out == "check checkpoint pending\n" then
+        return nil, "checkpoint"
+    end
+    if action == "repair-permissions" and rc == "22" then return nil, "wrong_state" end
     if failures[rc] then return nil, failures[rc] end
     if rc ~= "0" then return nil, "failed" end
     return out
@@ -177,15 +183,42 @@ end
 local function status()
     local data, err = run("status")
     if not data then return nil, err end
-    local state, phase, preparation, review, packaged, keyed, settings
+    if data:find("permission recovery ", 1, true) then
+        local header, value = data:match("^(.-)permission recovery ([a-z0-9]+)\n$")
+        local info = {state="partial", permissions=true, components={}}
+        if header and header:sub(-19) == "checkpoint pending\n" then
+            info.checkpoint_pending = true
+            header = header:sub(1, -20)
+        end
+        if header and header ~= "" then
+            local helper, rest = header:match("^gl%-fygc%-helper ([0-9.]+)\n(.*)$")
+            if not helper or not valid_version(helper) then return nil, "failed" end
+            local model, firmware
+            if rest:sub(1,6) == "model " then
+                model, rest = rest:match("^model (GL%-%u+%d+%u*)\n(.*)$")
+                if not model or #model > 20 then return nil, "failed" end
+            end
+            if rest ~= "" then
+                firmware = rest:match("^firmware (%d+%.%d+%.%d+)\n$") or
+                    rest:match("^firmware (%d+%.%d+%.%d+%-op%d+)\n$")
+                if not firmware or #firmware > 24 then return nil, "failed" end
+            end
+            info.device = {helper=helper, firmware=firmware, model=model}
+        end
+        if digest(value) then info.actions = {["repair-permissions"]=value}
+        elseif value ~= "unavailable" then return nil, "failed" end
+        return info
+    end
+    local checkpoint_removed
+    local state, phase, preparation, review, packaged, keyed, settings, checkpoint, custom_init
     local cache, registration, manager, unrecognized, review_only
     local running, boot, shutdown, archived, archive_required
     local components, options = {}, {}
-    local firmware, helper, model, schedule, scan_backup, mesh
+    local firmware, helper, model, schedule, scan_backup, mesh, engine_changed, defaults, startup_defaults
     for line in data:gmatch("[^\n]+") do
         if line:sub(1,4) == "can " then
             local name, token = line:match("^can ([a-z%-]+) ([a-f0-9]+)$")
-            if not actions[name] or name == "isolate-scan" or options[name] or not digest(token) then
+            if not actions[name] or name == "repair-permissions" or name == "isolate-scan" or options[name] or not digest(token) then
                 return nil, "failed"
             end
             options[name] = token
@@ -194,6 +227,23 @@ local function status()
                 return nil, "failed"
             end
             scan_backup = line:sub(13)
+        elseif line:sub(1,10) == "checkpoint" then
+            checkpoint_removed = line == "checkpoint pending removed"
+            if checkpoint or (not checkpoint_removed and line ~= "checkpoint pending") then return nil, "failed" end
+            checkpoint = true
+        elseif line == "review custom startup" then
+            if custom_init then return nil, "failed" end
+            custom_init = true
+        elseif line == "startup defaults available" then
+            if startup_defaults then return nil, "failed" end
+            startup_defaults = true
+        elseif line == "interrupted firmware links" then
+            if defaults then return nil, "failed" end
+            defaults = true
+        elseif line:sub(1, 12) == "interrupted " then
+            local previous = line:match("^interrupted engine ([0-9.]+)$")
+            if engine_changed or not previous or not valid_version(previous) then return nil, "failed" end
+            engine_changed = previous
         elseif line == "mesh on" then
             mesh = true
         elseif line == "cron aw_arp_scan unresolved" then
@@ -293,10 +343,37 @@ local function status()
         info.device = {helper=helper, firmware=firmware and #firmware <= 24 and firmware or nil,
             model=model and #model <= 20 and model or nil}
     end
+    if custom_init and not review then return nil, "failed" end
+    if checkpoint and (phase ~= "removed" or defaults or startup_defaults or
+        (state ~= "partial" and state ~= "stock" and not review and not archive_required)) then return nil, "failed" end
+    -- Informational only. Keep the partial state and its action restrictions.
+    if checkpoint_removed and (state ~= "partial" or review or archive_required or unrecognized) then
+        return nil, "failed"
+    end
+    if checkpoint then
+        if state == "stock" then info.checkpoint_files = "present"
+        elseif checkpoint_removed or state == "removed" then info.checkpoint_files = "removed" end
+    end
+    info.checkpoint_pending, info.custom_init = checkpoint, custom_init
     info.mesh = mesh
     info.scan_backup = scan_backup
     if schedule then info.schedule_conflict = true end
     if phase == "removing" or phase == "restoring" then info.interrupted = phase end
+    if startup_defaults then
+        if phase ~= "removed" or state ~= "removed" or review then return nil, "failed" end
+        info.startup_defaults = true
+    end
+    if defaults then
+        if (phase ~= "restoring" and phase ~= "removed") or state ~= "partial" or engine_changed or next(options) then return nil, "failed" end
+        if phase == "removed" then
+            info.interrupted, info.pending_links = "restoring", true
+        end
+        info.firmware_links = true
+    end
+    if engine_changed then
+        if not info.interrupted or state ~= "partial" or next(options) then return nil, "failed" end
+        info.recorded_engine = engine_changed
+    end
     if settings and settings.warning == "repair" then
         info.warning, info.notice_id = "repair", "repair"
     elseif not schedule and not review and registration ~= "broken" and
@@ -315,7 +392,7 @@ local function status()
         if packaged and manager == "apk" and registration == "absent" then
             info.registration_required = true
         end
-        local restricted = review or registration == "broken" or info.registration_required
+        local restricted = checkpoint or review or registration == "broken" or info.registration_required
         info.packaged, info.updatable = packaged, packaged and keyed and not restricted or nil
         if packaged then info.cache, info.registration = cache, registration end
         if settings and settings.warning == "repair" then
@@ -400,6 +477,9 @@ local function manage(method, args)
     end
     -- A stale dashboard must not clear the repair flag or start another write.
     if info.warning == "repair" then return nil, "update_repair" end
+    if info.checkpoint_pending and (method == "restore" or method == "update" or method == "delete") then
+        return nil, "wrong_state"
+    end
     if method == "recover" then
         if name == "isolate-scan" then
             if info.state ~= "stock" or info.preparation then return nil, "wrong_state" end
@@ -417,6 +497,19 @@ local function manage(method, args)
             if after.state ~= "stock" then return nil, "verify_failed" end
         elseif after.state ~= "removed" and not (failure and after.state == "partial" and after.unrecognized) then
             return nil, unverified
+        end
+        -- The early boot registration retry may have run before repair.
+        -- The local installer checks the signed cache and registration under
+        -- lock. Always read back actual state, including on a failed attempt.
+        if name == "repair-permissions" and after.state == "removed" and
+            after.registration_required and after.cache == "ready" and
+            (not after.recovery_review or after.custom_init) and not after.checkpoint_pending and
+            after.warning ~= "repair" then
+            run("register")
+            after = status()
+            if not after or after.state ~= "removed" or not after.registration then
+                return nil, "verify_failed"
+            end
         end
         after.recovered = name
         return after

@@ -6,8 +6,8 @@ case "$*" in dash|'busybox sh') shell=$* ;; *) exit 2 ;; esac
 case "$(readlink /proc/1/exe)" in */bwrap) ;; *) exit 2 ;; esac
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "$repo/tests/tmp/migration.XXXXXX")
-# Use released engines for the two newly accepted journal writers.
-for release in 1.0.6 1.0.7; do
+# Use released engines for the recent journal writers.
+for release in 1.0.6 1.0.7 1.0.8; do
 	git -C "$repo" show "v$release:src/scripts/gl-fygc-helper" >"$work/$release"
 	grep -Fxq "VERSION=\"$release\"" "$work/$release"
 done
@@ -313,14 +313,14 @@ for pm in opkg apk; do
 	check cmp -s "$root/rom/usr/bin/gl-cloud" "$root/usr/bin/gl-cloud"
 	check cmp -s "$from/$state/saved$cfg" "$root/etc/gl-fygc-conflicts/saved$cfg"
 	# Exercise the replacement's post-install contract under the old writer's inherited
-	# directory lock. Use tagged engines for 1.0.6 and 1.0.7 and change the current
+	# directory lock. Use tagged engines for 1.0.6 through 1.0.8 and change the current
 	# engine's version to model earlier journal writers.
-	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.4 1.0.5 1.0.6 1.0.7; do
+	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.4 1.0.5 1.0.6 1.0.7 1.0.8; do
 		label=older-writer-$pm-$writer
 		image 5.4 cloud "$label"
 		src=$repo/src/scripts/gl-fygc-helper
 		case "$writer" in
-		1.0.6|1.0.7) cp "$work/$writer" "$work/previous" ;;
+		1.0.6|1.0.7|1.0.8) cp "$work/$writer" "$work/previous" ;;
 		*) sed "s/^VERSION=.*/VERSION=\"$writer\"/" "$src" >"$work/previous" ;;
 		esac
 		# shellcheck disable=SC2086
@@ -1031,12 +1031,12 @@ for pm in opkg apk; do
 	check cmp -s "$work/before" "$work/after"
 	# Interrupt a real sealed checkpoint before rename, or the first UCI
 	# commit after it changes the mode. Use different firmware strings too.
-	for label in sealed sealed-1.0.6 sealed-1.0.7 sealed-9.9.9 switch; do
+	for label in sealed sealed-1.0.6 sealed-1.0.7 sealed-1.0.8 sealed-9.9.9 switch; do
 		root=$work/$pm-$label
 		cp -a "$fresh" "$root"
 		writer=$repo/src/scripts/gl-fygc-helper
 		case "$label" in
-		sealed-1.0.6|sealed-1.0.7) writer=$work/${label#sealed-} ;;
+		sealed-1.0.6|sealed-1.0.7|sealed-1.0.8) writer=$work/${label#sealed-} ;;
 		sealed-*)
 			sed "s/^VERSION=.*/VERSION=\"${label#sealed-}\"/" "$writer" >"$work/previous"
 			writer=$work/previous ;;

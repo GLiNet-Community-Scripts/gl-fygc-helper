@@ -12,7 +12,7 @@ engine=/usr/bin/gl-fygc-helper
 fail() { printf 'FYGC: %s\n' "$1" >&2; exit 1; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 idle() {
-	for marker in /sysupgrade.tgz /tmp/sysupgrade /tmp/sysupgrade.tgz /tmp/sysupgrade.img /tmp/firmware.img; do
+	for marker in /sysupgrade.tgz /tmp/sysupgrade.tar /tmp/sysupgrade /tmp/sysupgrade.tgz /tmp/sysupgrade.img /tmp/firmware.img; do
 		absent "$marker" || fail 'Firmware upgrade pending'
 	done
 	for service in sysupgrade upgraded opkg apk; do

@@ -56,6 +56,10 @@ for pm in ("opkg", "apk"):
         env = dict(FYGC_ROOT=str(base), PATH=str(root / "tests/stubs") + ":" + os.environ["PATH"])
         if phase == "removed":
             run(0, "remove", "--yes")
+        marker = base / "tmp/sysupgrade.tar"
+        marker.touch(exist_ok=False)
+        assert b"check purge refuse upgrade" in run(4, "purge", "--dry-run")
+        marker.unlink()
         original = snapshot(base)
         run(2, "purge")
         run(2, "purge", "--yes")

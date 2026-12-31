@@ -24,6 +24,8 @@ try_reapply() {
 		return 6
 	elif [ "$rc" = 8 ] || [ "$rc" = 9 ]; then
 		return "$rc"
+	elif [ "$rc" = 3 ] && [ "$outcome" = 'archive guard temporary' ]; then
+		message='Boot archive guard temporary'
 	elif [ "$rc" = 19 ]; then
 		message='Files for review. FYGC left unrecognized files in place. Run gl-fygc-helper status for paths and SHA-256.'
 	elif [ "$rc" = 5 ]; then
@@ -89,6 +91,16 @@ recover_registration() {
 boot() {
 	retry=0
 	try_reapply || retry=1
+	# Keep the first refusal even if S95 removes the archive during retries.
+	if [ "$rc" = 6 ]; then
+		case "$outcome" in
+		"archive guard "*)
+			case "${outcome#archive guard }" in
+			root-mode|rom-mode|tmp-mode|ambiguous|absent|file|journal|stat|metadata|unreadable|member|mismatch|prior-mode|chmod)
+				logger -t gl-fygc-helper "Boot $outcome" || : ;;
+			esac ;;
+		esac
+	fi
 	if [ -f /etc/gl-fygc-cache/release.sig ]; then
 		recover_registration </dev/null >/dev/null 2>&1 &
 	fi

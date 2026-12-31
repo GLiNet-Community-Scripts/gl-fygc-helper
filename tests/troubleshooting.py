@@ -31,6 +31,25 @@ assert 'repair warning' in recovery and 'registration' in recovery
 def section(code):
     return guide.split(f'## FYGC-{code}\n', 1)[1].split('## FYGC-', 1)[0]
 assert '#fygc-101' in section(112) and 'Update FYGC' in section(112) and 'may clear' in section(112)
+for number in (102, 103):
+    assert 'different FYGC version' in section(number) and '[report]' in section(number)
+assert 'startup script' in section(110) and '#fygc-110' in section(305)
+assert 'Repair permissions and reapply' in section(120) and '[report]' in section(120)
+assert 'refresh-cache' in section(305) and 'Recorded FYGC' in section(102)
+assert 'Do not downgrade' in section(103) and 'APK registration' in section(120)
+assert 'cannot replace an outdated cache' in section(305)
+assert 'docs/troubleshooting.md#restoring-startup-defaults' in ui
+assert '## Restoring startup defaults' in guide and '#pending-checkpoint' in section(103)
+assert 'docs/troubleshooting.md#pending-checkpoint' in ui
+assert '#pending-checkpoint' in section(121) and 'FYGC_TEST_CACHE_ONLY=1' in (root / 'packaging/README.md').read_text()
+assert 'FYGC-103 for a pending startup-link choice' in (root / 'packaging/README.md').read_text()
+assert 'Startup does not retry this refusal' in (root / 'packaging/README.md').read_text()
+assert all('#pending-checkpoint' in section(n) for n in (110, 305))
+assert 'offline cache repair and package registration repair' in guide
+assert 'turning on daily checks' in guide and 'gl-fygc-helper preferences manual' in guide
+assert (root / 'packaging/README.md').read_text().count('no recovery file is pending') == 2
+assert 'WOULD discard unpublished checkpoint' in guide and '## Pending checkpoint' in guide
+assert '## Recovery after a firmware change' in (root / 'packaging/README.md').read_text()
 flint = section(202).replace('\n', ' ')
 for detail in ('GL-BE9300', 'opkg (IPK)', 'Applications → Plug-ins', 'LuCI or SSH',
                '../README.md#install-ipk', "Don't uninstall", 'confirm it shows v1.0.8 or later'):
@@ -40,7 +59,7 @@ assert readme.split('<a name="retained-scan">')[0].count('<details>') == readme.
 assert 'System → Software → Installed' in section(204) and 'manual-settings-recovery' in section(301)
 assert '/releases/latest' in section(303) and 'do not need to repeat' not in section(303)
 codes = re.findall(r"^    (\w+):\['(\d{3})','([^']+)'\]", ui, re.M)
-assert {int(n) for _, n, _ in codes} >= {*range(101, 120), *range(201, 210), *range(301, 308)}
+assert {int(n) for _, n, _ in codes} >= {*range(101, 122), *range(201, 210), *range(301, 308)}
 for vague in ('keep your backup', 'keep your recovery files', 'keep the recovery files', 'leave lock files alone', 'keep the backup', 'keep the recovery data', 'keep the recovery record'):
     assert vague not in (guide + ui + (root / 'README.md').read_text()).lower(), vague
 assert 'gl-fygc-helper ' not in ui[ui.index('const reviewMessage'):ui.index('const problems')]

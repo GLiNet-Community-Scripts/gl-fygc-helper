@@ -212,10 +212,10 @@
   }
   let otherComponentsRemoved = false;
   let preparation = false;
-  let recoveryReview = false;
+  let checkpointFiles = '', checkpointPending = false, startupDefaults = false, pendingLinks = false, firmwareLinks = false, recordedEngine = '', recoveryReview = false;
   let brokenRegistration = false;
   let restricted = false;
-  const restrictedUpdates = data => data.recovery_review === true || data.registration === 'broken' ||
+  const restrictedUpdates = data => data.checkpoint_pending === true || data.recovery_review === true || data.registration === 'broken' ||
     data.registration_required === true;
   let packaged = false;
   let updatable = false;
@@ -310,6 +310,7 @@
     confirmation_required:'FYGC found a GoodCloud account link. The dashboard cannot remove GoodCloud while this link remains. ' +
       'Connect by Wi-Fi or Ethernet. If you own the account and no longer need remote access, you can unlink the router in GoodCloud. This may clear the link on the router. If the warning remains or you need remote access, select Report an issue on GitHub.',
     preparation_required:'Select Check status, then Prepare permissions if offered. Review the change before confirming. Removal is a separate step.',
+    checkpoint:'FYGC found an unfinished recovery file before it could restore GoodCloud. Select Check status to see the current state.',
     recovery_review:reviewMessage,
     refused:'A safety check stopped this action. Some steps may have finished. Select Check status before trying again.',
     preflight_unavailable:'FYGC could not check the services. No changes were made. Wait for the router to finish starting up, then select Check status.',
@@ -349,6 +350,8 @@
     unknown:['117','Unrecognized executable found'],
     archived:['118','Private recovery files retained'],
     scan_isolated:['119','Scan disabled, removal unconfirmed'],
+    permissions:['120','Recovery permissions changed'],
+    checkpoint:['121','Recovery file pending'],
     busy:['201','FYGC is busy'],
     forbidden:['202','Sign in as administrator'],
     unavailable:['203','No complete response from the router'],
@@ -367,6 +370,7 @@
     update_refused:['307','Update stopped before installation']
   };
   const recoveryActions = {
+    'repair-permissions':['Repair permissions and reapply','Connect locally over Wi-Fi or Ethernet and make sure you have a backup. FYGC will remove group write access from /etc if needed (0775 to 0755), make its recovery folders private and check GoodCloud removal again. If repair completes, any unfinished choice to restore firmware startup links will be cancelled. If APK registration is missing and the offline installer is ready, FYGC will try to register the same version from that installer. This can disconnect cloud management. Restoring GoodCloud later leaves /etc at 0755.'],
     'resume-removal':['Resume removal','Continue removing cloud components using the saved recovery record. This can disconnect cloud management. Use a local connection.'],
     'rollback-removal':['Restore GoodCloud','Put the saved cloud files back and stop automatic removal. Any scan disabled separately stays disabled. Review remote access settings afterward.'],
     'retry-restore':['Retry restoration','Continue restoring the original cloud files. Review remote access settings afterward.'],
@@ -395,6 +399,7 @@
     if (typeof device.firmware === 'string' && /^\d+\.\d+\.\d+(?:-op\d+)?$/.test(device.firmware) && device.firmware.length <= 24)
       lines.push('Firmware ' + device.firmware);
     if (issue !== 'update_uncertain' && typeof device.helper === 'string' && version(device.helper)) lines.push('FYGC ' + device.helper);
+    if (recordedEngine) lines.push('Recorded FYGC ' + recordedEngine);
     for (const file of evidence) lines.push(file.path + ' SHA-256 ' + file.hash);
     if (issue === 'scan_review' && isDigest(choices['isolate-scan']))
       lines.push('/etc/gl_crontabs/crontabs.d/aw_arp_scan SHA-256 ' + choices['isolate-scan']);
@@ -440,11 +445,14 @@
     if (running) return 'running';
     if (boot || shutdown) return 'boot';
     if (state === 'partial') {
+      if (data.permissions === true) return 'permissions';
       if (data.interrupted === 'removing' || data.interrupted === 'restoring') return data.interrupted;
+      if (checkpointPending && !evidence.length) return 'checkpoint';
       return otherComponentsRemoved ? 'review' : 'partial';
     }
     if (state === 'none') return 'none';
     if (recoveryReview) return 'recovery_review';
+    if (checkpointPending) return 'checkpoint';
     if (evidence.length) return 'unknown';
     if (brokenRegistration || data.registration_required || data.registration === 'absent') return 'registration';
     if (recoveryNotice) return 'cache';
@@ -455,6 +463,10 @@
         !['stock','partial'].includes(state) || !data.actions) return;
     for (const [key,token] of Object.entries(data.actions)) {
       if (!isDigest(token)) continue;
+      if (problem === 'permissions') {
+        if (key === 'repair-permissions') choices[key] = token;
+        continue;
+      }
       if ((key === 'finish-disable' && boot && !shutdown && !running && evidence.length) ||
           (running && evidence.some(f => f.path === '/usr/bin/mptun') &&
            (key === 'stop-review' || (key === 'disable-review' && boot))) ||
@@ -567,7 +579,8 @@
     evidence = [];
     otherComponentsRemoved = false;
     preparation = false;
-    recoveryReview = false;
+    checkpointFiles = '';
+    checkpointPending = startupDefaults = pendingLinks = firmwareLinks = false; recordedEngine = ''; recoveryReview = false;
     brokenRegistration = false;
     restricted = false;
     packaged = false;
@@ -592,7 +605,7 @@
         const args = reading ? {} : {confirm:method === 'remove' ? 'remove_scan_v1' : confirm};
         // Update allows 180 seconds plus two 105-second snapshots and proxy overhead.
         data = await (reading ? readStatus(client) : client.call(window,'call',['sid','fygc',method,args],
-          {isCancel:false,timeout:updating || recovering ? 410000 : 350000}));
+          {isCancel:false,timeout:recovering && choice === 'repair-permissions' ? 560000 : updating || recovering ? 410000 : 350000}));
       } catch {
         // Transport errors leave the outcome unknown. Never resubmit a write.
       }
@@ -640,13 +653,13 @@
     }
     const code = data?.ok === false ? data.code : null;
     // This refusal precedes all restore writes, even if the page remounted.
-    if (method === 'restore' && code === 'archive_changed') {
+    if (method === 'restore' && (code === 'archive_changed' || code === 'checkpoint')) {
       markCheck('');
       pending = false;
       archiveRequired = false;
       state = 'error';
-      problem = 'archive_changed';
-      notice = messages.archive_changed;
+      problem = code;
+      notice = messages[code];
       render();
       return;
     }
@@ -706,6 +719,12 @@
       otherComponentsRemoved = !running && !boot && !shutdown && state === 'partial' && files.length > 0 && data.review_only === true;
       evidence = files;
       preparation = data.preparation === true;
+      startupDefaults = data.state === 'removed' && data.startup_defaults === true;
+      checkpointPending = data.checkpoint_pending === true;
+      checkpointFiles = checkpointPending ? data.checkpoint_files : '';
+      pendingLinks = data.pending_links === true && data.firmware_links === true;
+      firmwareLinks = data.interrupted === 'restoring' && data.firmware_links === true;
+      recordedEngine = data.interrupted && version(data.recorded_engine) ? data.recorded_engine : '';
       recoveryReview = data.recovery_review === true;
       packaged = data.packaged === true;
       brokenRegistration = data.registration === 'broken';
@@ -1003,8 +1022,20 @@
       title.setAttribute('aria-live','polite');
       if (notice) body.append(element('p',notice));
       if (scanNotice) body.append(element('p',scanNotice,'note'));
+      if (checkpointPending) {
+        const files = checkpointFiles === 'present' ? 'GoodCloud files are present again. '
+          : checkpointFiles === 'removed' ? 'GoodCloud files appear to be removed. '
+          : 'FYGC could not confirm whether GoodCloud is still removed. ';
+        const note = element('p',files + 'An unfinished recovery file may have stopped automatic removal. Leave FYGC installed and postpone firmware upgrades. See ','warning');
+        note.append(externalLink('help for a pending checkpoint',project + '/blob/main/docs/troubleshooting.md#pending-checkpoint'),'.');
+        body.append(note);
+      }
       if (problem === 'scan_review') body.append(element('p','SHA-256 ' + choices['isolate-scan'],'note'));
       if (problem === 'schedule_conflict' && !notice.includes(messages.schedule_conflict)) body.append(element('p',messages.schedule_conflict));
+      if (problem === 'permissions') body.append(element('p',
+        'After a firmware upgrade, FYGC found changed folder permissions. GoodCloud may be back. ' +
+        (choices['repair-permissions'] ? 'Select Repair permissions and reapply to review the change.'
+          : 'FYGC cannot safely offer repair. Leave FYGC installed and select Report an issue on GitHub below.')));
       if (problem === 'partial') body.append(element('p',
         'FYGC could not confirm whether all cloud components are installed or removed. Select Check status.'));
       if (problem === 'removing' || problem === 'restoring') {
@@ -1014,7 +1045,10 @@
         if (choices['retry-restore']) advice.push('Select Retry restoration to finish restoring GoodCloud.');
         body.append(element('p', (problem === 'removing'
           ? 'Some cloud components may still be installed. ' : 'Some cloud components may still be missing. ') +
-          (advice.length ? 'Connect by Wi-Fi or Ethernet first. ' + advice.join(' ') : 'Select Check status.') +
+          (pendingLinks ? 'FYGC stopped before saving your choice of firmware startup defaults. GoodCloud is still removed. Open Troubleshooting below to cancel or retry.' :
+            firmwareLinks ? 'You chose firmware startup defaults on the command line. Follow the steps below in Troubleshooting to finish restoring with those defaults.' :
+            recordedEngine ? 'A different FYGC version (' + recordedEngine + ') started this change. The dashboard cannot safely continue it. Select Report an issue on GitHub below.' :
+            advice.length ? 'Connect by Wi-Fi or Ethernet first. ' + advice.join(' ') : 'Select Check status.') +
           ' Leave FYGC installed. Wait to upgrade firmware until recovery finishes.'));
       }
       if (problem === 'running') body.append(element('p', 'Stopping the program can disconnect a tunnel. Connect by Wi-Fi or Ethernet first. ' +
@@ -1031,7 +1065,7 @@
           ? 'Select Manage GoodCloud to review the package and offline installer status.' : recoveryNotice,'warning'));
       updateSummary(body);
       if (removed || state === 'stock') {
-        body.append(element('p',removed
+        if (!checkpointPending || recoveryReview) body.append(element('p',removed
           ? recoveryReview ? reviewMessage : 'FYGC removed cloud management. You can restore it from the firmware on this router.'
           : 'The cloud components are present. Individual services may be disabled.'));
         if (next === 'quick') {
@@ -1065,10 +1099,10 @@
             }
             location.reload();
           }));
-          if (packaged && !recoveryReview && !brokenRegistration) {
+          if (packaged && !checkpointPending && !recoveryReview && !brokenRegistration) {
             footer.append(button('Delete plugin',() => show('delete'),'delete'));
           }
-          if (recoveryReview) {
+          if (recoveryReview || checkpointPending) {
             footer.append(button('Check status',() => request('status'),'primary'));
           } else if (preparation) {
             body.append(element('p','FYGC needs to restrict who can change /etc before removal. Select Prepare permissions to review the change.'));
@@ -1130,7 +1164,7 @@
         body.append(element('p','To restore GoodCloud now, cancel and choose Restore GoodCloud first. Private recovery files stay on the router. The first-install script refuses to overwrite them. If you plan to reinstall, ask for help first.'),reportLink());
       }
       footer.append(button('Cancel',back),button('Delete FYGC Helper',() => {
-        if (!panel.open || screen !== next || pending || !packaged || recoveryReview || brokenRegistration ||
+        if (!panel.open || screen !== next || pending || !packaged || checkpointPending || recoveryReview || brokenRegistration ||
             original !== state || !['removed','stock'].includes(state)) return;
         screen = 'manage';
         request('delete');
@@ -1156,11 +1190,16 @@
           if (meshActive) body.append(element('p','Mesh is on. FYGC leaves local mesh settings unchanged. GoodCloud will no longer receive mesh updates.','note'));
         }
       }
+      if (restore && startupDefaults) {
+        const note = element('p','Your recovery record has no startup links for GoodCloud or Site-to-Site. Restore will put the files back without adding those links. To use both firmware startup defaults, cancel and follow the ','warning');
+        note.append(externalLink('recovery guide',project + '/blob/main/docs/troubleshooting.md#restoring-startup-defaults'),'.');
+        body.append(note);
+      }
       if (restore && archiveRequired) body.append(element('p','FYGC will keep your current tunnel settings and save the old recovery files in /etc/gl-fygc-conflicts/. They may contain credentials and will remain after you delete FYGC.','warning'));
       if (next === 'remove' && evidence.length) showEvidence(body);
       const confirm = prepare ? 'Confirm permissions' : restore ? 'Confirm restore' : 'Confirm removal';
       footer.append(button('Cancel',back),button(confirm,() => {
-        if (!panel.open || screen !== next || pending || recoveryReview || prepare !== preparation || state !== (restore ? 'removed' : 'stock')) return;
+        if (!panel.open || screen !== next || pending || checkpointPending || recoveryReview || prepare !== preparation || state !== (restore ? 'removed' : 'stock')) return;
         screen = 'manage';
         request(next);
       },restore ? 'primary' : 'danger'));
@@ -1262,7 +1301,8 @@
       otherComponentsRemoved = false;
       running = boot = shutdown = archived = archiveRequired = false;
       preparation = false;
-      recoveryReview = false;
+      checkpointFiles = '';
+      checkpointPending = startupDefaults = pendingLinks = firmwareLinks = false; recordedEngine = ''; recoveryReview = false;
       brokenRegistration = false;
       restricted = false;
       packaged = false;

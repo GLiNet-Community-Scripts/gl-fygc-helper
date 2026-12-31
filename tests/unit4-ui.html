@@ -107,7 +107,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
   window.$rpcRequest = async (op,[sid,obj,method,args],opts) => {
     assert(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
-    assert(opts.timeout===(method==='status' ? 120000 : (method==='update'||method==='recover') ? 410000 : 350000),'timeout');
+    assert(opts.timeout===(method==='recover' && args.confirm.startsWith('repair-permissions:') ? 560000 : method==='status' ? 120000 : (method==='update'||method==='recover') ? 410000 : 350000),'timeout');
     if (method === 'status') {
       reads++;
       if (errorCode) return {ok:false,code:errorCode};
@@ -143,6 +143,7 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
       settings={archived:true};
     } else assert(JSON.stringify(args)===JSON.stringify({confirm:method==='remove'?'remove_scan_v1':method}),'confirm');
     actions.push(method);
+    if (method==='restore' && mode==='checkpoint') return {ok:false,code:'checkpoint'};
     if (mode==='pause') return new Promise(resolve=>{hold=resolve});
     if (mode==='timeout') throw Error('private');
     if (method==='update') {
@@ -192,6 +193,43 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
       click(label); click('Confirm action'); await settle();
       assert(actions.length===count+1 && actions[count]===verb,'recovery mismatch '+verb);
     }
+    dialog.close(); state='partial'; settings={interrupted:'restoring',firmware_links:true};
+    manage(); await settle(); checkCode(103); check('firmware startup defaults');
+    dialog.close(); settings.pending_links=true;
+    manage(); await settle(); checkCode(103); check('cancel or retry');
+    for (const current of ['partial','removed']) {
+      dialog.close(); state=current; settings={checkpoint_pending:true};
+      if (state==='removed') settings.recovery_review=true;
+      manage(); await settle(); check('pending checkpoint');
+      assert(dialog.querySelector('a[href$="#pending-checkpoint"]'),'checkpoint help missing');
+      if (state==='removed') checkCode(110);
+      else {
+        checkCode(121);
+        check('could not confirm whether GoodCloud is still removed');
+        for (const [files,message] of [['present','files are present again'],['removed','files appear to be removed']]) {
+          dialog.close(); settings.checkpoint_files=files;
+          manage(); await settle(); checkCode(121); check(message);
+          assert(!/Restore GoodCloud|Delete plugin|Update FYGC|Remove GoodCloud/.test(dialog.textContent),'unsafe file hint');
+        }
+      }
+    }
+    dialog.close(); state='removed'; settings={archive_required:true,checkpoint_pending:true,packaged:true};
+    manage(); await settle(); checkCode(121); check('pending checkpoint');
+    assert(!/Restore GoodCloud|Delete plugin|Update FYGC/.test(dialog.textContent),'unsafe checkpoint action');
+    dialog.close(); state='partial'; settings={permissions:true,checkpoint_pending:true};
+    manage(); await settle(); checkCode(120); check('pending checkpoint');
+    dialog.close(); state='partial'; settings={permissions:true,device:{helper:'1.0.9',firmware:'4.11.0',model:'GL-BE14000'}};
+    manage(); await settle(); checkCode(120); check('cannot safely offer repair');
+    for (const text of ['GL-BE14000','4.11.0','1.0.9']) assert(dialog.querySelector('.diagnostic textarea').value.includes(text),'missing '+text);
+    dialog.close(); state='removed'; settings={startup_defaults:true};
+    manage(); await settle(); click('Restore GoodCloud'); check('without adding those links'); assert(dialog.querySelector('a[href$="#restoring-startup-defaults"]'),'missing defaults guide'); click('Cancel'); state='partial';
+    dialog.close(); settings={permissions:true,checkpoint_pending:true,actions:{'repair-permissions':token}};
+    manage(); await settle(); checkCode(120); check('pending checkpoint'); click('Repair permissions and reapply'); check('0775 to 0755'); check('If repair completes, any unfinished choice to restore firmware startup links will be cancelled.'); check('APK registration'); click('Cancel');
+    click('Repair permissions and reapply'); click('Confirm action'); await settle();
+    assert(actions.at(-1)==='repair-permissions','permission repair');
+    dialog.close(); state='partial'; settings={interrupted:'removing',recorded_engine:'1.0.6'};
+    manage(); await settle(); checkCode(102); check('A different FYGC version'); assert(dialog.querySelector('.diagnostic textarea').value.includes('Recorded FYGC 1.0.6'),'missing recorded engine'); check('Report an issue on GitHub');
+    assert(!/Resume removal|Restore GoodCloud/.test(dialog.textContent),'cross-version action');
     dialog.close(); state='partial'; settings={interrupted:'removing',actions:{'resume-removal':'bad'}};
     manage(); await settle(); assert(!dialog.textContent.includes('Resume removal'),'invalid token');
     dialog.close(); state='stock'; settings={}; mode='scan_review';
@@ -391,6 +429,16 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     click('Check status'); await settle(); check('GoodCloud removed');
   }
   assert(actions.length===6,'no automatic mutation retries');
+  mode='checkpoint'; click('Restore GoodCloud'); click('Confirm restore'); await settle();
+  checkCode(121); check('before it could restore');
+  assert(!sessionStorage.getItem('fygc.checkRequired'),'retained checkpoint refusal');
+  click('Check status'); await settle(); check('GoodCloud removed');
+  mode='pause'; click('Restore GoodCloud'); click('Confirm restore');
+  await redraw(); manage(); check('change is running');
+  hold({ok:false,code:'checkpoint'}); await settle(); checkCode(121); check('before it could restore');
+  assert(!sessionStorage.getItem('fygc.checkRequired'),'remount retained checkpoint refusal');
+  await redraw(); await settle(); manage(); await settle(); check('Restore GoodCloud');
+  assert(!dialog.textContent.includes('may still be running'),'stale checkpoint refusal');
   mode='incomplete'; state='stock';
   const digest='12ab'.repeat(16);
   settings={unrecognized:{binary:digest,script:'unavailable'}};

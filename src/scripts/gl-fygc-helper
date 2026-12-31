@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C
 CDPATH=
 # Restore before downgrading. Older builds without parent-mode support reject that record.
-VERSION="1.0.8"
+VERSION="1.0.9"
 CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
 gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
 COND_PKGS="v2ray-core:/usr/bin/mptun"
@@ -29,10 +29,11 @@ usage() {
 	printf '       gl-fygc-helper preferences manual|notify|automatic\n'
 	printf '       gl-fygc-helper check-update\n'
 	printf '       gl-fygc-helper update --confirm-stock|--confirm-removed\n'
+	printf '       gl-fygc-helper refresh-cache\n'
 	printf '       gl-fygc-helper register-local\n'
 	printf '       gl-fygc-helper prepare --dry-run|--confirm-0755|--recover-0755\n'
 	printf '       gl-fygc-helper remove [--yes] [--dry-run]\n'
-	printf '       gl-fygc-helper restore [--keep-duplicates] [--dry-run]\n'
+	printf '       gl-fygc-helper restore [--keep-duplicates|--firmware-links] [--dry-run]\n'
 	printf '       gl-fygc-helper purge --dry-run|--confirm-stock|--confirm-removed\n'
 }
 die() { printf 'gl-fygc-helper: %s\n' "$*" >&2; exit 3; }
@@ -42,9 +43,16 @@ action() { printf '%s%s\n' "$PREFIX" "$*"; }
 usage_error() { usage >&2; exit 2; }
 
 ISOLATE_SCAN=0
+DASH_REPAIR=0
+PARENT_CHANGED=0
 RECOVERY_ACTION=
 CMD=${1:-}
 case "$CMD" in
+repair-permissions)
+	[ "$#" = 1 ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ] || usage_error
+	case "${FYGC_REVIEW:-}" in ''|*[!a-f0-9]*) usage_error ;; esac
+	[ "${#FYGC_REVIEW}" = 64 ] || usage_error
+	DASH_REPAIR=1; CMD=prepare; shift ;;
 resume-removal|retry-restore|rollback-removal)
 	[ "$#" = 1 ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ] || usage_error
 	RECOVERY_ACTION=$CMD; shift
@@ -69,6 +77,8 @@ esac
 RECOVER_PARENT=0
 YES=0
 KEEP_DUPLICATES=0
+DEFAULT_LINKS=0
+LINK_INTENT=0
 DRY=0
 for arg do
 	case "$CMD/$arg" in
@@ -79,8 +89,11 @@ for arg do
 	update/--confirm-stock|purge/--confirm-stock) purge_state=stock ;;
 	update/--confirm-removed|purge/--confirm-removed) purge_state=removed ;;
 	remove/--yes) YES=1 ;;
+	restore/--firmware-links)
+		[ "$DEFAULT_LINKS:$KEEP_DUPLICATES" = 0:0 ] && [ "${FYGC_CORE_ONLY:-0}" != 1 ] || usage_error
+		DEFAULT_LINKS=1 ;;
 	restore/--keep-duplicates)
-		[ "$KEEP_DUPLICATES" = 0 ] && [ "${FYGC_CORE_ONLY:-0}" != 1 ] || usage_error
+		[ "$DEFAULT_LINKS:$KEEP_DUPLICATES" = 0:0 ] && [ "${FYGC_CORE_ONLY:-0}" != 1 ] || usage_error
 		KEEP_DUPLICATES=1 ;;
 	remove/--dry-run|restore/--dry-run) DRY=1 ;;
 	*) usage_error ;;
@@ -199,9 +212,10 @@ state_input() {
 		$1 == "firmware" && length($0)>9 {f++;next}
 		$1 == "engine" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && NF == 2 {e++;next}
 		$0=="format=2" {v++;next}
+		$0=="links=firmware" {b++;next}
 		$0=="parent=0755" {a++;next}
 		$1=="sha256" && NF==2 && length($2)==64 && $2 !~ /[^0-9a-f]/ {d++;next}
-		{exit 1} END {if (p!=1 || o!=1 || f!=1 || e!=1 || v!=d || d>1 || a>1) exit 1}
+		{exit 1} END {if (p!=1 || o!=1 || f!=1 || e!=1 || v!=d || d>1 || a>1 || b>1 || (b && !d)) exit 1}
 	' "$STATE/state" || die 'invalid state file'
 	while IFS= read -r field; do
 		case "$field" in
@@ -211,10 +225,13 @@ state_input() {
 		firmware=*) OLD_FW=${field#*=} ;;
 		sha256=*) OLD_DIGEST=${field#*=} ;;
 		parent=0755) PARENT_MODE=0755 ;;
+		links=firmware) LINK_INTENT=1 ;;
 		esac
 	done <"$STATE/state"
+	[ "$LINK_INTENT" = 0 ] || [ "$PHASE" = restoring ] || die 'invalid firmware link intent'
 }
 state_fields() {
+	if [ "$LINK_INTENT" = 1 ]; then printf 'links=firmware\n' || return 1; fi
 	if [ -n "$PARENT_MODE" ]; then printf 'parent=%s\n' "$PARENT_MODE" || return 1; fi
 	printf 'phase=%s\nengine=%s\nfirmware=%s\noptions=%s\n' "$1" "$2" "$3" "$4"
 }
@@ -597,9 +614,49 @@ tunnel_transition() (
 		list_owner_is "$TUNNEL_FILES" none "$tree" || exit 1
 	done
 )
+# The new opkg layout keeps the terminal and its RPC, but drops its init
+# script. Require positive evidence in both package trees and a sealed F
+# record. Never substitute an old script or infer retirement from absence.
+rtty_transition() (
+	[ -n "$OLD_DIGEST" ] || exit 1
+	case "$PHASE" in removed|restoring) ;; *) exit 1 ;; esac
+	init=/etc/init.d/rtty
+	bin=/usr/sbin/rtty
+	rpc=/usr/lib/oui-httpd/rpc/rtty
+	# Links are recorded before files. A firmware change can interrupt
+	# removal between those writes. Never retire a saved init script.
+	awk -F "$TAB" -v p="$init" '
+		$1=="B" && substr($2,4)=="rtty" {link=1}
+		$2==p {if ($1=="F") file=1; else saved=1}
+		END {exit (saved || !(file || link))}' "$MAN" || exit 1
+	for dir in "$ROOT" "$IMAGE"; do
+		safe_dir "$dir/etc/rc.d" && [ -d "$dir/etc/rc.d" ] &&
+			safe_file "$dir$init" && ! exists "$dir$init" &&
+			list_owner_is "$init" none "$dir" || exit 1
+		for link in "$dir"/etc/rc.d/[SK][0-9][0-9]rtty; do ! exists "$link" || exit 1; done
+		for pkg in rtty-openssl gl-sdk4-rtty; do
+			list=/usr/lib/opkg/info/$pkg.list
+			single_file "$dir$list" && cmp -s "$dir$list" "$IMAGE$list" || exit 1
+		done
+		grep -qxF "$bin" "$dir/usr/lib/opkg/info/rtty-openssl.list" &&
+			grep -qxF "$rpc" "$dir/usr/lib/opkg/info/gl-sdk4-rtty.list" || exit 1
+		for path in "$bin" "$rpc"; do list_owner_is "$path" target "$dir" || exit 1; done
+	done
+	for path in "$bin" "$rpc"; do
+		grep -qxF "F$TAB$path" "$MAN" && single_file "$IMAGE$path" && safe_file "$ROOT$path" || exit 1
+		if exists "$ROOT$path"; then
+			single_file "$ROOT$path" && same "$IMAGE$path" "$ROOT$path" || exit 1
+		elif [ "${1:-}" = complete ]; then exit 1; fi
+	done
+)
 check_recovery() {
 	validate_manifest
 	check_digest
+	RETIRE_RTTY=0
+	if [ "$rtty_missing" = 1 ]; then
+		if rtty_transition; then RETIRE_RTTY=1
+		else MISSING_SOURCE=1; fi
+	fi
 	ARCHIVE_MPTUN=0
 	RETIRE_TUNNEL=0
 	if [ "$MPTUN_RECORD" = 1 ]; then
@@ -608,8 +665,8 @@ check_recovery() {
 				printf 'check recovery review\n'
 				exit 13
 			fi
-			# Keep status available. Block purge and the duplicate-only
-			# registration exception until the package lists can be read.
+			# Keep status and missing-cache refill available. Block deletion,
+			# upgrades and registration until the package lists can be read.
 			MISSING_SOURCE=1
 			RECOVERY_REVIEW=1
 			return 0
@@ -668,9 +725,11 @@ validate_manifest() {
 	MPTUN_RECORD=0
 	tunnel_missing=0
 	RECOVERY_REVIEW=0
+	CUSTOM_INIT=0
 	MISSING_SOURCE=0
 	aw_missing=0
 	goodpas_missing=0
+	rtty_missing=0; rtty_link=0; rtty_saved=0
 	cloud_safe54_missing=0
 	astrowarp_ui_missing=0
 	lua53_missing=0
@@ -698,15 +757,23 @@ validate_manifest() {
 		case "$kind" in
 		B) valid_boot "$p" "$extra" && safe_dir "$ROOT/etc/rc.d" &&
 			safe_file "$ROOT/etc/init.d/$service" || die 'unsafe boot record'
+			if [ "$service" = rtty ]; then rtty_link=1; fi
 			continue ;;
 		esac
 		valid_path "$p" && safe_file "$ROOT$p" || die 'unsafe recovery path'
+		case "$kind:$p" in
+		C:/etc/init.d/*)
+			if [ "$p" = /etc/init.d/rtty ]; then rtty_saved=1; fi
+			if ! regular "$IMAGE$p"; then RECOVERY_REVIEW=1; CUSTOM_INIT=1; fi ;;
+		esac
 		if [ "$p" = /etc/config/mptun ]; then MPTUN_RECORD=1; fi
 		case "$kind" in
 		F|U) safe_file "$IMAGE$p" || die 'unsafe image file'
 			if ! regular "$IMAGE$p"; then
 				if [ "$kind" = F ] && [ "$p" = "$AW" ]; then
 					aw_missing=1
+				elif [ "$kind" = F ] && [ "$p" = /etc/init.d/rtty ]; then
+					rtty_missing=1
 				elif [ "$kind" = F ] && lua53_file "$p"; then
 					lua53_missing=$((lua53_missing+1))
 					if [ "$p" = "$ASTROWARP_LUA53_OLD" ]; then astrowarp53_missing=1; fi
@@ -729,6 +796,7 @@ validate_manifest() {
 			RECOVERY_REVIEW=1 ;;
 		esac
 	done <"$MAN"
+	if [ "$rtty_link:$rtty_saved" = 1:0 ] && ! exists "$IMAGE/etc/init.d/rtty"; then rtty_missing=1; fi
 }
 # A rename commits restore. A cleanup interrupted after that point must
 # never turn a stock router back into a half-restored one. Walk the actual
@@ -904,7 +972,34 @@ recover_switch() {
 }
 # Released engines with identical state serialization. Extend only after checking
 # state_fields and journal_digest against each new release.
-RELEASED_STATE_WRITERS="1.0.7 1.0.6 1.0.5 1.0.4 1.0.3 1.0.2 1.0.1 1.0.0"
+RELEASED_STATE_WRITERS="1.0.8 1.0.7 1.0.6 1.0.5 1.0.4 1.0.3 1.0.2 1.0.1 1.0.0"
+# An unpublished restore can be abandoned, never authorized, by a temporary.
+# Only writers with the links field can produce this candidate.
+link_temp() (
+	[ "$PHASE:$LINK_INTENT" = removed:0 ] && [ -n "$OLD_DIGEST" ] || exit 1
+	length=$(wc -c <"$1") || exit 1
+	for writer in "$VERSION" $RELEASED_STATE_WRITERS; do
+		case "$writer" in 1.0.[0-8]) continue ;; esac
+		seal=$(LINK_INTENT=1 journal_digest restoring "$writer" "$OLD_FW" "$OLD_OPTIONS") || exit 1
+		candidate=$(LINK_INTENT=1 state_text restoring "$OLD_FW" "$OLD_OPTIONS" "$seal" "$writer" && printf .) || exit 1
+		candidate=${candidate%.}
+		if [ "$length" -le "${#candidate}" ] && printf '%s' "$candidate" | prefix_of "$1" -; then exit 0; fi
+	done
+	exit 1
+)
+pending_links() (
+	mode=${1:-check}
+	set -- "$STATE"/state.tmp.*
+	[ "$#" = 1 ] && single_file "$1" || exit 1
+	case "${1#"$STATE/state.tmp."}" in ''|*[!0-9]*) exit 1 ;; esac
+	link_temp "$1" || exit 1
+	# Only a complete matching digest identifies a firmware-links choice.
+	# Short prefixes can be abandoned explicitly, never used at boot.
+	case "$mode" in
+	sealed) [ "$(wc -c <"$1")" -ge 81 ] ;;
+	cancel) rm "$1" && sync ;;
+	esac
+)
 # Match exact prefixes only. Before the first rename there is no published parent mode.
 # Either spelling of the initial record can be a leftover, but neither authorizes a repair.
 # Keep the candidate version and mode local to this subshell.
@@ -919,6 +1014,7 @@ known_state_temp() (
 )
 match_state_temp() (
 	length=$(wc -c <"$1") || exit 1
+	if [ "$CMD:$DEFAULT_LINKS" = restore:1 ] && link_temp "$1"; then exit 0; fi
 	for writer in "$VERSION" $RELEASED_STATE_WRITERS 0.3.0 0.2.0; do
 		if [ "$PHASE" = none ]; then
 			# Only the candidate serialization uses this local mode.
@@ -961,6 +1057,11 @@ boot_temps() (
 	esac
 	case "${temp#"$STATE/state.tmp."}" in ''|*[!0-9]*) exit 1 ;; esac
 	single_file "$temp" && [ -n "$LIVE_FW" ] || exit 1
+	# Require the entire matching digest for unattended cleanup.
+	if [ "$(wc -c <"$temp")" -ge 81 ] && link_temp "$temp"; then
+		if [ "$1" = clean ]; then rm "$temp" && sync || exit 1; fi
+		exit 0
+	fi
 	for writer in "$VERSION" $RELEASED_STATE_WRITERS; do
 		for phase in removing removed; do
 			next_hash=$(journal_digest "$phase" "$writer" "$LIVE_FW" "$OLD_OPTIONS") || exit 1
@@ -978,7 +1079,12 @@ recover_temps() {
 		exists "$scratch" || continue
 		case "${scratch#"$STATE/state.tmp."}" in ''|*[!0-9]*) return 1 ;; esac
 		single_file "$scratch" || return 1
-		known_state_temp "$scratch" || return 1
+		if { [ "$CMD" = reapply ] || [ "$CMD:$YES:${FYGC_CORE_ONLY:-0}" = remove:1:0 ]; } &&
+			link_temp "$scratch"; then
+			: # Discarding an unpublished choice never authorizes startup.
+		else
+			known_state_temp "$scratch" || return 1
+		fi
 		if [ "$1" = clean ]; then rm -f "$scratch" || return 1; fi
 	done
 	# A promotion can be regenerated from the journal and a verified saved copy. Compare
@@ -1655,12 +1761,54 @@ boot_payload_ready() (
 	esac
 	boot_file_ready "$1" "$2"
 )
+# CLI only. Use the two stock startup defaults by explicit request when
+# neither decision was recorded. Never read a moved or external journal.
+firmware_links() (
+	[ -n "$LIVE_FW" ] && [ "$LIVE_FW" = "$OLD_FW" ] &&
+		[ -n "$OLD_DIGEST" ] && [ "$RECOVERY_REVIEW:$ARCHIVE_MPTUN" = 0:0 ] || exit 1
+	case "$PHASE:$LINK_INTENT" in removed:0|restoring:1|removed:1) ;; *) exit 1 ;; esac
+	for name in S95gl_s2s S99gl-cloud; do
+		svc=${name#???}
+		target=../init.d/$svc
+		awk -F "$TAB" -v svc="$svc" '$1=="B" && substr($2,4)==svc {exit 1}' "$MAN" || exit 1
+		for dir in "$IMAGE" "$ROOT"; do
+			safe_dir "$dir/etc/rc.d" && [ -d "$dir/etc/rc.d" ] || exit 1
+			list_owner_is "/etc/init.d/$svc" target "$dir" || exit 1
+			for link in "$dir"/etc/rc.d/[SK][0-9][0-9]"$svc"; do
+				exists "$link" || continue
+				[ "$link" = "$dir/etc/rc.d/$name" ] && [ -L "$link" ] &&
+					value=$(readlink "$link" && printf .) && [ "$value" = "$target${NL}." ] || exit 1
+				[ "$dir" = "$IMAGE" ] || [ "$PHASE" = restoring ] || exit 1
+			done
+		done
+		[ -L "$IMAGE/etc/rc.d/$name" ] &&
+			grep -qxF "F$TAB/etc/init.d/$svc" "$MAN" &&
+			grep -qxF "C$TAB/etc/config/$svc" "$MAN" || exit 1
+		cfg=/etc/config/$svc
+		if exists "$ROOT$cfg"; then
+			single_file "$ROOT$cfg" && same "$SAVED$cfg" "$ROOT$cfg" || exit 1
+		elif [ "${1:-}" = complete ]; then exit 1; fi
+		printf 'B\t%s\t%s\n' "$name" "$target"
+	done
+)
+# Presence is diagnostic only. Never open a scratch file or infer intent
+# from it before permissions and the active record have been verified.
+checkpoint_present() (
+	safe_dir "$STATE" || exit 1
+	set -- "$STATE"/state.tmp.*
+	exists "$1"
+)
 restore() {
 	safe_parent || die 'unsafe configuration directory permissions'
 	[ "$PHASE" != none ] || die 'restore needs a state file'
 	# Only a dashboard preview inherits the already checked journal. Every
 	# write, including a confirmed recovery, validates it from scratch.
 	if [ "$DRY" != 1 ] || [ "${1:-}" != recovery-preview ]; then check_recovery; fi
+	# Refuse before emitting any archive plan so the RPC can distinguish
+	# a late checkpoint from a missing recovery source.
+	if [ "${FYGC_CORE_ONLY:-0}:$DRY:$PHASE" = 1:0:removed ] && checkpoint_present; then
+		printf 'check checkpoint pending\n'; exit 13
+	fi
 	if [ "${FYGC_NO_ARCHIVE:-0}" = 1 ] && [ "$ARCHIVE_MPTUN" = 1 ]; then
 		printf '%s\n' 'restore now requires a private archive; check status again' >&2
 		exit 20
@@ -1692,11 +1840,22 @@ restore() {
 		*) printf 'check recovery review\n'; exit 13 ;;
 		esac
 	fi
+	if [ "$LINK_INTENT" = 1 ] && [ "$DEFAULT_LINKS" != 1 ]; then
+		die 'retry this restore with --firmware-links'
+	fi
+	boot_records=$(awk -F "$TAB" '$1=="B"' "$MAN") || die 'cannot read boot records'
+	if [ "$DEFAULT_LINKS" = 1 ]; then
+		[ "$PHASE" = removed ] || [ "$LINK_INTENT" = 1 ] || die 'ordinary restore in progress'
+		check_archive retry
+		extra_links=$(firmware_links) || die 'cannot verify firmware startup links'
+		boot_records="${boot_records}${NL}$extra_links"
+	fi
 	retired_links=$NL
 	errors=0
 	while IFS="$TAB" read -r k name target; do
 		[ "$k" = B ] || continue
-		if [ "$RETIRE_TUNNEL" = 1 ] && [ "${name#???}" = mptun ]; then
+		if { [ "$RETIRE_RTTY" = 1 ] && [ "${name#???}" = rtty ]; } ||
+			{ [ "$RETIRE_TUNNEL" = 1 ] && [ "${name#???}" = mptun ]; }; then
 			retired_links="$retired_links$name$NL"
 			continue
 		fi
@@ -1711,7 +1870,9 @@ restore() {
 			action "bootlink $name conflict"
 			errors=$((errors+1))
 		fi
-	done <"$MAN"
+	done <<END
+$boot_records
+END
 	if [ "$errors" -ne 0 ]; then printf 'restore incomplete %s\n' "$errors"; exit 1; fi
 	restore_cron=absent
 	restore_image_aw=0
@@ -1772,6 +1933,9 @@ restore() {
 			rm -f "$pending_copy" "$STATE/pending" || die 'cannot clear interrupted copy'
 		fi
 	fi
+	# Seal the requested defaults before the first file write. A plain retry
+	# must never silently discard an outstanding startup decision.
+	if [ "$DEFAULT_LINKS" = 1 ]; then LINK_INTENT=1; fi
 	[ "$DRY" = 1 ] || write_state restoring
 	# Restore regular files before links; remove records the links before the init scripts.
 	while IFS="$TAB" read -r k p _; do
@@ -1799,6 +1963,10 @@ restore() {
 			continue
 		fi
 		if [ "$p" = "$AW" ] && { [ "$k" = X ] || [ "$RETIRE_AW" = 1 ]; }; then
+			action "retired $p"
+			continue
+		fi
+		if [ "$RETIRE_RTTY" = 1 ] && [ "$k:$p" = F:/etc/init.d/rtty ]; then
 			action "retired $p"
 			continue
 		fi
@@ -1842,6 +2010,10 @@ restore() {
 		fi
 		action "$label $p ok"
 	done <"$MAN"
+	if [ "$DEFAULT_LINKS:$DRY:$errors" = 1:0:0 ]; then
+		rechecked=$(firmware_links complete) && [ "$rechecked" = "$extra_links" ] ||
+			die 'firmware startup link evidence changed during restore'
+	fi
 	while IFS="$TAB" read -r k name target; do
 		[ "$k" = B ] || continue
 		case "$retired_links" in *"$NL$name$NL"*) action "bootlink $name retired"; continue ;; esac
@@ -1858,7 +2030,9 @@ restore() {
 		elif [ "$DRY" = 1 ] || ln -s "$target" "$dst"; then action "bootlink $name restored"
 		else action "bootlink $name failed"; errors=$((errors+1))
 		fi
-	done <"$MAN"
+	done <<END
+$boot_records
+END
 	if [ "$errors" = 0 ]; then
 		if [ "$restore_image_aw" = 1 ] && grep -qxF "X$TAB$AW" "$MAN"; then
 			returning_aw || die 'returning GL job changed'
@@ -1883,6 +2057,9 @@ restore() {
 	if [ "$DRY" = 1 ]; then
 		if [ "$errors" -ne 0 ]; then printf 'restore incomplete %s\n' "$errors"; exit 1; fi
 		exit 0
+	fi
+	if [ "$errors" = 0 ] && [ "$RETIRE_RTTY" = 1 ] && ! rtty_transition complete; then
+		die 'RTTY layout changed during restore'
 	fi
 	if [ "$errors" = 0 ] && [ "$MPTUN_RECORD" = 1 ] && ! same_mptun_owner; then
 		die 'mptun ownership changed during restore'
@@ -1952,8 +2129,9 @@ archive_tree() (
 				# The final check before archiving permits no temporaries.
 				[ "$archive_pass" = retry ] || exit 1 ;;
 			"$STATE"/state.tmp.*)
-				[ "$archive_pass" = retry ] ||
-					{ [ "$CMD" = reapply ] && [ "$REPAIR_PARENT" = 0 ]; } || exit 1 ;;
+				# Parent repair validates the sealed candidate after the tree walk.
+				[ "$archive_pass" = retry ] || [ "$CMD" = reapply ] ||
+					[ "$RECOVER_PARENT" = 1 ] || exit 1 ;;
 			"$STATE"/switch.*)
 				[ "$CMD" = reapply ] && [ "$REPAIR_PARENT" = 0 ] || exit 1 ;;
 			*) exit 1 ;;
@@ -2004,7 +2182,7 @@ preparable_parent() (
 	! exists "$STATE" && stock_parent
 )
 stock_parent() (
-	[ "$MODE" != image ] && ! exists "$ROOT/sysupgrade.tgz" || exit 1
+	[ "$MODE" != image ] && ! exists "$ROOT/sysupgrade.tgz" && ! exists "$ROOT/tmp/sysupgrade.tar" || exit 1
 	if [ "$MODE" = live ]; then
 		awk '
 			$2=="/rom" {n++; if ($3=="squashfs" && $4 ~ /^ro(,|$)/) ro++}
@@ -2023,18 +2201,51 @@ safe_parent() (
 	printf '%s\n' "$attrs" | awk -v uid="$uid" '
 		$3==uid && substr($1,6,1)!="w" && substr($1,9,1)!="w" {ok=1} END{exit !ok}'
 )
+# Only fixed reason labels go to the boot hook. Never include archive data.
+boot_refuse() { printf 'archive guard %s\n' "$1"; exit 1; }
 first_boot_archive() (
-	exact_dir "${ROOT:-/}" drwxr-xr-x && exact_dir "$IMAGE/etc" drwxrwxr-x || exit 1
+	exact_dir "${ROOT:-/}" drwxr-xr-x || boot_refuse root-mode
+	exact_dir "$IMAGE/etc" drwxrwxr-x || boot_refuse rom-mode
+	# NAND retains gzip at /; the eMMC preinit path restores a plain tar
+	# in /tmp. Never select between two competing sources of boot intent.
 	archive=$ROOT/sysupgrade.tgz
-	regular "$archive" && archive_dir "$STATE" parent && single_file "$STATE/state" || exit 1
-	attrs=$(ls -ldn "$archive") || exit 1
+	list=-tzf; extract=-xzOf
+	if exists "$ROOT/tmp/sysupgrade.tar"; then
+		! exists "$archive" || boot_refuse ambiguous
+		exact_dir "$ROOT/tmp" drwxrwxrwt || boot_refuse tmp-mode
+		archive=$ROOT/tmp/sysupgrade.tar
+		list=-tf; extract=-xOf
+	fi
+	exists "$archive" || boot_refuse absent
+	regular "$archive" || boot_refuse file
+	archive_dir "$STATE" parent && single_file "$STATE/state" || boot_refuse journal
+	attrs=$(ls -ldn "$archive") || boot_refuse stat
 	printf '%s\n' "$attrs" | awk -v uid="$journal_uid" '
-		$1~/^-rw-(r--|---)(r--|---)$/ && $2==1 && $3==uid {ok=1} END{exit !ok}' || exit 1
+		$1~/^-rw-(r--|---)(r--|---)$/ && $2==1 && $3==uid {ok=1} END{exit !ok}' || boot_refuse metadata
 	# Match the actual retained state, without extracting any files. Check
 	# tar separately so a truncated or duplicate member cannot authorize repair.
-	members=$(tar -tzf "$archive" 2>/dev/null) || exit 1
-	[ "$(printf '%s\n' "$members" | grep -xcF etc/gl-fygc-helper/state)" = 1 ] || exit 1
-	tar -xzOf "$archive" etc/gl-fygc-helper/state 2>/dev/null | cmp -s "$STATE/state" -
+	members=$(tar "$list" "$archive" 2>/dev/null) || boot_refuse unreadable
+	[ "$(printf '%s\n' "$members" | grep -xcF etc/gl-fygc-helper/state)" = 1 ] || boot_refuse member
+	tar "$extract" "$archive" etc/gl-fygc-helper/state 2>/dev/null | cmp -s "$STATE/state" - || boot_refuse mismatch
+)
+# The active record alone authorizes repair. A retained scratch file
+# must be private and match the unpublished candidate byte for byte.
+temporary_refusal() {
+	if [ "$CMD" = reapply ]; then printf 'archive guard temporary\n'; fi
+	die "$1"
+}
+parent_temp_guard() {
+	# Never inherit fields from an earlier read on the second pass.
+	OLD_DIGEST='' LINK_INTENT=0 PARENT_MODE='' check_parent_candidate
+}
+check_parent_candidate() (
+	set -- "$STATE"/state.tmp.*
+	exists "$1" || exit 0
+	[ "$#" = 1 ] && [ "$(mode_of "$1")" = 0600 ] || exit 1
+	state_input
+	validate_manifest
+	check_digest
+	pending_links sealed
 )
 check_archive() {
 	archive_pass=${1:-strict}
@@ -2083,6 +2294,9 @@ check_archive() {
 		for(p in copies) if(copies[p]!=1 || !(p in modes)) exit 1
 		for(p in modes) if(!(p in copies)) exit 1
 	}' "$MAN" "$STATE/modes" || die 'inconsistent backup metadata'
+	if [ "$REPAIR_PARENT" = 1 ] || [ "$RECOVER_PARENT" = 1 ]; then
+		parent_temp_guard || temporary_refusal 'unrecognized retained temporary'
+	fi
 	if [ "$REPAIR_PARENT" = 1 ] && [ "$RECOVER_PARENT" = 0 ]; then first_boot_archive || exit 6; fi
 }
 # The package build pins the contents of the companion files. Raw development
@@ -2497,9 +2711,9 @@ if [ "$CMD" = update ] || [ "$CMD" = check-update ]; then
 		[ "$CMD" = check-update ] || cache_stop 15 verifier
 		die 'update verifier changed'
 	fi
-	if exists /sysupgrade.tgz || exists "$CLEAN"; then
+	if exists /sysupgrade.tgz || exists "$ROOT/tmp/sysupgrade.tar" || exists "$CLEAN"; then
 		[ "$CMD" = update ] || die 'upgrade or cleanup pending'
-		! exists /sysupgrade.tgz || cache_stop 9 firmware
+		! exists /sysupgrade.tgz && ! exists "$ROOT/tmp/sysupgrade.tar" || cache_stop 9 firmware
 		cache_stop 13 cleanup
 	fi
 	if [ -d /usr/lib/opkg/info ] && [ ! -d /lib/apk/packages ]; then fmt=ipk
@@ -2514,7 +2728,7 @@ if [ "$CMD" = update ] || [ "$CMD" = check-update ]; then
 fi
 # A firmware upgrade runs outside our writer lock. Check again immediately before committing.
 update_idle() {
-	for marker in /sysupgrade.tgz /tmp/sysupgrade /tmp/sysupgrade.tgz /tmp/sysupgrade.img /tmp/firmware.img; do
+	for marker in /sysupgrade.tgz /tmp/sysupgrade.tar /tmp/sysupgrade /tmp/sysupgrade.tgz /tmp/sysupgrade.img /tmp/firmware.img; do
 		! exists "$marker" || return 1
 	done
 	for proc in /proc/[0-9]*/comm; do
@@ -2641,6 +2855,53 @@ reapply/0|remove/0|restore/0|purge/0)
 		exit 0
 	fi ;;
 esac
+# Only the exact retained-directory cases get a dashboard recovery offer.
+# Read and confirm under the same writer lock as the independent CLI path.
+report_model() {
+	# Report only the product identifier, never a hostname or serial.
+	if [ "$MODE" = live ] && [ ! -L /tmp/sysinfo ] && [ ! -L /tmp/sysinfo/model ] && [ -f /tmp/sysinfo/model ]; then
+		awk 'NR==1 {if ($1=="GL.iNet" && $2 ~ /^GL-[A-Z]+[0-9]+[A-Z]*$/ && length($2)<=20) print "model", $2; exit}' /tmp/sysinfo/model
+	fi
+}
+permission_problem() {
+	exists "$STATE" && { exact_dir "$ROOT/etc" drwxrwxr-x ||
+		exact_dir "$STATE" drwxr-xr-x || exact_dir "$SAVED" drwxr-xr-x; }
+}
+permission_token() (
+	[ "$MODE" != image ] && ! exists "$CLEAN" && permission_problem &&
+		update_idle && read_preferences && [ "$advisory" != repair ] || exit 1
+	if [ "$MODE" = live ]; then package_ok || exit 1; fi
+	RECOVER_PARENT=1
+	check_archive
+	state_input
+	# state_input sets PARENT_MODE in this subshell.
+	# shellcheck disable=SC2031
+	[ "$PHASE" = removed ] && [ "$PARENT_MODE" = 0755 ] && [ -n "$OLD_DIGEST" ] || exit 1
+	if [ "$REPAIR_PARENT" = 1 ]; then stock_parent || exit 1
+	else exact_dir "$ROOT/etc" drwxr-xr-x || exit 1; fi
+	validate_manifest
+	check_digest
+	identity=$(ls -idn "$ROOT/etc" "$STATE" "$STATE/state" "$SAVED") || exit 1
+	sum=$(printf '%s\n' repair-permissions "$OLD_DIGEST" "$identity" "$REPAIR_PARENT" | sha256sum) || exit 1
+	printf '%s\n' "${sum%% *}"
+)
+if [ "$offline" = 3 ] && permission_problem; then cache_stop 3 permissions; fi
+if [ "$CMD" = status ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ] && permission_problem; then
+	printf 'gl-fygc-helper %s\n' "$VERSION"
+	report_model
+	if safe_file "$ROOT/etc/glversion" && regular "$ROOT/etc/glversion"; then
+		awk 'NR==1 {if (length($0)<=24 && $0 ~ /^[0-9]+\.[0-9]+\.[0-9]+(-op[0-9]+)?$/) print "firmware", $0; exit}' "$ROOT/etc/glversion"
+	fi
+	if checkpoint_present; then printf 'checkpoint pending\n'; fi
+	if approval=$(permission_token 2>/dev/null); then printf 'permission recovery %s\n' "$approval"
+	else printf 'permission recovery unavailable\n'; fi
+	exit 0
+fi
+if [ "$DASH_REPAIR" = 1 ]; then
+	approval=$(permission_token) && [ "$approval" = "$FYGC_REVIEW" ] || exit 22
+	if exact_dir "$ROOT/etc" drwxrwxr-x; then RECOVER_PARENT=1
+	else CMD=reapply; fi
+fi
 if [ "$CMD" = reapply ]; then
 	safe_dir "$STATE" || die 'unsafe state directory'
 	exists "$STATE" || exit 0
@@ -2663,8 +2924,14 @@ if [ "$RECOVER_PARENT" = 1 ]; then
 			[ . -ef /proc/$$/fd/9 ] && [ . -ef "$ROOT/etc" ] &&
 			chmod g-w . && exact_dir "$ROOT/etc" drwxr-xr-x && [ . -ef "$ROOT/etc" ]
 	) || die 'cannot recover configuration directory'
-	printf 'Recovered /etc 0755. Run gl-fygc-helper reapply and check status.\n'
-	exit 0
+	if [ "$DASH_REPAIR" = 0 ]; then
+		printf 'Recovered /etc 0755. Run gl-fygc-helper reapply and check status.\n'
+		exit 0
+	fi
+	# Revalidate everything after tightening /etc, without releasing the lock.
+	CMD=reapply; RECOVER_PARENT=0; REPAIR_PARENT=0; PARENT_CHANGED=1
+	PHASE=none; OLD_DIGEST=; PARENT_MODE=
+	check_archive
 fi
 if [ "$CMD" = remove ] && exists "$STATE" && ! safe_parent; then
 	die 'unsafe configuration directory permissions. Review prepare --recover-0755'
@@ -2685,6 +2952,13 @@ if safe_file "$ROOT/etc/glversion" && regular "$ROOT/etc/glversion"; then
 	IFS= read -r LIVE_FW <"$ROOT/etc/glversion" || :
 fi
 if [ "$CMD" = reapply ]; then
+	if [ "$DASH_REPAIR" = 1 ]; then
+		[ "$PHASE" = removed ] && [ "$PARENT_MODE" = 0755 ] &&
+			[ "$REPAIR_PARENT" = 0 ] && update_idle && safe_parent || {
+			[ "$PARENT_CHANGED" = 0 ] || exit 4
+			exit 22
+		}
+	fi
 	case "$PHASE" in
 	removed) ;;
 	removing) [ -n "$OLD_DIGEST" ] || die 'incomplete removal' ;;
@@ -2693,11 +2967,11 @@ if [ "$CMD" = reapply ]; then
 	validate_manifest
 	check_digest
 	if [ "$REPAIR_PARENT" = 1 ]; then
-		[ "$PARENT_MODE" = 0755 ] || exit 6
+		[ "$PARENT_MODE" = 0755 ] || { printf 'archive guard prior-mode\n'; exit 6; }
 	else
-		# A temporary is never boot intent. Only discard a complete next
-		# checkpoint derived from the independently verified published state.
-		boot_temps check || die 'unrecognized boot temporary'
+		# A temporary is never boot intent. Accept complete checkpoints
+		# or a matching sealed prefix of an unpublished link restore.
+		boot_temps check || temporary_refusal 'unrecognized boot temporary'
 		archive_dir "$STATE" tighten || die 'cannot secure journal'
 		if ! exists "$SAVED"; then mkdir "$SAVED" || die 'cannot create saved directory'; fi
 	fi
@@ -3197,7 +3471,7 @@ purge_tool() {
 purge_refuse() { printf 'check purge refuse %s\n' "$1"; exit 4; }
 purge() (
 	[ -n "$PACKAGE_DIGEST" ] && [ "$INVALID" = 0 ] || purge_refuse package
-	! exists "$ROOT/sysupgrade.tgz" || purge_refuse upgrade
+	! exists "$ROOT/sysupgrade.tgz" && ! exists "$ROOT/tmp/sysupgrade.tar" || purge_refuse upgrade
 	safe_parent || preparable_parent || purge_refuse permissions
 	case "$PHASE" in
 	none)
@@ -3206,11 +3480,17 @@ purge() (
 	removed)
 		check_recovery
 		[ "$OLD_OPTIONS" = core ] || purge_refuse recovery
+		if checkpoint_present; then purge_refuse recovery; fi
 		if [ "$RECOVERY_REVIEW" = 1 ]; then
-			# Only registration from the signed same-version cache can leave
-			# a sealed duplicate unresolved. No restore, upgrade or deletion.
-			[ "$CMD" = update ] && [ "$offline" = 1 ] && [ "$MISSING_SOURCE" = 0 ] &&
-				[ -n "$OLD_DIGEST" ] && grep -q "^D$TAB" "$MAN" || purge_refuse recovery
+			# A missing cache can be filled for the registered version
+			# without consuming a sealed journal or replacing any cache.
+			[ "$CMD" = update ] && [ -n "$OLD_DIGEST" ] || purge_refuse recovery
+			case "$offline" in
+			1) [ "$MISSING_SOURCE" = 0 ] &&
+				{ [ "$CUSTOM_INIT" = 1 ] || grep -q "^D$TAB" "$MAN"; } || purge_refuse recovery ;;
+			3) [ "$cache_action" = missing ] || purge_refuse recovery ;;
+			*) purge_refuse recovery ;;
+			esac
 			check_archive
 		fi
 		verify_final >/dev/null || purge_refuse verify
@@ -3436,7 +3716,7 @@ END
 		exit 0
 	fi
 	if [ "$offline" = 3 ]; then
-		# Direct package hook only. A missing directory and an invalid
+		# Direct package hook or explicit refresh-cache. A missing directory and an invalid
 		# existing cache are different states, even on a first install.
 		cache_action=replace
 		if status=$(cache_status 2>/dev/null); then
@@ -3703,10 +3983,7 @@ fi
 report_status() {
 	[ "$INVALID" = 0 ] || exit 3
 	printf 'gl-fygc-helper %s\nroot %s %s\nfirmware %s\npackage-manager %s\n' "$VERSION" "${ROOT:-/}" "$MODE" "$FW" "$PM"
-	# Report only the product identifier, never a hostname or serial.
-	if [ "$MODE" = live ] && [ ! -L /tmp/sysinfo ] && [ ! -L /tmp/sysinfo/model ] && [ -f /tmp/sysinfo/model ]; then
-		awk 'NR==1 {if ($1=="GL.iNet" && $2 ~ /^GL-[A-Z]+[0-9]+[A-Z]*$/ && length($2)<=20) print "model", $2; exit}' /tmp/sysinfo/model
-	fi
+	report_model
 	while read -r line; do [ -z "$line" ] || printf 'pkg %s\n' "$line"; done <<END
 $PKGREC
 END
@@ -3767,7 +4044,13 @@ END
 		case "$PHASE" in
 		removing|restoring)
 			aggregate=partial
-			recovery_choices 2>/dev/null || : ;;
+			if [ "$LINK_INTENT" = 1 ]; then
+				printf 'interrupted firmware links\n'
+			elif [ "$OLD_ENGINE" != "$VERSION" ]; then
+				printf 'interrupted engine %s\n' "$OLD_ENGINE"
+			else
+				recovery_choices 2>/dev/null || :
+			fi ;;
 		esac
 	fi
 	if exists "$SCAN_DIR"; then scan_report; fi
@@ -3777,6 +4060,16 @@ END
 		check_recovery
 		if [ "$ARCHIVE_MPTUN" = 1 ]; then printf 'archive required\n'; fi
 		[ "$RECOVERY_REVIEW" = 0 ] || printf 'recovery review\n'
+		if [ "$CUSTOM_INIT:$MISSING_SOURCE" = 1:0 ]; then printf 'review custom startup\n'; fi
+		if checkpoint_present; then
+			if [ "$RECOVERY_REVIEW:$ARCHIVE_MPTUN" = 0:0 ]; then
+				if pending_links sealed; then printf 'interrupted firmware links\n'
+				else printf 'checkpoint pending removed\n'; fi
+				aggregate=partial
+			else printf 'checkpoint pending\n'; fi
+		elif firmware_links >/dev/null 2>&1; then printf 'startup defaults available\n'; fi
+	elif [ "$PHASE" = removed ] && checkpoint_present; then
+		printf 'checkpoint pending\n'
 	fi
 	if [ -n "$PACKAGE_DIGEST" ] && [ "${FYGC_CORE_ONLY:-0}" = 1 ]; then
 		printf 'purge supported\n'
@@ -4012,6 +4305,14 @@ elif [ "$cron_before" = active ] || [ "$cron_before" = pending ]; then
 	fi
 fi
 recover_temps check || die 'unresolved journal temporary'
+# A clean, sealed removal needs no rewrite to cancel an unpublished restore.
+if [ "$CMD:$YES:${FYGC_CORE_ONLY:-0}:$PHASE" = remove:1:0:removed ] &&
+	pending_links && verify boot >/dev/null; then
+	action 'discard unpublished checkpoint'
+	if [ "$DRY" = 0 ]; then pending_links cancel || die 'cannot cancel pending restore'; fi
+	verify
+	exit $?
+fi
 # The remainder renders a detailed CLI plan and queries every service a
 # second time. Status only needs the preflight decision, never that plan.
 if [ "$DRY" = 1 ] && [ "${1:-}" = recovery-preview ]; then exit 0; fi
@@ -4038,19 +4339,8 @@ if [ "$CMD" = remove ] && [ "$PHASE" = none ] && [ "$MODE" != image ] && ! safe_
 	fi
 	die 'unsafe configuration directory permissions'
 fi
-if [ "$REPAIR_PARENT" = 1 ]; then
-	# All refusal and confirmation checks passed. Pin the locked directory,
-	# remove group write only, then return for full revalidation under lock.
-	first_boot_archive || exit 6
-	(
-		# BusyBox ash and dash provide -ef. A missing identity test fails closed.
-		# shellcheck disable=SC3013
-		cd -P "$ROOT/etc" && [ "$(pwd -P)" = "$ROOT/etc" ] &&
-			[ . -ef /proc/$$/fd/9 ] && exact_dir "$ROOT/etc" drwxrwxr-x &&
-			chmod g-w . && exact_dir "$ROOT/etc" drwxr-xr-x
-	) || exit 6
-	exit 7
-fi
+# Finish preflight without passing a copy of the caller's pipe to stop scripts.
+if [ "$REPAIR_PARENT" = 1 ]; then return 23; fi
 retire_late_job() {
 	action "retire late copy $AW"
 	if [ "$DRY" = 0 ]; then
@@ -4354,6 +4644,7 @@ fi
 # Share this pass only within a single locked status read. A request to
 # recover always starts again with its own lock and its own journal read.
 recovery_choices() (
+	[ "$LINK_INTENT" = 0 ] || exit 1
 	case "${1:-}:$PHASE" in
 	:removing) choices='resume-removal rollback-removal' ;;
 	:restoring) choices=retry-restore ;;
@@ -4457,13 +4748,35 @@ recovery_token() (
 	case "$hash" in *[!0-9a-f]*) exit 1 ;; esac
 	[ "${#hash}" = 64 ] && printf '%s\n' "$hash"
 )
+repair_boot_parent() {
+	# All refusal and confirmation checks passed. Pin the locked directory,
+	# remove group write only, then return for full revalidation under lock.
+	parent_temp_guard || temporary_refusal 'unrecognized retained temporary'
+	first_boot_archive || exit 6
+	(
+		# BusyBox ash and dash provide -ef. A missing identity test fails closed.
+		# shellcheck disable=SC3013
+		cd -P "$ROOT/etc" && [ "$(pwd -P)" = "$ROOT/etc" ] &&
+			[ . -ef /proc/$$/fd/9 ] && exact_dir "$ROOT/etc" drwxrwxr-x &&
+			chmod g-w . && exact_dir "$ROOT/etc" drwxr-xr-x
+	) || { printf 'archive guard chmod\n'; exit 6; }
+	exit 7
+}
 # CMD and DRY above are confined to the recovery_token preview.
 # shellcheck disable=SC2031
 dispatch() {
 	case "$CMD" in
 	verify) [ "$INVALID" = 0 ] || exit 3; verify_final; exit $? ;;
 	status) report_status ;;
-	reapply) remove >&2 && printf 'reapplied\n'; return ;;
+	reapply)
+		remove_rc=0
+		remove >&2 || remove_rc=$?
+		case "$remove_rc:$REPAIR_PARENT" in
+		23:1) repair_boot_parent ;;
+		0:0) printf 'reapplied\n' ;;
+		*) return "$remove_rc" ;;
+		esac
+		return ;;
 	esac
 	if [ -n "$RECOVERY_ACTION" ]; then
 		expected=$(recovery_choices "$RECOVERY_ACTION") && [ -n "$expected" ] &&
