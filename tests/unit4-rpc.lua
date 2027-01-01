@@ -40,13 +40,17 @@ local function expect(method, args, desired, ...)
           method .. " expected " .. desired .. ", got " .. tostring(result[key]))
     local fields = {mode=true, installed=true, available=true, warning=true, notice_id=true, last_check=true}
     for k in pairs(result) do
-        check(k == "ok" or k == key or
+        check(k == "ok" or k == key or (k=="retained" and method=="status" and desired=="stock") or (k=="modified" and method=="remove" and desired=="refused") or
+            (k == "control" and method=="restore" and desired=="refused" and result[k]=="restore_links") or
+            (k == "blocked_interface" and result.interrupted=="removing" and result.firmware_defaults and
+                (result[k]=="wg1" or result[k]=="mptun0")) or
             (k == "control" and method == "remove" and desired == "refused" and
-                (result[k]=="goodpas" or result[k]=="s2s" or result[k]=="hwswitch")) or
+                (result[k]=="goodpas" or result[k]=="s2s" or result[k]=="hwswitch" or result[k]=="inventory" or result[k]=="record"
+                 or result[k]=="wg1" or result[k]=="mptun0")) or
             (k == "checkpoint_files" and result.checkpoint_pending and (result[k]=="present" or result[k]=="removed")) or
             (k == "checkpoint_pending" and success and result[k] == true) or
             (k == "custom_init" and result.recovery_review and result[k] == true) or
-            (k == "mesh" and success and result[k] == true) or
+            ((k == "firmware_defaults" or k == "mesh") and success and result[k] == true) or
             (k == "device" and success and type(result.device) == "table") or
             (k == "recorded_engine" and result.interrupted and result[k] == "1.0.6") or
             ((k == "firmware_links" or k == "pending_links") and result.interrupted == "restoring" and result[k] == true) or
@@ -61,7 +65,7 @@ local function expect(method, args, desired, ...)
             (k == "cloud_missing" and method == "status" and result[k] == true and
              (desired == "removed" or result.review_only)) or ((k == "unrecognized" or (k == "review_only" and result[k] == true)) and
             (desired == "stock" or desired == "partial" or desired == "incomplete_removal")) or (success and (k == "components" or (k == "packaged" and result[k] == true) or
-            (k == "updatable" and result[k] == true and result.packaged == true and not result.recovery_review
+            (k == "updatable" and result[k] == true and result.packaged == true and (not result.recovery_review)
                 and (desired == "stock" or desired == "removed")) or
             (k == "cache" or k == "registration") or
             (k == "registration_required" and result[k] == true and result.registration == "absent") or
@@ -96,6 +100,11 @@ local function expect(method, args, desired, ...)
             check((checked:find("FYGC_NO_ARCHIVE=1 ",1,true) ~= nil) == (args.confirm ~= "restore_archive"), "archive guard")
         end
         if purge[item.action] or update[item.action] then checked = checked:gsub("%-%-[a-z%-]+ ", "", 1) end
+        if (item.action=="remove" and args.confirm=="remove_defaults_v1") or
+           (item.action=="isolate-scan" and args.confirm:match("^isolate%-defaults:")) then
+            check(checked:find(item.action.." --yes --firmware-defaults </dev/null",1,true),"defaults command")
+            checked = checked:gsub("%-%-yes %-%-firmware%-defaults ", "", 1)
+        end
         if item.action == "prepare" then
             check(checked:find("prepare --confirm-0755 >/dev/null </dev/null", 1, true), "prepare command")
             checked = checked:gsub("%-%-confirm%-0755 ", "", 1)
@@ -526,6 +535,9 @@ expect("restore", restore, "recovery_review", review, clean)
 expect("restore", restore, "recovery_review", removed, clean, step("restore", "", 13))
 expect("restore", restore, "checkpoint", removed, clean, step("restore", "check checkpoint pending\n", 13))
 expect("restore", restore, "recovery_review", removed, clean, step("restore", "check checkpoint pending\nextra\n", 13))
+local unsealed = step("status","fygc removed\nrecovery review\nstate stock\n")
+expect("status", {}, "partial", unsealed)
+expect("remove", remove, "wrong_state", unsealed)
 expect("status", {}, "failed", step("status", "fygc none\nrecovery review\nstate stock\n"))
 expect("status", {}, "failed", step("status", "fygc removed\nrecovery review\nrecovery review\nstate removed\n"))
 expect("status", {}, "verify_failed", removed, step("verify", "verify clean\n", 1))
@@ -554,6 +566,12 @@ do
     check(not paused.interrupted and not paused.actions and not paused.updatable, "paused reapply capabilities")
     for marker, expected in pairs({
         ["check goodpas refuse enabled"]="goodpas", ["check s2s refuse enabled"]="s2s",
+        ["check ownership refuse firmware"]="inventory", ["check recovery refuse existing"]="record",
+        ["check interface refuse gl_s2s"]="wg1", ["check interface refuse mptun"]="mptun0",
+        ["check interface refuse gl_s2s extra"]=false, ["check interface refuse other"]=false,
+        ["check interface refuse mptun\ncheck interface refuse gl_s2s"]=false,
+        ["check ownership refuse firmware trailing"]=false,
+        ["check recovery refuse existing\ncheck ownership refuse firmware"]=false,
         ["check hwswitch refuse assigned"]="hwswitch", ["check dependent refuse extra"]=false,
         ["check hwswitch refuse assigned extra"]=false, ["xcheck s2s refuse enabled"]=false,
         ["check retained-mptun refuse enabled"]=false, ["check runtime refuse stopped"]=false,
@@ -567,6 +585,11 @@ do
     end
 end
 expect("remove", remove, "refused", stock, step("remove", "private", 4))
+for _,suffix in ipairs({"","extra\n","check restore refuse links\n"}) do
+    local _,_,_,result = expect("restore",restore,"refused",removed,clean,
+        step("restore","check restore refuse links\n"..suffix,4))
+    check(result.control==(suffix=="" and "restore_links" or nil), "restore link refusal marker")
+end
 expect("remove", remove, "confirmation_required", stock, step("remove", "private", 5))
 expect("remove", remove, "failed", stock, step("remove", "private", 3))
 expect("remove", remove, "update_repair", stock, step("remove", "", 15))
@@ -579,6 +602,10 @@ expect("remove", remove, "removed", stock, step("remove"), removed, clean)
 expect("restore", restore, "verify_failed", removed, clean, step("restore"), partial)
 do
     local _, _, _, result = expect("restore", restore, "stock", removed, clean, step("restore"), stock)
+    local hash = string.rep("a",64)
+    local _, _, _, kept_code = expect("status", {}, "stock", step("status","fygc none\nevidence /etc/init.d/rtty "..hash.."\nstate stock\n"))
+    check(kept_code.retained[hash]=="/etc/init.d/rtty","retained code missing")
+    expect("status", {}, "failed", step("status","fygc none\nevidence /etc/init.d/rtty bad\nstate stock\n"))
     check(result.archived == nil, "unexpected archive")
     local needed = step("status","fygc removed\narchive required\nstate removed\n")
     local kept = step("status","fygc none\narchive present\nstate stock\n")
@@ -661,15 +688,12 @@ if fixture then
     local after = actual("status", "removed")
     local verified = actual("verify", "verify")
     local expected = {cloud=true, terminal=true, s2s=true, goodpas=true}
-    for _, name in ipairs({"single","mixed"}) do
-        local _, _, _, result = expect("remove", remove, "refused", before, actual("remove",name,4))
-        check(result.control == (name=="single" and "goodpas" or nil), "real refusal " .. name)
-    end
-    inventory(expect("remove", remove, "removed", before, step("remove"), after, verified), expected)
+    local defaults_request = {confirm="remove_defaults_v1"}
+    inventory(expect("remove", defaults_request, "removed", before, step("remove"), after, verified), expected)
     local restored = actual("status", "restored")
     inventory(expect("restore", restore, "stock", after, verified, step("restore"), restored), expected)
     local unknown = actual("status", "unknown")
-    local _, _, _, warning = expect("remove", remove, "incomplete_removal", unknown,
+    local _, _, _, warning = expect("remove", defaults_request, "incomplete_removal", unknown,
         actual("remove", "partial-result", 19), actual("status", "partial"))
     check(warning.review_only and #warning.unrecognized.binary == 64, "missing helper digest")
 end
@@ -758,6 +782,12 @@ do
     end
     expect("status", {}, "failed", interrupted("resume-removal","removing",changed))
     expect("status", {}, "failed", step("status", "fygc removed\n" .. changed .. "state removed\n"))
+    do
+        local _,_,_,changed = expect("remove",{confirm="remove_defaults_v1"},"refused",
+            stock,step("remove","modified /usr/sbin/rtty "..token.."\ncheck changed refuse /usr/sbin/rtty\n",4))
+        check(changed.modified["/usr/sbin/rtty"] == token,"missing checksum")
+        expect("status", {}, "failed", step("status","fygc removed\ncan discard-settings "..token.."\nstate removed\n"))
+    end
     for name, phase in pairs({["resume-removal"]="removing", ["rollback-removal"]="removing",
                                ["retry-restore"]="restoring"}) do
         local before = interrupted(name,phase)
@@ -784,6 +814,27 @@ do
                           "isolate-scan:"..token:upper(),"rollback-removal:"..token.."0"}) do
         expect("recover",{confirm=bad},"invalid_args")
     end
+    expect("remove",{confirm="remove_defaults_v1"},"removed",stock,step("remove"),removed,clean)
+    expect("recover",request("isolate-defaults"),"removed",stock,step("isolate-scan","scan isolated\n"),removed,clean)
+    local _,_,_,defaults = expect("status",{},"removed",step("status","fygc removed\nfirmware defaults\nstate removed\n"),clean)
+    check(defaults.firmware_defaults, "missing defaults flag")
+    for _,device in ipairs({"mptun0","wg1"}) do
+        local prefix = "fygc removing\nfirmware defaults\n"
+        local line = "interrupted interface "..device.."\n"
+        local _,_,_,report=expect("status",{},"partial",step("status",prefix..line.."state partial\n"))
+        check(report.blocked_interface==device and not report.actions,"missing or actionable interface refusal")
+        for _,pair in ipairs({{"restoring","partial"},{"removed","removed"},{"removing","removed"}}) do
+            expect("status",{},"failed",step("status","fygc "..pair[1].."\nfirmware defaults\n"..line.."state "..pair[2].."\n"))
+        end
+        for _,bad in ipairs({line..line, line.."interrupted engine 1.0.6\n", "interrupted interface other\n"}) do
+            expect("status",{},"failed",step("status",prefix..bad.."state partial\n"))
+        end
+        expect("status",{},"failed",interrupted("resume-removal","removing","firmware defaults\n"..line))
+        expect("status",{},"failed",step("status","fygc removing\n"..line.."state partial\n"))
+    end
+    expect("status",{},"failed",step("status","fygc removed\nfirmware defaults\nfirmware defaults\nstate removed\n"))
+    expect("status",{},"missing_record",step("status","check recovery refuse missing\n",3))
+    expect("status",{},"failed",step("status","check recovery refuse missing\nextra\n",3))
     local newRemove = {confirm="remove_scan_v1"}
     expect("remove",remove,"schedule_conflict",stock,step("remove","scan "..token.."\n",21))
     expect("remove",newRemove,"removed",stock,step("remove"),removed,clean)

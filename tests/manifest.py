@@ -34,10 +34,15 @@ class ManifestTests(unittest.TestCase):
         self.key = self.work / "fixture.pub"
         self.key.write_bytes(b"untrusted comment: fixture\n" + base64.b64encode(b"Ed" + bytes(range(1, 41))) + b"\n")
 
-    def invoke(self, apk=APK, published=None, keyed=True, firmware_warning=False, signed=True):
+    def invoke(self, apk=APK, published=None, keyed=True, firmware_warning=False, signed=True,
+               public_key=None, installer=False):
         extra = ["--update-key", self.key, *self.reserves] if keyed else []
         if signed:
             extra.extend(["--apk-sign-key", self.ec])
+        if public_key is not None:
+            extra.extend(["--apk-public-key", public_key])
+        if installer:
+            extra.append("--installer")
         if firmware_warning:
             extra.append("--firmware-warning")
         if published is not None:
@@ -88,6 +93,68 @@ class ManifestTests(unittest.TestCase):
         _, engine, verifier, _ = module["installer_inputs"](next(self.out.glob("*.ipk")))
         self.assertEqual(module["embedded"](engine, b"RESERVE_APK"), b"")
         self.assertEqual(module["embedded"](verifier, b"RESERVE_USIGN"), b"")
+
+    def test_explicit_public_key(self):
+        pub = self.work / "working public.pem"
+        subprocess.run(["openssl", "pkey", "-in", self.ec, "-pubout", "-out", pub], check=True)
+        for reserves in (self.reserves, []):
+            self.reserves = reserves
+            self.out = legacy = self.work / f"legacy-{len(reserves)}"
+            result = self.invoke(published=self.published, installer=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.out = self.work / f"explicit-{len(reserves)}"
+            result = self.invoke(published=self.published, public_key=pub, installer=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for item in legacy.iterdir():
+                if item.suffix == ".apk":
+                    # ECDSA signatures and the manifest's APK size/hash can vary.
+                    def dump(path):
+                        return subprocess.check_output([APK, "adbdump", "--format", "json", path])
+                    self.assertEqual(dump(item), dump(self.out / item.name))
+                elif item.name == "release":
+                    self.assertEqual(item.read_bytes().splitlines()[:-1],
+                                     (self.out / item.name).read_bytes().splitlines()[:-1])
+                else:
+                    self.assertEqual(item.read_bytes(), (self.out / item.name).read_bytes())
+
+    def test_only_mkpkg_needs_signing_key(self):
+        pub = self.work / "working.pem"
+        subprocess.run(["openssl", "pkey", "-in", self.ec, "-pubout", "-out", pub], check=True)
+        # The supplied path is a directory. Only the mkpkg stand-in can map it
+        # to the test key. Any attempt to derive a public key from it must fail.
+        proxy = self.work / "apk"
+        proxy.write_text(f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+if args[0] == "mkpkg":
+    pos = args.index("--sign-key") + 1
+    assert args[pos] == {str(self.work.resolve())!r}
+    args[pos] = {str(self.ec)!r}
+os.execv({str(Path(APK).resolve())!r}, ["apk", *args])
+""")
+        proxy.chmod(0o700)
+        self.ec = self.work
+        self.assertNotEqual(self.invoke(apk=proxy).returncode, 0)
+        self.assertFalse(self.out.exists())
+        result = self.invoke(apk=proxy, public_key=pub)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_bad_explicit_key_never_falls_back(self):
+        other = self.work / "other"
+        other.mkdir()
+        unrelated = reserve_args(other)[3]
+        for key in (unrelated, self.reserves[3], self.work / "missing", self.ec, ""):
+            with self.subTest(key=key):
+                self.assertNotEqual(self.invoke(public_key=key).returncode, 0)
+                self.assertFalse(self.out.exists())
+
+    def test_signing_key_alias_rejected_before_reading(self):
+        alias = self.work / "alias.pub"
+        alias.hardlink_to(self.ec)
+        result = self.invoke(public_key=alias)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"public key path points to the APK signing key", result.stderr)
+        self.assertFalse(self.out.exists())
 
     def test_invalid_or_missing_reserves(self):
         public = self.work / "working.pem"

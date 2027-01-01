@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Isolated update integration. Run in a networkless bwrap PID namespace.
 Run once normally, once with FYGC_TEST_RESERVE=1 for promotion, and once
-with FYGC_TEST_LEGACY=1.0.6 (or 1) and 1.0.7 or 1.0.8 for tagged upgrade sources.
+with FYGC_TEST_LEGACY=1.0.6 (or 1) and 1.0.7, 1.0.8 or 1.0.9 for tagged upgrade sources.
 FYGC_TEST_SINGLE=1 checks a working-only build. Combine with FYGC_TEST_RESERVE=1
 to check rejection of the same signer when its public files were omitted.
 FYGC_TEST_MIXED=apk or usign switches just that signer to the reserve.
@@ -72,7 +72,7 @@ with TemporaryDirectory(dir=root / "tests/tmp") as temp:
         foreign.mkdir()
         reserve_args(foreign, usign)
     use_reserve = recovery or mixed == "usign"
-    signing = args
+    signing = [*args, "--apk-public-key", keys / "test.pub"]
     if recovery or mixed:
         private = work / ("apk.pem" if mixed == "usign" else "reserve.pem")
         if mixed == "foreign":
@@ -87,7 +87,7 @@ with TemporaryDirectory(dir=root / "tests/tmp") as temp:
     tag_version = os.environ.get("FYGC_TEST_LEGACY", "")
     if tag_version == "1":
         tag_version = "1.0.6"
-    assert tag_version in ("", "1.0.6", "1.0.7", "1.0.8")
+    assert tag_version in ("", "1.0.6", "1.0.7", "1.0.8", "1.0.9")
     legacy = tag_version == "1.0.6"
     cache_only = os.environ.get("FYGC_TEST_CACHE_ONLY") == "1"
     single = os.environ.get("FYGC_TEST_SINGLE") == "1"
@@ -339,7 +339,8 @@ esac ;; esac
             call = 'if ! "$verifier" "$next" "$other" companion' if legacy else 'if ! fetch_companion'
             script = redirect(script, call, 'verifier=$OFF/usr/bin/fygc-verify; ' + call)
             if phase == "removed":
-                script = redirect(script, "wc -c <", '"$WORK/tools/padded-wc" -c <', 20 if legacy else (24 if tag_version else 27))
+                count = {"1.0.6": 20, "1.0.7": 24, "1.0.8": 24, "1.0.9": 27, "": 27}[tag_version]
+                script = redirect(script, "wc -c <", '"$WORK/tools/padded-wc" -c <', count)
             engine.write_text(script)
             if registered:
                 db = base / ("usr/lib/opkg/status" if pm == "opkg" else "lib/apk/db/installed")
@@ -415,7 +416,8 @@ esac ;; esac
                     f.write("\nP:gl-fygc-helper\n" if pm == "apk" else "\nPackage: gl-fygc-helper\nStatus: install user installed\n")
                 assert "registration present" in invoke("status")
                 assert "check purge refuse recovery" in invoke("purge", "--dry-run", rc=4)
-                invoke("update", "--confirm-removed", rc=4)
+                assert "legacy update safe" in invoke("status")
+                invoke("update", "--confirm-removed", scenario="corrupt", requests=3, rc=14)
                 assert saved == snapshot(base / "etc")
                 print(pm, "custom startup registration preserved journal and review", flush=True)
                 continue
@@ -498,8 +500,8 @@ esac ;; esac
                 dashboard.chmod(0o755)
                 env["CHANNEL"] = "download/v0.3.0"
                 if phase == "removed":
-                    # Missing firmware source blocks restoration and upgrades, but an
-                    # intact sealed journal permits filling an empty same-version cache.
+                    # A missing restore source does not block registered helper updates.
+                    # Keep the sealed journal intact through cache and version checks.
                     source = base / "rom/etc/init.d/rtty"
                     journal = base / "etc/gl-fygc-helper"
                     journal.chmod(0o755)
@@ -534,7 +536,10 @@ esac ;; esac
                     source.rename(base / "missing-init")
                     preserved = snapshot(journal)
                     assert "recovery review" in invoke("status")
-                    invoke(*command, rc=4)
+                    del env["CHANNEL"]
+                    invoke(*command, scenario="corrupt", rc=14, requests=3)
+                    assert not cache.exists() and snapshot(journal) == preserved
+                    env["CHANNEL"] = "download/v0.3.0"
                     record = journal / "state"
                     sealed = record.read_bytes()
                     record.write_bytes(b"".join(row for row in sealed.splitlines(keepends=True)
@@ -547,7 +552,15 @@ esac ;; esac
                     check_cache(cache_source)
                     check_status("ready")
                     assert "recovery review" in invoke("status")
-                    invoke(*command, rc=4)
+                    del env["CHANNEL"]
+                    assert invoke(*command, requests=2) == "current 0.3.0\n"
+                    # Scheduled checks and changing consent use the same guarded
+                    # update path. Neither may consume the historical journal.
+                    invoke("preferences", "automatic")
+                    invoke("scheduled", requests=2)
+                    invoke("preferences", "manual")
+                    assert "recovery review" in invoke("status")
+                    env["CHANNEL"] = "download/v0.3.0"
                     assert snapshot(journal) == preserved and snapshot(off) == native_before
                     shutil.rmtree(cache)
                     (base / "missing-init").rename(source)

@@ -73,7 +73,7 @@ for pm in opkg apk; do
 	check grep -qxF 'state stock' "$work/out"
 	check grep -qxF 'preparation required' "$work/out"
 	unchanged 12 remove --dry-run
-	unchanged 12 remove
+	unchanged 5 remove
 	unchanged 12 remove --yes
 	unchanged 2 prepare
 	unchanged 2 prepare --yes
@@ -91,10 +91,10 @@ for pm in opkg apk; do
 	unchanged refuse prepare --confirm-0755
 	# The second invocation must repeat preflight even after preparation succeeded.
 	echo ERROR >"$root/tmp/procd-gl-cloud"
-	unchanged 4 remove
+	unchanged 4 remove --yes
 	rm "$root/tmp/procd-gl-cloud"
 	unchanged 0 remove --dry-run
-	run 0 remove
+	run 0 remove --yes
 	check grep -qxF 'parent=0755' "$root/$state/state"
 	unchanged 0 verify
 	unchanged 0 reapply
@@ -121,29 +121,39 @@ for pm in opkg apk; do
 	(cd "$root" && find "$state" -type f -print | tar -czf "$work/keep.tgz" -T -)
 	# GL eMMC restores an uncompressed tar in sticky /tmp. Model an
 	# interrupted upgrade with the same payload and restored parent modes.
-	# Files can return while the removal receipt and a truncated next
-	# checkpoint survive. No failed boot check may mutate this fixture.
-	fixture checkpoints ddns-on
-	(cd "$root" && tar -xzf "$work/keep.tgz")
-	cp "$work/keep.tgz" "$root/sysupgrade.tgz"
-	chmod 600 "$root/sysupgrade.tgz"
-	temp=$root/$state/state.tmp.987
+	# Unpublished state prefixes never authorize a change by themselves.
 	for size in 0 1 80; do
+		fixture "checkpoint-$size" ddns-on
+		(cd "$root" && tar -xzf "$work/keep.tgz")
+		cp "$work/keep.tgz" "$root/sysupgrade.tgz"
+		chmod 600 "$root/sysupgrade.tgz"
+		mkdir -p "$root/$state/saved"
+		temp=$root/$state/state.tmp.987
 		head -c "$size" "$root/$state/state" >"$temp"
 		chmod 600 "$temp"
+		chmod 775 "$root/etc"
+		chmod 755 "$root/$state" "$root/$state/saved"
+		# A private prefix is disposable only with independently verified
+		# intent. A single extra byte outside that prefix must fail closed.
+		cp "$temp" "$work/prefix"
+		printf '!' >>"$temp"
 		for parent in 775 755; do
 			chmod "$parent" "$root/etc"
-			chmod 755 "$root/$state" "$root/$state/saved"
 			unchanged 3 reapply
 			check grep -qx 'archive guard temporary' "$work/out"
 			FYGC_CORE_ONLY=1 unchanged 0 status
 			check grep -qx 'checkpoint pending' "$work/out"
 			check grep -qx 'permission recovery unavailable' "$work/out"
 		done
-		chmod 700 "$root/$state" "$root/$state/saved"
-		FYGC_CORE_ONLY=1 unchanged 0 status
-		check grep -qx 'state stock' "$work/out"
-		check grep -qx 'checkpoint pending' "$work/out"
+		chmod 775 "$root/etc"
+		cp "$work/prefix" "$temp"
+		mv "$root/sysupgrade.tgz" "$work/held"
+		unchanged 6 reapply
+		mv "$work/held" "$root/sysupgrade.tgz"
+		mode_only 7 reapply
+		run 0 reapply
+		check test ! -e "$temp"
+		run 0 verify
 	done
 	for variant in plain manual late loose missing root-mode rom-mode journal stat unreadable chmod second unsafe both altered mismatch duplicate linked writable; do
 		fixture "emmc-$variant" ddns-on
@@ -169,6 +179,7 @@ for pm in opkg apk; do
 				chmod 775 "$root/etc"
 			fi
 			if [ "$variant" = missing ]; then
+				mkdir -p "$root/$state/saved/etc/config"
 				echo x >>"$root/$state/saved/etc/config/gl-cloud"
 				FYGC_CORE_ONLY=1 unchanged 0 status
 				check grep -qx 'permission recovery unavailable' "$work/out"
@@ -266,33 +277,22 @@ for pm in opkg apk; do
 	check test "$(stat -c %a "$root/etc")" = 755
 	no_offer
 
-	for variant in bound mesh; do
+	# Permission preparation alone does not stop a service or remove files.
+	for variant in s2s-on goodpas-on bound mesh; do
 		fixture "$variant" "$variant"
 		unchanged 0 prepare --dry-run
-		if [ "$variant" = mesh ]; then
-			unchanged 12 remove
-			mode_only 0 prepare --confirm-0755
-			unchanged 0 remove --dry-run
-			run 0 remove
-			unchanged 0 verify
-			continue
-		fi
-		check grep -qxF "check $variant removal-confirmation-required" "$work/out"
-		unchanged 2 prepare --confirm-0755 --yes
 		unchanged 5 remove
 		unchanged 12 remove --yes
 		mode_only 0 prepare --confirm-0755
-		unchanged 5 remove --dry-run
-		unchanged 5 remove
-		check grep -qxF "check $variant confirm" "$work/out"
-		check grep -qF 'gl-fygc-helper remove --yes --dry-run' "$work/out"
-		unchanged 0 remove --yes --dry-run
+		unchanged 0 remove --dry-run
+		run 0 remove --yes
+		unchanged 0 verify
 	done
 	for trial in unsafe root rom setgid archive dangling journal dangling-state alias runtime \
-		partial removed none dependent hwswitch s2s-on goodpas-on changed-bin; do
+		partial removed none dependent hwswitch changed-bin; do
 		variant=stock
 		case "$trial" in
-		partial|removed|none|dependent|hwswitch|s2s-on|goodpas-on|changed-bin) variant=$trial ;;
+		partial|removed|none|dependent|hwswitch|changed-bin) variant=$trial ;;
 		esac
 		fixture "$trial" "$variant"
 		case "$trial" in

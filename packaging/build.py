@@ -200,15 +200,19 @@ def main():
     files = payload(args.update_key, args.apk_sign_key, args.apk_public_key,
                     args.reserve_update_key, args.reserve_apk_public_key)
     args.out.mkdir(parents=True, exist_ok=not args.apk_public_key)
+    write_packages(args.out, files, args.apk, args.apk_sign_key)
+
+
+def write_packages(out, files, apk, sign_key):
     version = re.search(rb'^VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$', files["usr/bin/gl-fygc-helper"][0], re.M)
     if not version:
         raise ValueError("Missing engine version")
     release = version[1].decode()
     digest = hashlib.sha256(files["usr/bin/gl-fygc-helper"][0]).hexdigest().encode()
     hook = (ROOT / "packaging/reload").read_bytes().replace(b"@ENGINE_HASH@", digest)
-    build_ipk(args.out, release, files, hook)
-    if args.apk:
-        build_apk(args.out, release, files, hook, args.apk, args.apk_sign_key)
+    build_ipk(out, release, files, hook)
+    if apk:
+        build_apk(out, release, files, hook, apk, sign_key)
 
 
 if __name__ == "__main__":

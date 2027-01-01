@@ -184,15 +184,15 @@ for pm in ("opkg", "apk"):
         env["FYGC_CORE_ONLY"] = "1"
         assert b"purge supported\n" in run(0, "status")
         if phase == "removed":
-            # The archived configuration will never overwrite a foreign
-            # owner's settings. Removal of FYGC must preserve the journal.
+            # Restore requires a matching firmware inventory. Purge uses its
+            # own package ownership and leaves the removal marker alone.
             lists = base / ("usr/lib/opkg/info" if pm == "opkg" else "lib/apk/packages")
             unknown = lists / "unknown.list"
             unknown.symlink_to("missing")
             try:
-                assert b"recovery review\n" in run(0, "status")
-                run(4, *apply)
-                run(13, "restore")
+                assert b"firmware defaults\n" in run(0, "status")
+                run(4, "restore", "--dry-run")
+                run(4, "restore")
             finally:
                 unknown.unlink()
             assert baseline == snapshot(base)
@@ -209,9 +209,9 @@ for pm in ("opkg", "apk"):
             held = required.with_suffix(".held")
             required.rename(held)
             try:
-                assert b"recovery review\n" in run(0, "status")
-                run(4, *apply)
-                run(13, "restore")
+                assert b"firmware defaults\n" in run(0, "status")
+                run(4, "restore", "--dry-run")
+                run(4, "restore")
             finally:
                 held.rename(required)
             assert baseline == snapshot(base)
@@ -365,7 +365,7 @@ for pm in ("opkg", "apk"):
                             f.write("/etc/init.d/mptun\n/etc/config/mptun\n")
             env.pop("FYGC_CORE_ONLY", None)
             env["FYGC_ROOT"] = str(old)
-            run(0, "remove")
+            run(0, "remove", "--yes")
             shutil.copytree(old / "etc/gl-fygc-helper", migrated / "etc/gl-fygc-helper")
             env["FYGC_ROOT"] = str(migrated)
             script = migrated / engine
@@ -377,16 +377,19 @@ for pm in ("opkg", "apk"):
             config.write_bytes(generated)
             run(0, "reapply")
             env["FYGC_CORE_ONLY"] = "1"
-            assert b"recovery review" in run(0, "status")
-            run(4, "purge", "--dry-run")
+            assert b"firmware defaults" in run(0, "status")
+            assert b"keep private recovery data" in run(0, "purge", "--dry-run")
             del env["FYGC_CORE_ONLY"]
-            plan = run(0, "restore", "--keep-duplicates", "--dry-run")
-            assert b"retired /etc/gl-switch.d/GoodPAS.sh" in plan and b"additional-copy" in plan
-            assert b"missing-in-image" not in plan and not config.exists()
-            run(0, "restore", "--keep-duplicates")
+            run(2, "restore", "--keep-duplicates")
+            plan = run(0, "restore", "--dry-run")
+            assert b"WOULD put /etc/config/mptun" in plan and not config.exists()
+            run(0, "restore")
             archive = migrated / "etc/gl-fygc-conflicts"
-            assert (archive / "saved/etc/config/mptun.fygc-1").read_bytes() == generated
-            assert config.read_bytes() == original == (archive / "saved/etc/config/mptun").read_bytes()
+            assert not archive.exists()
+            assert config.read_bytes() == (migrated / "rom/etc/config/mptun").read_bytes() != generated
+            # A directory with no recognized archive must remain untouched.
+            archive.mkdir(mode=0o700)
+            (archive / "unrelated").write_bytes(b"unrelated")
             backups = [migrated / "etc/gl-fygc-scan/aw_arp_scan", migrated / "etc/gl-fygc-disabled/startup"]
             for file in backups:
                 file.parent.mkdir(mode=0o700)

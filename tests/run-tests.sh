@@ -6,12 +6,19 @@
 # The words name the shell that runs the engine (default: sh). Examples:
 #   tests/run-tests.sh dash
 #   tests/run-tests.sh busybox sh
-# Trees are built under tests/tmp/. Exit 0 when every check passes, 1 otherwise.
+# Run from the repository root with an isolated PID namespace, for example
+# bwrap --ro-bind / / --dev /dev --unshare-all --proc /proc --tmpfs /tmp \
+#   --tmpfs "$PWD/tests/tmp" -- sh tests/run-tests.sh dash
 
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
+case "$(readlink /proc/1/exe)" in
+*/bwrap) ;;
+*) echo 'Run in a private bwrap PID namespace (see tests/run-tests.sh).' >&2; exit 2 ;;
+esac
+test -r "$HERE/defaults.sh" || { echo 'Missing tests/defaults.sh' >&2; exit 2; }
 ENGINE="$REPO/src/scripts/gl-fygc-helper"
 version=$(sed -n 's/^VERSION="\([0-9.]*\)"$/\1/p' "$ENGINE")
 test -n "$version" || exit 1
@@ -51,6 +58,9 @@ lastline() { tail -n 1 "$1"; }
 
 mkdir -p "$TMP/res"
 printf 'engine shell: %s\n' "$SH_CMD"
+
+# Defaults fixtures use synthetic stop scripts and require PID isolation.
+(cd "$REPO" && sh tests/defaults.sh "$SH_CMD") || exit 1
 
 snap() (
 	cd "$1" || exit 1
@@ -272,54 +282,15 @@ seqno=0
 run() {
 	seqno=$((seqno+1)); out=$TMP/res/action-$seqno.out; err=$TMP/res/action-$seqno.err
 	if [ -n "${CUT_BEFORE:-}" ]; then
-		# Interrupt only this engine process at the selected commit or rename boundary.
-		# SH_CMD names shell words. The tested interpreter expands the wrapper.
+		# Interrupt marker publication before its atomic rename.
 		# shellcheck disable=SC2086,SC2016
-		FYGC_ROOT="$t" CUT_BEFORE="$CUT_BEFORE" ENGINE_PATH="$ENGINE" $SH_CMD -c '
-			uci() {
-				command uci "$@" || return 1
-				case "$CUT_BEFORE/$4/$5" in
-				switch-*/commit/gl-cloud)
-					config=$3/gl-cloud
-					cp "$config" "$config.new" && chmod 600 "$config.new" &&
-						command mv "$config.new" "$config" || return 1
-					if [ "$CUT_BEFORE" = switch-fail ]; then return 1; fi
-					kill -TERM "$$" ;;
-				esac
-			}
+		FYGC_ROOT="$t" ENGINE_PATH="$ENGINE" $SH_CMD -c '
 			mv() {
-				case "$CUT_BEFORE/${1##*/}/$2" in
-				restore-start/state.tmp.*/"$FYGC_ROOT/etc/gl-fygc-helper/state")
-					command mv "$@" || return 1
-					kill -TERM "$$" ;;
-				state/state.tmp.*/"$FYGC_ROOT/etc/gl-fygc-helper/state"|copy/copy.tmp.*/"$FYGC_ROOT/etc/gl-fygc-helper/saved/etc/config/rtty"|promote/promote.tmp.*/"$FYGC_ROOT/etc/gl-fygc-helper/manifest")
-					kill -TERM "$$" ;;
-				intent-*/saving.tmp.*/"$FYGC_ROOT/etc/gl-fygc-helper/saving")
-					case "$CUT_BEFORE" in
-					intent-empty) : >"$1" ;;
-					intent-short) printf "%s\t/etc/conf" "$$" >"$1" ;;
-					esac
-					kill -TERM "$$" ;;
-				pending-*/pending.tmp.*/"$FYGC_ROOT/etc/gl-fygc-helper/pending")
-					case "$CUT_BEFORE" in
-					pending-empty) : >"$1" ;;
-					pending-short) printf "/usr/sha" >"$1" ;;
-					esac
-					kill -TERM "$$" ;;
+				case "${1##*/}/$2" in
+				state.tmp.*/"$FYGC_ROOT/etc/gl-fygc-helper/state") exit 143 ;;
 				esac
 				command mv "$@"
 			}
-			. "$ENGINE_PATH"
-		' "$ENGINE" "$@" >"$out" 2>"$err"
-		result=$?
-	elif [ -n "${FAULT_DIR:-}" ]; then
-		# Desktop ash resolves several applets internally. Shell functions inject the same
-		# deterministic failure under both interpreters, leaving normal invocations unchanged.
-		# SH_CMD is a word list. Expand the fault functions inside the tested interpreter.
-		# shellcheck disable=SC2086,SC2016
-		FYGC_ROOT="$t" ENGINE_PATH="$ENGINE" FAULT_DIR="$FAULT_DIR" $SH_CMD -c '
-			cmp() { "$FAULT_DIR/cmp" "$@"; }
-			grep() { "$FAULT_DIR/grep" "$@"; }
 			. "$ENGINE_PATH"
 		' "$ENGINE" "$@" >"$out" 2>"$err"
 		result=$?
@@ -364,10 +335,10 @@ preview_review() {
 expected_roundtrip() {
 	expect=$TMP/expected-$pm-$v-core
 	cp -Rp "$t" "$expect" || exit 1
-	for file in gl-cloud rtty; do
-		sed "s/^\([[:space:]]*option \(enable\|ssh_en\|web_en\) \)'1'$/\1'0'/" \
-			"$t/etc/config/$file" >"$expect/etc/config/$file"
-	done
+	rm -f "$expect"/etc/uci-defaults/* "$expect/etc/rc.d/S99rtty" "$expect/etc/rc.d/S90gl-alarm"
+	sed "s/enable '1'/enable '0'/" "$t/rom/etc/config/gl-cloud" >"$expect/etc/config/gl-cloud"
+	printf "config rtty 'general'\n\toption ssh_en '0'\n\toption web_en '0'\n" >"$expect/etc/config/rtty"
+	for file in gl-cloud rtty gl_s2s mptun; do chmod 600 "$expect/etc/config/$file"; done
 	if [ -n "$ordered" ]; then
 		for svc in $ordered; do rm -f "$expect/tmp/procd-$svc"; done
 		(umask 077; for svc in $ordered; do printf '%s stop\n' "$svc"; done >"$expect/tmp/fygc-calls")
@@ -465,14 +436,14 @@ for pm in $PMS; do
 	sed -i '/bindtime/d' "$t/etc/config/gl-cloud"
 	echo ERROR >"$t/tmp/procd-gl-alarm"
 	snap "$t" >"$TMP/before"
-	FYGC_CORE_ONLY=1 run remove; want 11 'dashboard transient before writes'
+	FYGC_CORE_ONLY=1 run remove --yes; want 11 'dashboard transient before writes'
 	snapshot_check 'dashboard transient before writes'
 	line 'check runtime unavailable gl-alarm'
 	[ ! -e "$t/tmp/fygc-calls" ] && [ ! -e "$st/state" ]
 	check "$pm dashboard transient no stops or journal" $?
-	run remove; want 4 'CLI preserves transient exit'
+	run remove --yes; want 4 'CLI preserves transient exit'
 	echo invalid >"$t/tmp/procd-rtty"
-	FYGC_CORE_ONLY=1 run remove; want 4 'hard refusal wins over transient'
+	FYGC_CORE_ONLY=1 run remove --yes; want 4 'hard refusal wins over transient'
 
 	# A later unknown state must block even the first active stop.
 	for cause in error malformed pending wg1 mptun0 missing-active missing-wg1 missing-mptun0; do
@@ -512,6 +483,9 @@ for pm in $PMS; do
 		has "$t/tmp/fygc-calls" 'gl-alarm stop' && has "$st/state" 'phase=removing' &&
 			[ -f "$t/usr/bin/alarm_event_report" ] && ! has "$out" 'verify clean'
 		check "$pm $cause stop preserves payload" $?
+		run restore; want 4 "no rollback after $cause stop"
+		rm -f "$t/tmp/procd-gl-alarm"
+		run remove --yes; want 0 resume
 		run restore; want 0 "$cause restore"
 	done
 
@@ -538,6 +512,10 @@ for pm in $PMS; do
 		check "$pm $cause reactivation refuses without further stops" $?
 		for dir in etc/config etc/rc.d usr; do snap "$t/$dir"; done >"$TMP/current"
 		cmp -s "$TMP/before" "$TMP/current"; check "$pm $cause preserves switches, links and payload" $?
+		run restore; want 4 "no rollback after $cause reactivation"
+		rm -f "$t/tmp/procd-mptun"
+		rmdir "$t/sys/class/net/$cause" 2>/dev/null || :
+		run remove --yes; want 0 resume
 		run restore; want 0 "reactivated $cause restore"
 		[ ! -d "$st" ] && [ -f "$t/usr/bin/mptun" ]; check "$pm $cause recovery complete" $?
 	done
@@ -554,66 +532,78 @@ for pm in $PMS; do
 		check "$pm late refusal stops only rtty" $?
 		run status; want 0 'late status'; line 'state stock'
 		active_service gl-cloud
-		if [ "$recovery" = resume ]; then
+		if [ "$recovery" = restore ]; then run restore; want 4 'no rollback'; fi
 			run remove --yes; want 0 resume; line 'verify clean'
 			printf 'rtty stop\ngl-cloud stop\n' | cmp -s - "$t/tmp/fygc-calls"
 			check "$pm resumed stops" $?
-		fi
 		run restore; want 0 "late $recovery restore"
 		[ ! -d "$st" ] && [ -f "$t/etc/init.d/gl-cloud" ]; check "$pm late recovery complete" $?
 	done
 	newtree mesh
 	cp "$t/etc/config/gl-mesh" "$TMP/mesh"
 	run status; want 0 mesh; line 'mesh on'; line 'bound no'
-	run remove; want 0 mesh; line 'verify clean'
+	run remove --yes; want 0 mesh; line 'verify clean'
 	run restore; want 0 mesh
 	cmp -s "$TMP/mesh" "$t/etc/config/gl-mesh"; check "$pm mesh unchanged" $?
 	printf "\toption bindtime '1'\n" >>"$t/etc/config/gl-cloud"
-	snap "$t" >"$TMP/before"; run remove; want 5 mesh-bound; line 'check bound confirm'; snapshot_check mesh-bound
+	snap "$t" >"$TMP/before"; run remove; want 5 mesh-bound; line 'check settings confirm'; snapshot_check mesh-bound
 	for damage in broken linked; do
 		newtree mesh "$damage"
 		m=$t/etc/config/gl-mesh
 		if [ "$damage" = broken ]; then printf 'malformed\n' >"$m"
 		else mv "$m" "$t/outside-mesh"; ln -s ../../outside-mesh "$m"; fi
 		run status; want 0 mesh; line 'mesh unknown'
-		run remove; want 0 mesh; line 'verify clean'
+		run remove --yes; want 0 mesh; line 'verify clean'
 	done
-	for variant in bound goodpas-on s2s-on hwswitch dependent changed-bin escape badpath dirpath norom nomarker; do
+	for variant in goodpas-on s2s-on; do
+		newtree "$variant"
+		snap "$t" >"$TMP/before"; run remove; want 5 confirmation; snapshot_check confirmation
+		run remove --yes; want 0 "$variant confirmed"; run verify; want 0 verify
+		run restore; want 0 restore
+		for cfg in gl_s2s mptun; do
+			[ "$(uci -q -c "$t/etc/config" get "$cfg.global.enable")" = 0 ]
+			check "$pm $variant $cfg restored disabled" $?
+		done
+	done
+	for variant in bound changed-etc hwswitch dependent changed-bin escape badpath dirpath norom nomarker; do
 		newtree "$variant"
 		set -- --yes
 		case "$v" in
 		bound) set --; code=5 ;;
-		goodpas-on|s2s-on|hwswitch|dependent|changed-bin) code=4 ;;
-		*) code=3 ;;
+		nomarker) code=3 ;;
+		*) code=4 ;;
 		esac
 		snap "$t" >"$TMP/before"; run remove "$@"; want "$code" refusal; snapshot_check refusal
 		case "$v" in
-		bound) line "check $v confirm" ;;
-		goodpas-on|s2s-on) line "check ${v%-on} refuse enabled" ;;
+		bound) line "check settings confirm" ;;
+		changed-etc) line "check changed refuse /etc/init.d/rtty" ;;
 		hwswitch) line 'check hwswitch refuse assigned' ;;
 		dependent) line 'check dependent refuse foo-extra needs gl-sdk4-cloud' ;;
 		changed-bin) line 'check changed refuse /usr/sbin/rtty' ;;
 		escape) [ "$(cat "$t.outside/canary")" = untouched ]; check "$pm escape canary intact" $? ;;
 		badpath) [ "$(grep -c 'invalid .* line' "$err")" = 3 ]; check "$pm all bad lines" $? ;;
 		nomarker)
-			run restore; want 3 restore; run remove --yes --dry-run; want 0 preview; snapshot_check image
+			run restore; want 3 restore; run remove --yes --dry-run; want 4 preview; snapshot_check image
 			! grep -q "^check mesh " "$out"; check "$pm no mesh preflight in image mode" $?
 			run status; line 'proc skipped image-mode'; line 'switch skipped image-mode'; line 'mesh unknown'
 			;;
 		esac
 	done
-	for variant in v2ray-mptun v2ray-other stray changed-etc extra lowspace half-removed half-restored upgraded; do
+	for variant in v2ray-mptun v2ray-other stray extra lowspace; do
 		newtree "$variant"
 		run status; want 0 status
 		case "$v" in
-		half-removed) half=$(wc -l <"$st/manifest") ;;
 		v2ray-mptun) line 'pkg v2ray-core present 3/3' ;;
 		v2ray-other) ! grep -Eq 'v2ray-core|/usr/bin/v2ray' "$out"; check "$pm unrelated v2ray omitted" $? ;;
 		stray)
+			# An invalid firmware startup link blocks removal. A live-only
+			# dangling link is reported without touching the unknown file.
+			snap "$t" >"$TMP/before"
+			run remove --yes; want 4 'unsafe firmware link'; snapshot_check inventory
+			rm "$t/rom/etc/rc.d/S89mptun"
 			hash=$(sha256sum <"$t/usr/bin/mptun")
 			run verify; want 1 verify; line "unrecognized /usr/bin/mptun ${hash%% *}"
 			preview_review /usr/bin/mptun ;;
-		changed-etc) cp -p "$t/etc/init.d/rtty" "$TMP/orig-init"; cp -p "$t/etc/uci-defaults/50_rtty" "$TMP/orig-first" ;;
 		extra) active_service gl-cloud; cp -Rp "$t/etc/mptun" "$TMP/extra-$pm"; run verify; line 'FOUND extra /etc/mptun/mp_token' ;;
 		esac
 		run remove --yes
@@ -647,7 +637,7 @@ for pm in $PMS; do
 			rm "$t/tmp/procd-gl-cloud"
 			cp -p "$st/state" "$TMP/sealed"
 			sed -i 's/^sha256=.*/sha256=0000000000000000000000000000000000000000000000000000000000000000/' "$st/state"
-			run status; want 0 status; line 'state partial'
+			run status; want 3 invalid-seal
 			! has "$out" 'review only'; check "$pm invalid seal blocks review-only status" $?
 			cp -p "$TMP/sealed" "$st/state"
 			run verify; want 1 verify
@@ -677,75 +667,23 @@ for pm in $PMS; do
 		case "$v" in
 		v2ray-mptun) [ ! -e "$t/usr/bin/mptun" ]; check "$pm conditional program removed" $? ;;
 		v2ray-other) [ -f "$t/usr/bin/v2ray" ] && ! grep -Eq 'v2ray-core|/usr/bin/v2ray' "$out"; check "$pm unrelated binary preserved" $? ;;
-		changed-etc)
-			[ "$(stat -c '%a' "$st/saved/etc/init.d/rtty")" = 600 ] &&
-				[ "$(stat -c '%a' "$st/saved/etc/uci-defaults/50_rtty")" = 600 ]; check "$pm changed scripts backed up" $? ;;
 		extra) has "$t/tmp/fygc-calls" "gl-cloud stop"; check "$pm extra active stop" $?
 			for f in mpnet.json mpnet_conf mp_token; do
-			[ ! -e "$t/etc/mptun/$f" ] && [ "$(stat -c '%a' "$st/saved/etc/mptun/$f")" = 600 ] &&
-				cmp -s "$TMP/extra-$pm/$f" "$st/saved/etc/mptun/$f"; check "$pm extra protected $f" $?
+				[ ! -e "$t/etc/mptun/$f" ] && [ ! -e "$st/saved/etc/mptun/$f" ]
+				check "$pm extra discarded $f" $?
 			done ;;
 		lowspace)
 			snap "$t" >"$TMP/before"; export FYGC_TEST_FREE_KB=1
 			run restore; want 4 restore; grep -Eq '^check space refuse need=[0-9]+ free=1$' "$out"
 			check "$pm low space diagnostic" $?; snapshot_check space; unset FYGC_TEST_FREE_KB ;;
-		half-removed)
-			[ "$half" -eq "$(($(wc -l <"$st/manifest")/2))" ]; check "$pm exactly half journaled" $? ;;
-		half-restored)
-			CUT_BEFORE=restore-start; run restore; want 143 'interrupted just after restore publication'; unset CUT_BEFORE
-			half=$(awk -F '\t' '$1 ~ /^[CFUX]$/ {n++} END{print int(n/2)}' "$st/manifest")
-			awk -F '\t' -v half="$half" '$1 ~ /^[FU]$/ && $2!="/usr/sbin/rtty" && ++n<=half {print $2}' "$st/manifest" |
-				while IFS= read -r path; do cp -p "$t/rom$path" "$t$path"; done
-			back=0
-			while read -r kind path _; do
-				case "$kind" in C|F|U|X) if [ -e "$t$path" ]; then back=$((back+1)); fi ;; esac
-			done <"$st/manifest"
-			[ "$back" -eq "$half" ]; check "$pm exactly half of files restored" $?
-			printf '/usr/sbin/rtty\n' >"$st/pending"
-			rm -f "$t/usr/sbin/rtty"; printf 'partial copy\n' >"$t/usr/sbin/rtty.fygc-tmp" ;;
-		upgraded)
-			cp -p "$st/saved/etc/config/gl-cloud" "$TMP/saved-first"
-			# A regenerated factory config lacks the original binding.
-			sed -i '/bindtime\|token/d' "$t/rom/etc/config/gl-cloud"
-			awk -F '\t' '$1 ~ /^[FCU]$/ {print $2}' "$st/manifest" |
-				while IFS= read -r path; do cp -p "$t/rom$path" "$t$path"; done
-			ln -s /etc/init.d/rtty "$t/etc/rc.d/S99rtty"
-			run remove --yes; want 0 again
-			[ "$(grep -c "$(printf '^B\tS99rtty\t')" "$st/manifest")" = 1 ] &&
-				grep -qxF "$(printf 'B\tS99rtty\t../init.d/rtty')" "$st/manifest"
-			check "$pm retained first boot target spelling" $?
-			cmp -s "$TMP/saved-first" "$st/saved/etc/config/gl-cloud" &&
-				grep -qF "$CANARY_A" "$st/saved/etc/config/gl-cloud" &&
-				! grep -q '^D' "$st/manifest"; check "$pm first saved config retained" $? ;;
 		esac
-		if [ "$v" = changed-etc ]; then
-			run restore --dry-run; want 0 preview; line 'WOULD bootlink S99rtty restored'
+		run restore; want 0 restore
+		if [ "$v" = extra ]; then
+			for f in mpnet.json mpnet_conf mp_token; do
+				[ ! -e "$t/etc/mptun/$f" ]; check "$pm extra stays discarded $f" $?
+			done
 		fi
-		run restore; want 0 restore; line 'restore done'
-		case "$v" in
-		changed-etc)
-			cmp -s "$TMP/orig-init" "$t/etc/init.d/rtty" && [ "$(stat -c '%a' "$t/etc/init.d/rtty")" = 751 ] &&
-				cmp -s "$TMP/orig-first" "$t/etc/uci-defaults/50_rtty" && [ "$(stat -c '%a' "$t/etc/uci-defaults/50_rtty")" = 750 ]
-			check "$pm changed script contents and original modes" $? ;;
-		extra) diff -r "$TMP/extra-$pm" "$t/etc/mptun" >/dev/null; check "$pm all extras restored" $? ;;
-		half-removed|half-restored) run status; line 'state stock'; line 'firstboot 2/2' ;;
-		esac
 	done
-	# An interrupted journal cannot authenticate an edited startup script.
-	newtree changed-etc unsealed-init; run remove --yes; want 0 remove
-	sed -i '/^sha256=/d; /^format=/d; s/^phase=removed/phase=removing/' "$st/state"
-	printf '# changed again\n' >>"$st/saved/etc/init.d/rtty"
-	snap "$t" >"$TMP/before"
-	run restore --dry-run; want 1 preview; line 'WOULD bootlink S99rtty skipped unverified'
-	run restore; want 1 restore; line 'bootlink S99rtty skipped unverified'
-	run remove --yes; want 4 retry; line 'check unsealed refuse /etc/init.d/rtty'
-	snapshot_check 'unsealed startup script refused before writes'
-	cat "$t/rom/etc/init.d/rtty" >"$st/saved/etc/init.d/rtty"
-	run remove --yes; want 4 'unsealed mode differs'
-	sed -i '/rtty$/s/^0751/0755/' "$st/modes"
-	run remove --yes; want 0 'firmware init and mode accepted'
-	grep -q '^sha256=' "$st/state"; check "$pm verified retry sealed" $?
-
 	# A supporting file can fail after preflight. Defer all links until retry.
 	newtree stock module-conflict
 	case "$pm" in apk) lists=lib/apk/packages ;; opkg) lists=usr/lib/opkg/info ;; esac
@@ -758,52 +696,34 @@ for pm in $PMS; do
 	run remove --yes; want 0 remove
 	echo changed >"$t$module"
 	snap "$t" >"$TMP/before"
-	run restore --dry-run; want 1 preview; line 'WOULD bootlink S99gl-cloud deferred'
+	run restore --dry-run; want 4 preview
 	snapshot_check 'module conflict preview'
-	run restore; want 1 restore; line 'bootlink S99gl-cloud deferred'
+	run restore; want 4 restore; snapshot_check conflict
 	[ ! -L "$t/etc/rc.d/S99gl-cloud" ] && [ ! -L "$t/etc/rc.d/S99rtty" ] &&
-		has "$st/state" phase=restoring && has "$t$module" changed
+		has "$st/state" phase=removed && has "$t$module" changed
 	check "$pm no links after supporting file conflict" $?
 	rm "$t$module"; run restore; want 0 retry
-	[ -L "$t/etc/rc.d/S99gl-cloud" ] && [ -L "$t/etc/rc.d/S99rtty" ]
+	[ -L "$t/etc/rc.d/S99gl-cloud" ] && [ ! -L "$t/etc/rc.d/S99rtty" ]
 	check "$pm retry restores links" $?
 
-	# Keep a second tree's private state throughout corruption/recovery exercises.
-	newtree stock guard; run remove --yes; want 0 remove; guard=$st; snap "$guard" >"$TMP/guard"
-	newtree extra conflicts; run remove --yes; want 0 remove
-	printf 'different generated data\n' >"$t/etc/mptun/mp_token"
-	run remove --yes; want 0 reremove
-	grep -qxF "$(printf 'D\t/etc/mptun/mp_token\t/etc/mptun/mp_token.fygc-1')" "$st/manifest" &&
-		[ "$(stat -c '%a' "$st/saved/etc/mptun/mp_token.fygc-1")" = 600 ]; check "$pm recorded duplicate" $?
-	run restore; want 1 ambiguous
-	grep -qF 'EXTRA-CANARY-8149' "$t/etc/mptun/mp_token" && [ -f "$st/saved/etc/mptun/mp_token.fygc-1" ]
-	check "$pm both unique copies survive restore" $?
-	newtree stock conflict; run remove --yes; want 0 remove
-	printf 'owner version\n' >"$t/etc/config/gl-cloud"
-	run restore; want 1 conflict
-	[ "$(cat "$t/etc/config/gl-cloud")" = 'owner version' ] && grep -qF "$CANARY_A" "$st/saved/etc/config/gl-cloud"
-	check "$pm destination conflict preserves owner and backup" $?
-	rm "$t/etc/config/gl-cloud"; run restore; want 0 retry
-	snap "$guard" >"$TMP/current"; cmp -s "$TMP/guard" "$TMP/current"; check "$pm other state directory intact" $?
 	newtree stock corrupt; run remove --yes; want 0 remove
 	printf 'F\t/../../outside\n' >>"$st/manifest"
 	snap "$t" >"$TMP/before"; run restore; want 3 malformed; snapshot_check 'invalid manifest'
-	# A missing list database must have no bearing on a recorded recovery.
+	# A missing list database cannot authorize a firmware restore.
 	newtree stock no-lists; run remove --yes; want 0 remove
 	if [ "$pm" = opkg ]; then rm -rf "$t/usr/lib/opkg"; else rm -rf "$t/lib/apk"; fi
-	run restore; want 0 'restore without lists'
+	run restore; want 3 'restore without lists'
 	newtree stock broken-tail; run remove --yes; want 0 remove
 	printf 'C\t/etc/config/unfinished' >>"$st/manifest"
 	snap "$t" >"$TMP/before"; run restore; want 3 'incomplete record'; snapshot_check 'incomplete record'
 	newtree stock saved-link; run remove --yes; want 0 remove
-	mv "$st/saved/etc/config/rtty" "$TMP/private-$pm"
-	ln -s "$TMP/private-$pm" "$st/saved/etc/config/rtty"
+	ln -s "$t/etc/config/gl_ddns" "$st/saved/unexpected"
 	snap "$t" >"$TMP/before"; run restore; want 3 'linked backup'; snapshot_check 'linked backup'
 	newtree stock bad-boot; rm "$t/etc/rc.d/S99rtty"; ln -s ../../outside "$t/etc/rc.d/S99rtty"
 	snap "$t" >"$TMP/before"; run remove --yes; want 3 'unsafe boot target'; snapshot_check 'unsafe boot target'
 	newtree stock missing-image; run remove --yes; want 0 remove
 	rm "$t/rom/usr/sbin/rtty"
-	run restore; want 1 'missing image'; line 'bootlink S99rtty skipped unverified'
+	run restore; want 4 'missing image'
 	[ -f "$st/manifest" ]; check "$pm missing image retains journal" $?
 	newtree stock failures
 	mkdir -p "$TMP/fault-$pm"
@@ -813,130 +733,19 @@ for pm in $PMS; do
 	run remove --yes; want 3 'switch readback'; PATH=$saved_path
 	[ -f "$t/etc/config/gl-cloud" ] && [ ! -e "$st/saved/etc/config/gl-cloud" ]; check "$pm failed switch leaves source" $?
 	run remove --yes; want 0 'resume remove'
-	printf '#!/bin/sh\ncase "$*" in *rtty.fygc-tmp*) exit 2;; esac\nexec "%s" "$@"\n' 		"$(command -v cmp)" >"$TMP/fault-$pm/cmp"
-	chmod +x "$TMP/fault-$pm/cmp"; ln -s "$(command -v grep)" "$TMP/fault-$pm/grep"
-	FAULT_DIR=$TMP/fault-$pm; run restore; want 1 'failed copy compare'; unset FAULT_DIR
-	rm -f "$TMP/fault-$pm/grep"
-	[ ! -e "$t/usr/sbin/rtty" ] && [ ! -e "$t/usr/sbin/rtty.fygc-tmp" ] && [ -f "$st/manifest" ]
-	check "$pm failed restore comparison never installs file" $?
-	run restore; want 0 'restore retry'
-	# Make the manifest verifier return an I/O error when it reads back this just-appended record.
-	newtree stock journal-fault
-	tab=$(printf '\t'); export FAIL_RECORD="F${tab}/usr/sbin/rtty"
-	real_grep=$(command -v grep)
-	cat >"$TMP/fault-$pm/grep" <<SCRIPT
-#!/bin/sh
-"$real_grep" "\$@"
-rc=\$?
-if [ "\$rc" = 0 ] && [ "\${2:-}" = "\$FAIL_RECORD" ]; then exit 2; fi
-exit "\$rc"
-SCRIPT
-	chmod +x "$TMP/fault-$pm/grep"
-	rm -f "$TMP/fault-$pm/uci" "$TMP/fault-$pm/cmp"
-	ln -s "$(command -v cmp)" "$TMP/fault-$pm/cmp"
-	FAULT_DIR=$TMP/fault-$pm; run remove --yes; want 3 'manifest verification failure'; unset FAULT_DIR
-	[ -f "$t/usr/sbin/rtty" ]; check "$pm failed record leaves original in place" $?
-	unset FAIL_RECORD
-	newtree changed-etc mode-conflict; run remove --yes; want 0 remove
-	cp -p "$st/saved/etc/init.d/rtty" "$t/etc/init.d/rtty"
-	run restore; want 1 'matching bytes, different mode'
-	[ "$(stat -c '%a' "$t/etc/init.d/rtty")" = 600 ] &&
-		[ "$(stat -c '%a' "$st/saved/etc/init.d/rtty")" = 600 ]; check "$pm mode conflict preserves backup" $?
-	chmod 751 "$t/etc/init.d/rtty"; run restore; want 0 'mode conflict resolved'
-	newtree stock mode-bin
-	chmod 700 "$t/usr/bin/gl-cloud"
-	snap "$t" >"$TMP/before"
-	run remove --yes --dry-run; want 4 'changed binary mode preview'; line 'check changed refuse /usr/bin/gl-cloud'
-	run remove --yes; want 4 'changed binary mode'; line 'check changed refuse /usr/bin/gl-cloud'
-	snapshot_check 'changed binary mode'
-	newtree stock mode-during-stop
-	active_service gl-cloud
-	cat >>"$t/etc/init.d/gl-cloud" <<'CHANGE'
-chmod 700 "${0%/etc/init.d/*}/usr/bin/gl-cloud"
-CHANGE
-	cp -p "$t/etc/init.d/gl-cloud" "$t/rom/etc/init.d/gl-cloud"
-	run remove --yes; want 3 'binary mode changed after preflight'
-	[ "$(stat -c %a "$t/usr/bin/gl-cloud")" = 700 ] && [ -f "$st/manifest" ]
-	check "$pm binary retained after mode change during stop" $?
+	# Matching bytes use the current image mode even if the live mode differed.
 	newtree stock mode-etc
-	chmod 711 "$t/etc/init.d/rtty" "$t/etc/uci-defaults/50_rtty"
-	run remove --yes --dry-run; want 0 'mode-only preview'; preview=$out; line 'WOULD save /etc/init.d/rtty'
-	run remove --yes; want 0 'mode-only save'; predicted "$preview" "$out"
-	for file in /etc/init.d/rtty /etc/uci-defaults/50_rtty; do
-		has "$st/manifest" "C$tab$file" && has "$st/modes" "0711$tab$file" &&
-			[ "$(stat -c %a "$st/saved$file")" = 600 ] && cmp -s "$t/rom$file" "$st/saved$file"
-		check "$pm mode-only backup $file" $?
-	done
-	run restore; want 0 'mode-only restore'
-	for file in /etc/init.d/rtty /etc/uci-defaults/50_rtty; do
-		[ "$(stat -c %a "$t$file")" = 711 ] && cmp -s "$t/rom$file" "$t$file"
-		check "$pm restored mode-only change $file" $?
-	done
-	newtree stock mode-present; run remove --yes; want 0 remove
-	for file in /usr/bin/gl-cloud /etc/uci-defaults/50_rtty; do
-		cp -p "$t/rom$file" "$t$file"; chmod 700 "$t$file"
-	done
-	run restore; want 1 'present file mode conflicts'; line 'bootlink S99gl-cloud skipped unverified'; line 'restore incomplete 1'
-	for file in /usr/bin/gl-cloud /etc/uci-defaults/50_rtty; do
-		[ -f "$st/manifest" ] && [ "$(stat -c %a "$t$file")" = 700 ]
-		check "$pm present mode conflict retained $file" $?
-		cp -p "$t/rom$file" "$t$file"
-	done
-	run restore; want 0 'present modes resolved'
-	newtree extra mode-duplicate
-	chmod 644 "$t/rom/etc/config/gl-cloud"
-	chmod 640 "$t/etc/config/gl-cloud" "$t/etc/mptun/mp_token"
-	run remove --yes; want 0 remove
-	for mode in 600 620 620; do
-		cp -p "$t/rom/etc/config/gl-cloud" "$t/etc/config/gl-cloud"
-		cp -p "$st/saved/etc/mptun/mp_token" "$t/etc/mptun/mp_token"
-		chmod "$mode" "$t/etc/config/gl-cloud" "$t/etc/mptun/mp_token"
-		run remove --yes; want 0 "mode-only duplicate $mode"
-	done
-	[ "$(grep -c '^D' "$st/manifest")" = 4 ]; check "$pm duplicate count by mode" $?
-	run restore; want 1 'mode-only duplicates need recovery'
-	for file in /etc/config/gl-cloud /etc/mptun/mp_token; do
-		[ "$(stat -c %a "$t$file")" = 640 ] && cmp -s "$t$file" "$st/saved$file" &&
-			has "$st/modes" "0640$tab$file"
-		check "$pm retained original mode $file" $?
-		for n in 1 2; do
-			if [ "$n" = 1 ]; then mode=0600; else mode=0620; fi
-			dup=$file.fygc-$n
-			has "$st/manifest" "D$tab$file$tab$dup" && has "$st/modes" "$mode$tab$dup" &&
-				[ "$(stat -c %a "$st/saved$dup")" = 600 ] && cmp -s "$t$file" "$st/saved$dup"
-			check "$pm retained duplicate mode $dup" $?
-		done
+	chmod 711 "$t/etc/init.d/rtty" "$t/usr/bin/gl-cloud"
+	run remove --yes; want 0 mode; run restore; want 0 restore
+	for f in etc/init.d/rtty usr/bin/gl-cloud; do
+		[ "$(stat -c %a "$t/$f")" = "$(stat -c %a "$t/rom/$f")" ]
+		check "$pm firmware mode $f" $?
 	done
 	newtree stock cut-state; run remove --yes; want 0 remove
 	CUT_BEFORE=state; run restore; want 143 'state write interrupted'; unset CUT_BEFORE
 	set -- "$st"/state.tmp.*
 	[ "$#" = 1 ] && [ -s "$1" ]; check "$pm interrupted state temporary observed" $?
 	run restore; want 0 'restart state write'
-	for stage in full partial unique missing changed-mode; do
-		newtree stock "cut-copy-$stage"
-		CUT_BEFORE=copy; run remove --yes; want 143 'saved copy interrupted'; unset CUT_BEFORE
-		set -- "$st"/copy.tmp.*; scratch=$1
-		[ -f "$st/saving" ] && cmp -s "$t/etc/config/rtty" "$scratch"
-		check "$pm interrupted copy and source observed" $?
-		case "$stage" in
-		missing|changed-mode)
-			grep -q "/etc/config/rtty$" "$st/modes"
-			check "$pm interrupted mode published first" $?
-			if [ "$stage" = missing ]; then mv "$t/etc/config/rtty" "$TMP/held-$pm"
-			else chmod 711 "$t/etc/config/rtty"; fi
-			run remove --yes
-			[ "$result" != 0 ] && [ -s "$scratch" ] && [ -f "$st/saving" ]
-			check "$pm $stage preserves interrupted copy" $?
-			if [ "$stage" = missing ]; then mv "$TMP/held-$pm" "$t/etc/config/rtty"
-			else chmod "$(cut -f5 "$st/saving")" "$t/etc/config/rtty"; fi ;;
-		partial) printf 'con' >"$scratch" ;;
-		unique) printf 'unmatched private recovery data\n' >"$scratch"
-			run restore; want 1 'unknown contents retained'
-			[ -s "$scratch" ] && [ -f "$st/saving" ]; check "$pm unique temporary survives" $?
-			continue ;;
-		esac
-		run remove --yes; want 0 'restart copy'; run restore; want 0 restore
-	done
 	newtree stock unreadable-control
 	printf 'malformed fixture package\n' >"$t/etc/config/gl_s2s"
 	snap "$t" >"$TMP/before"; run remove --yes; want 3 'unreadable control'; snapshot_check 'unreadable control'
@@ -1018,100 +827,12 @@ SWITCH
 		export SHOW_FAULT="$cause"; PATH=$TMP/fault-$pm:$saved_path
 		snap "$t" >"$TMP/before"
 		run status; want 0 "$cause switch status"; line 'hwswitch unknown'
-		run remove --dry-run --yes; want 3 "$cause switch preview"
-		run remove --yes; want 3 "$cause switch remove"; snapshot_check "$cause switch refusal"
+		run remove --dry-run --yes; want 4 "$cause switch preview"
+		run remove --yes; want 4 "$cause switch remove"; snapshot_check "$cause switch refusal"
 		[ ! -e "$t/tmp/fygc-calls" ]; check "$pm $cause switch error before first stop" $?
 		PATH=$saved_path
 	done
 	unset REAL_UCI SHOW_FAULT
-	newtree stock promoted; run remove --yes; want 0 remove
-	cp -p "$t/rom/etc/init.d/rtty" "$t/etc/init.d/rtty"; printf '# changed after upgrade\n' >>"$t/etc/init.d/rtty"
-	cp -p "$t/etc/init.d/rtty" "$TMP/promoted-$pm"
-	CUT_BEFORE=promote; run remove --yes; want 143 'interrupted manifest promotion'; unset CUT_BEFORE
-	set -- "$st"/promote.tmp.*; [ -s "$1" ] && [ -f "$st/saved/etc/init.d/rtty" ]
-	check "$pm interrupted promotion retained both sources" $?
-	run remove --yes; want 0 'resume promotion'; run restore; want 0 'restore after promotion'
-	cmp -s "$TMP/promoted-$pm" "$t/etc/init.d/rtty"; check "$pm promoted payload restored" $?
-	newtree stock mode-during-copy; chmod 640 "$t/etc/config/rtty"
-	CUT_BEFORE=copy; run remove --yes; want 143 'interrupted before chmod'; unset CUT_BEFORE
-	chmod 600 "$t/etc/config/rtty"; snap "$t" >"$TMP/before"
-	run restore; want 1 'chmod during interrupted save'; snapshot_check 'mode conflict before cleanup'
-	chmod 640 "$t/etc/config/rtty"; run remove --yes; want 0 'recover original mode'
-	run restore; want 0 'restore original mode'; [ "$(stat -c '%a' "$t/etc/config/rtty")" = 640 ]
-	check "$pm original permission survives interruption" $?
-	for fault in fail interrupt; do
-		for recovery in retry direct; do
-			newtree stock "switch-$fault-$recovery"
-			config=$t/etc/config/gl-cloud
-			chmod 640 "$config"
-			CUT_BEFORE=switch-$fault; run remove --yes; unset CUT_BEFORE
-			if [ "$fault" = fail ]; then want 3 'failed commit'; else want 143 'interrupted commit'; fi
-			[ "$(stat -c %a "$config")" = 600 ] && [ ! -e "$st/saved/etc/config/gl-cloud" ]
-			check "$pm $fault $recovery commit replaced mode before save" $?
-			snap "$t" >"$TMP/before"
-			run restore --dry-run; want 0 'switch restore preview'; snapshot_check 'switch restore preview'
-			if [ "$recovery" = retry ]; then
-				run remove --yes --dry-run; want 0 'switch retry preview'; snapshot_check 'switch retry preview'
-				run remove --yes; want 0 'remove after commit interruption'
-			fi
-			run restore; want 0 'restore after commit interruption'; line 'restore done'
-			actual=$(stat -c %a "$config")
-			[ "$actual" = 640 ] && [ ! -e "$st" ] && grep -qF "$CANARY_A" "$config"
-			check "$pm $fault $recovery original config mode 640 (got $actual) and binding retained" $?
-		done
-	done
-	newtree stock switch-conflict
-	chmod 640 "$t/etc/config/gl-cloud"
-	CUT_BEFORE=switch-interrupt; run remove --yes; want 143 'cut before journal checks'; unset CUT_BEFORE
-	for bad_marker in switch.gl-cloud.0644 switch.gl-mesh.0644 switch.gl-cloud.0680; do
-		(umask 077; : >"$st/$bad_marker")
-		snap "$t" >"$TMP/before"
-		run remove --yes; want 3 'conflicting switch records'; snapshot_check 'switch retry refused'
-		run restore; want 1 'conflicting switch records'; snapshot_check 'switch restore refused'
-		rm "$st/$bad_marker"
-	done
-	run restore; want 0 'switch journal resolved'
-	for stage in empty short full; do
-		newtree stock "cut-intent-$stage"
-		CUT_BEFORE=intent-$stage; run remove --yes; want 143 'interrupted intent publication'; unset CUT_BEFORE
-		set -- "$st"/saving.tmp.*; [ -f "$1" ] && [ ! -e "$st/saving" ]; check "$pm unpublished intent $stage" $?
-		run remove --yes; want 0 'retry intent'; run restore; want 0 'restore after intent'
-	done
-	newtree stock old-short-intent; run remove --yes; want 0 remove
-	printf '12345\t/etc/conf' >"$st/saving"
-	run restore; want 0 'old short intent before copy'
-	newtree stock unknown-temp; run remove --yes; want 0 remove
-	printf 'phase=' >"$st/state.tmp.notes.7"; snap "$t" >"$TMP/before"
-	run restore; want 1 'unknown temporary name'; snapshot_check 'unknown temporary preserved'
-
-	# Stop between staging the restore reservation and publishing it. No file copy has
-	# started. Only a compatible reservation is eligible for disposal on retry.
-	for stage in empty short full legacy content suffix collision double; do
-		newtree stock "pending-$stage"; run remove --yes; want 0 remove
-		CUT_BEFORE=pending-$stage; run restore; want 143 'interrupted pending rename'; unset CUT_BEFORE
-		set -- "$st"/pending.tmp.*; marker=$1
-		[ -f "$marker" ] && [ ! -e "$st/pending" ] && [ ! -e "$t/usr/share/ui/cloud.js.fygc-tmp" ]
-		check "$pm $stage restore interrupted before destination copy" $?
-		case "$stage" in
-		legacy) mv "$marker" "$st/pending"; printf '/usr/sha' >"$st/pending" ;;
-		content) printf '/usr/share/not-recorded' >"$marker" ;;
-		suffix) mv "$marker" "$st/pending.tmp.notes.7" ;;
-		collision) printf 'owner data\n' >"$t/usr/share/ui/cloud.js.fygc-tmp" ;;
-		double) cp -p "$marker" "$st/pending" ;;
-		esac
-		snap "$t" >"$TMP/before"
-		case "$stage" in
-		content|suffix|collision|double)
-			run restore; want 1 'unknown or conflicting reservation'
-			snapshot_check 'retained reservation and destination' ;;
-		*)
-			run restore --dry-run; want 0 'interrupted reservation preview'; snapshot_check 'reservation preview'
-			run restore; want 0 'resume interrupted reservation'; line 'restore done'
-			cmp -s "$t/usr/share/ui/cloud.js" "$t/rom/usr/share/ui/cloud.js"
-			check "$pm $stage first destination restored" $? ;;
-		esac
-	done
-
 	newtree stock writer-lock
 	active_service gl-cloud
 	# Keep the first writer paused in its synthetic stop, after publishing phase removing.
@@ -1152,6 +873,9 @@ for pm in $PMS; do
 	newtree v2ray-mptun mixed
 	case "$pm" in apk) lists=lib/apk/packages ;; opkg) lists=usr/lib/opkg/info ;; esac
 	sed -i '\|^/etc/init.d/mptun$|d' "$t/$lists/v2ray-core.list"
+	snap "$t" >"$TMP/before"; run remove --yes; want 4 'ownership mismatch'; snapshot_check ownership
+	cp "$t/$lists/v2ray-core.list" "$t/rom/$lists/"
+	rm "$t/rom/etc/rc.d/S89mptun"
 	cp -p "$(command -v sleep)" "$t/usr/bin/mptun"
 	cp -p "$t/usr/bin/mptun" "$t/rom/usr/bin/mptun"
 	"$t/usr/bin/mptun" 30 & pids=$!
@@ -1194,6 +918,8 @@ for pm in $PMS; do
 	# Conversely, an unlisted program must survive, even if the init is listed.
 	newtree stock unlisted-running
 	sed -i '\|^/usr/bin/mptun$|d' "$t/$lists/mptun-core.list"
+	snap "$t" >"$TMP/before"; run remove --yes; want 4 'ownership mismatch'; snapshot_check ownership
+	cp "$t/$lists/mptun-core.list" "$t/rom/$lists/"
 	cp -p "$(command -v sleep)" "$t/usr/bin/mptun"
 	"$t/usr/bin/mptun" 30 & pids=$!
 	run status; line "proc /usr/bin/mptun pid=$pids"; line 'unrecognized boot'
@@ -1211,7 +937,10 @@ for pm in $PMS; do
 	! has "$out" 'unrecognized running'; check "$pm stopped unknown process clears activity" $?
 
 	newtree stock unlisted-both
+	rm "$t/rom/etc/rc.d/S89mptun"
 	sed -i '\|^/usr/bin/mptun$|d; \|^/etc/init.d/mptun$|d' "$t/$lists/mptun-core.list"
+	snap "$t" >"$TMP/before"; run remove --yes; want 4 'ownership mismatch'; snapshot_check ownership
+	cp "$t/$lists/mptun-core.list" "$t/rom/$lists/"
 	cp -p "$(command -v sleep)" "$t/usr/bin/mptun"
 	"$t/usr/bin/mptun" 30 & pids=$!
 	run remove --yes; want 19 remove

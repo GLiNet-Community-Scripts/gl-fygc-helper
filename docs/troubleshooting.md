@@ -67,7 +67,10 @@ If the advice conflicts with the dashboard or this guide, pause and [ask the FYG
 If you want GoodCloud to stay removed, cancel the restore. You don't need
 to add startup links. If a command-line restore stopped, see [FYGC-103](#fygc-103).
 
-If the dashboard says both startup links are missing, **Restore GoodCloud**
+**v1.1.0** uses the current firmware’s verified startup links when available. Remote access
+stays off. If FYGC cannot verify the links, leave it installed and [ask for help][report].
+
+**v1.0.9 only** — If the dashboard says both startup links are missing, **Restore GoodCloud**
 puts the files back without setting GoodCloud and Site-to-Site to start at boot.
 FYGC cannot tell whether you previously disabled either service.
 
@@ -122,10 +125,20 @@ Leave FYGC installed. Uninstalling or reinstalling it could interfere with recov
 
 **GoodCloud removal did not finish**
 
-Some cloud services may still be installed. Connect directly to the router by Wi-Fi or Ethernet. Choose one of the buttons you see.
+For new removals using firmware defaults (v1.1.0), select **Resume removal**
+if offered. You must finish removal before you can restore disabled defaults.
+FYGC may resume removal at startup. Only earlier versions can offer
+**Restore GoodCloud** during removal.
+
+Some cloud services may still be installed. If FYGC names the network interface
+`wg1` or `mptun0`, another service may be using it. Do not delete or rename it.
+Wait a moment and select **Check status**. If **Resume removal** is still missing,
+[open a GitHub issue][report] and include the interface name.
+
+Before using a recovery button, connect directly to the router by Wi-Fi or Ethernet.
 
 - **Resume removal** continues removing GoodCloud.
-- **Restore GoodCloud** puts the saved components back and stops automatic removal.
+- **On v1.0.x**, **Restore GoodCloud** puts the saved components back and stops automatic removal.
   A separately disabled AstroWarp scan stays disabled.
 
 Review the confirmation before proceeding. If a different FYGC version started the
@@ -149,7 +162,7 @@ If a different FYGC version started the restoration, the dashboard cannot safely
 retry it. Leave FYGC installed and [open a GitHub issue][report] with the **Recorded FYGC**
 version from the dashboard details. If no button appears, select **Check status**.
 
-If you chose firmware startup defaults over SSH, stay connected locally.
+**v1.0.9 only** — If you chose firmware startup defaults over SSH, stay connected locally.
 
 - **Stopped before saving your choice** and want GoodCloud to stay removed?
   Follow [Pending checkpoint](#pending-checkpoint).
@@ -232,7 +245,7 @@ Deleting FYGC leaves the private copy on the router. If unsure, select **Cancel*
 
 **Restore needs your confirmation**
 
-No files were restored. FYGC now needs to save a separate copy of the old settings to avoid
+**On v1.0.x**, no files were restored. FYGC now needs to save a separate copy of the old settings to avoid
 overwriting your current tunnel settings. Select **Check status**, then **Restore GoodCloud** if
 available. Read the new confirmation. If the choice is unclear, cancel and [open a GitHub issue][report].
 
@@ -243,12 +256,17 @@ available. Read the new confirmation. If the choice is unclear, cancel and [open
 If FYGC also mentions an unfinished recovery file, follow [Pending checkpoint](#pending-checkpoint) first.
 
 Some original files may be missing from this firmware, or saved settings may conflict.
+
+**v1.1.0** — Restore GoodCloud uses the current firmware. There is
+no need to move or delete recovery files. If the old record cannot be checked,
+[open a GitHub issue][report] and include the error code and firmware version.
+
 Select **Check status** if available. If this warning remains, leave FYGC installed and
 [open a GitHub issue][report] before restoring, reinstalling or upgrading firmware.
 Do not upload saved settings.
 
-On some firmware upgrades the manufacturer removed the startup script for the remote
-terminal. Starting with v1.0.9, FYGC can recognize this change from the router's package
+**On v1.0.x**, some firmware upgrades removed the startup script for the remote
+terminal. In v1.0.9, FYGC can recognize this change from the router's package
 lists and firmware files. If FYGC saved a startup script and the new
 firmware lacks it, FYGC blocks dashboard restoration for review. Restoring
 FYGC’s package registration from its local cache does not run that script
@@ -267,6 +285,24 @@ offline installer is also missing.
 
 FYGC stopped the action. Some steps may already have finished. Select **Check status**.
 If FYGC offers recovery, follow that prompt before trying another change.
+
+**v1.1.0** — If cleanup was interrupted, restart the router once
+and select **Check status**. If the warning remains, [open a GitHub issue][report].
+Do not post saved settings or router backups.
+
+If you selected **Restore GoodCloud** and FYGC could not verify which services
+should start, GoodCloud is still removed. FYGC stopped before restoring files.
+Leave FYGC installed and [open a GitHub issue][report] with your router model
+and firmware version. Do not create startup links yourself.
+
+If FYGC could not verify the cloud files or startup links against the firmware,
+leave the files in place. If it found an existing recovery folder, do not delete it.
+If **Check status** offers no recovery action, [open a GitHub issue][report] with
+the router model, firmware version and how you last upgraded.
+
+If FYGC names the network interface `wg1` or `mptun0`, another service may be using it.
+Do not delete or rename it. Wait a moment and select **Check status**. If removal
+stops again, [open a GitHub issue][report] and include the interface name.
 
 Only change a setting if FYGC names it as the reason it stopped. If FYGC says GoodPAS
 (AstroWarp) or Site-to-Site is on, turn off that service only if you no longer need it.
@@ -290,7 +326,7 @@ link, leave mesh enabled. If **Update FYGC** is available, use it to check for a
 Once you have 1.0.7 or later, reload the admin page and review **Remove GoodCloud** if
 offered. If you cannot update or the warning remains, [report the issue][report].
 
-**Linked account**. FYGC checks for a saved account link on the router. If you own the
+**On v1.0.x**, FYGC checks for a saved account link on the router. If you own the
 account and no longer need GoodCloud remote access, you can unlink the router in GoodCloud.
 This ends that access and may clear the saved link. Reopen FYGC and select **Check status**
 if offered. Only review removal again if **Remove GoodCloud** appears.
@@ -342,7 +378,11 @@ checksum in a [GitHub issue][report]. Report any [running program](troubleshooti
 
 **Private recovery files retained**
 
-FYGC saved a copy of older settings. You can leave it alone while using this firmware.
+**v1.1.0** — FYGC found older recovery files it could not safely clear.
+Leave them in place and [open a GitHub issue][report]. Include your router model,
+firmware version and FYGC-118. Never attach the files.
+
+**Through v1.0.9** — FYGC saved a copy of older settings. You can leave it alone while using this firmware.
 The archive may contain credentials and stays on the router after FYGC is deleted. Do not share it.
 A firmware upgrade can erase it even with **Keep Settings** enabled. If you need those settings
 or are unsure, [open a GitHub issue][report] before upgrading. If a restore is blocked, cancel and
@@ -387,6 +427,15 @@ Include your firmware versions before and after the upgrade. Do not upload your 
 FYGC found an unfinished recovery file. Follow [Pending checkpoint](#pending-checkpoint)
 before upgrading firmware or trying to restore GoodCloud. If you are unsure whether
 GoodCloud is still removed, [open a GitHub issue][report].
+
+## FYGC-122
+
+**Recovery record missing**
+
+FYGC found its recovery folder but cannot tell which changes finished.
+Leave FYGC installed and postpone firmware upgrades. Select **Check status**.
+If the warning returns, [open a GitHub issue][report] with your router model,
+firmware version and the last action you tried. Do not delete or share the folder.
 
 ## FYGC-201
 

@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import tarfile
 import time
@@ -105,13 +104,16 @@ def installer(content, files, engine, verifier, key):
 
 
 def main():
+    from build import payload, write_packages
+
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--apk", required=True, help="native apk-tools v3 executable")
     parser.add_argument("--apk-sign-key", required=True, help="native APK signing key path for mkpkg")
+    parser.add_argument("--apk-public-key", type=Path, help="working APK public key to embed instead of deriving it")
     parser.add_argument("--out", required=True, type=Path, help="new output directory")
     parser.add_argument("--published", default=str(int(time.time())), metavar="EPOCH",
                         help="signed Unix publication time in seconds, newer than the previous publication (default: now)")
-    parser.add_argument("--update-key", required=True, metavar="PUBLIC_KEY_PATH")
+    parser.add_argument("--update-key", required=True, type=Path, metavar="PUBLIC_KEY_PATH")
     parser.add_argument("--firmware-warning", action="store_true",
                         help="advise users to check the README before upgrading GL firmware")
     parser.add_argument("--installer", action="store_true", help="include the first-install script and SHA-256 file")
@@ -126,9 +128,19 @@ def main():
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
             stage = Path(tmp)
-            command = [sys.executable, BUILD, "--apk", args.apk, "--out", stage,
-                       "--update-key", args.update_key, "--apk-sign-key", args.apk_sign_key, *reserve_args(args)]
-            subprocess.run(command, check=True)
+            reserve_args(args)  # Reject an incomplete reserve pair before building.
+            signing_key = Path(args.apk_sign_key)
+            # With an explicit public pin only apk mkpkg needs the signing path.
+            if args.apk_public_key is not None:
+                pins = (args.update_key, args.apk_public_key, args.reserve_update_key, args.reserve_apk_public_key)
+                if any(pin.samefile(signing_key) for pin in pins if pin is not None):
+                    raise ValueError("A public key path points to the APK signing key")
+            files = payload(args.update_key,
+                            apk_sign_key=signing_key if args.apk_public_key is None else None,
+                            apk_public_key=args.apk_public_key,
+                            reserve_update_key=args.reserve_update_key,
+                            reserve_apk_public_key=args.reserve_apk_public_key)
+            write_packages(stage, files, args.apk, signing_key)
             packages = list(stage.iterdir())
             release = stage / "release"
             content = manifest(stage, args.published, args.firmware_warning)

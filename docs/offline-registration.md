@@ -162,7 +162,12 @@ can separately contact GitHub after startup.
 
 ### Conflicting settings after migration
 
-The new firmware can generate a second configuration while FYGC retains the
+Starting with v1.1.0, a completed removal uses the current firmware for restoration.
+The signed installer cache is separate from the removal marker. Reapplying removal
+or restoring GoodCloud discards verified older settings. If you need those settings,
+restore them with your earlier FYGC version before upgrading.
+
+**Through v1.0.9** — The new firmware can generate a second configuration while FYGC retains the
 original. For a completed removal with a verified journal, offline registration
 can proceed if all recovery sources are accounted for and no recovery file is pending. FYGC checks the full
 archive, including the duplicate files, modes and hashes. The cache must still
