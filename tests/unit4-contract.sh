@@ -22,16 +22,25 @@ for pm in opkg apk; do
 	}
 	check_ddns >"$work/before"
 	"$@" src/scripts/gl-fygc-helper status >"$work/stock"
-	# Feed real single and simultaneous refusals to the RPC parser.
+	# Both fixed RPC commands must parse but refuse a fixture. Missing consent is a usage error.
+	rc=0
+	"$@" src/scripts/gl-fygc-helper repo-status >"$work/repo" || rc=$?
+	[ "$rc" = 4 ] && [ ! -s "$work/repo" ] || exit 1
+	rc=0
+	"$@" src/scripts/gl-fygc-helper repo-add --confirm-repository >"$work/repo" || rc=$?
+	[ "$rc" = 4 ] && [ ! -s "$work/repo" ] || exit 1
+	rc=0
+	"$@" src/scripts/gl-fygc-helper repo-add >"$work/repo" 2>"$work/usage" || rc=$?
+	[ "$rc" = 2 ] && [ ! -s "$work/repo" ] || exit 1
+	# Active cloud switches must not prevent an explicit removal.
 	for name in single mixed; do
 		sed -i "s/enable '0'/enable '1'/" "$FYGC_ROOT/etc/config/mptun"
 		if [ "$name" = mixed ]; then sed -i "s/enable '0'/enable '1'/" "$FYGC_ROOT/etc/config/gl_s2s"; fi
 		rc=0
-		"$@" src/scripts/gl-fygc-helper remove >"$work/$name" || rc=$?
-		[ "$rc" = 4 ] && [ ! -e "$FYGC_ROOT/etc/gl-fygc-helper" ] || exit 1
+		"$@" src/scripts/gl-fygc-helper remove --yes --dry-run >"$work/$name" || rc=$?
+		[ "$rc" = 0 ] && [ ! -e "$FYGC_ROOT/etc/gl-fygc-helper" ] || exit 1
 	done
-	sed -i "s/enable '1'/enable '0'/" "$FYGC_ROOT/etc/config/mptun" "$FYGC_ROOT/etc/config/gl_s2s"
-	"$@" src/scripts/gl-fygc-helper remove >"$work/remove"
+	"$@" src/scripts/gl-fygc-helper remove --yes --firmware-defaults >"$work/remove"
 	check_ddns >"$work/after"
 	cmp "$work/before" "$work/after"
 	"$@" src/scripts/gl-fygc-helper status >"$work/removed"
@@ -45,10 +54,12 @@ for pm in opkg apk; do
 	# file must survive unchanged even when the other components are gone.
 	case "$pm" in apk) lists=lib/apk/packages ;; opkg) lists=usr/lib/opkg/info ;; esac
 	sed -i '\|^/usr/bin/mptun$|d' "$FYGC_ROOT/$lists/mptun-core.list"
+	cp "$FYGC_ROOT/$lists/mptun-core.list" "$FYGC_ROOT/rom/$lists/mptun-core.list"
+	rm "$FYGC_ROOT/rom/usr/bin/mptun"
 	sum=$(sha256sum <"$FYGC_ROOT/usr/bin/mptun")
 	"$@" src/scripts/gl-fygc-helper status >"$work/unknown"
 	rc=0
-	"$@" src/scripts/gl-fygc-helper remove >"$work/partial-result" || rc=$?
+	"$@" src/scripts/gl-fygc-helper remove --yes --firmware-defaults >"$work/partial-result" || rc=$?
 	[ "$rc" = 19 ]
 	[ ! -e "$FYGC_ROOT/usr/bin/gl-cloud" ]
 	[ "$sum" = "$(sha256sum <"$FYGC_ROOT/usr/bin/mptun")" ]

@@ -51,6 +51,7 @@ fixture() {
 	"$repo/tests/mkfixture.sh" "$root" "$pm" stock
 	case "$pm" in opkg) lists=$root/usr/lib/opkg/info ;; apk) lists=$root/lib/apk/packages ;; esac
 	printf '%s\n' "$job" >>"$lists/mptun-core.list"
+	cp "$lists/mptun-core.list" "$root/rom${lists#"$root"}/"
 	mkdir -p "$root${job%/*}" "$root/rom${job%/*}"
 	printf '*/1 * * * * /dummy/CRON-CANARY-target\n' >"$root$job"
 	chmod 755 "$root$job"
@@ -96,6 +97,7 @@ original_engine=$engine
 check grep -qxF 'LEGACY_AW_SHA256=be5bfcc3df139b4aff887260d70eccdaeb1e4a2b6ab71a0af6fcfad4161da250' "$engine"
 legacy() {
 	sed -i '/aw_arp_scan/d' "$lists/mptun-core.list"
+	cp "$lists/mptun-core.list" "$root/rom${lists#"$root"}/"
 	rm "$root/rom$job"
 	digest=$(sha256sum <"$part")
 	engine=$work/synthetic-engine
@@ -107,10 +109,9 @@ unbound() {
 	sed -i '/bindtime/d; /option token/d' "$root/etc/config/gl-cloud" "$root/rom/etc/config/gl-cloud"
 	state=$root/etc/gl-fygc-helper
 }
-one_retirement() {
-	# shellcheck disable=SC2016
-	check awk -v job="$job" '$2==job {n++; kind=$1} END {exit !(n==1 && kind=="X")}' "$state/manifest"
-	check cmp -s "$state/saved$job" "$work/pinned"
+check_discarded() {
+	check test ! -s "$state/manifest"
+	check test ! -e "$state/saved$job"
 }
 for pm in opkg apk; do
 	for defect in clean copy-dir copy-empty copy-prefix copy-zeroed copy-long copy-hard copy-link copy-perms copy-final copy-foreign copy-extra copy-mode pending parked interrupted interrupted-table interrupted-live interrupted-backup stop-failed changed claimed rom-claimed altered duplicate alias unsafe unrelated truncated multiline absent conflict; do
@@ -178,19 +179,19 @@ for pm in opkg apk; do
 			unchanged 0 status
 			if [ "$defect" = interrupted ]; then check grep -qxF 'scan backup retained' "$work/out"; fi
 			if [ "$defect" = copy-prefix ]; then check test "$(grep -c '^scan backup ' "$work/out")" = 0; fi
-			unchanged 21 remove
+			unchanged 21 remove --yes
 			check test "$(tail -n 1 "$work/out")" = "scan ${digest%% *}"
-			unchanged 18 isolate-scan
+			unchanged 18 isolate-scan --yes --firmware-defaults
 			export FYGC_SCAN_SHA256="${digest%% *}"
 			if [ "$defect" = changed ]; then
 				sed -i 's/target/changed/' "$part"; cp "$part" "$root$job"; cat "$parts"/* >"$tab"
-				unchanged 18 isolate-scan
+				unchanged 18 isolate-scan --yes --firmware-defaults
 				check test "$(grep -cxF 'scan isolated' "$work/out")" = 0
 			else
 				if [ "$defect" = stop-failed ]; then
-					run 4 isolate-scan
+					run 4 isolate-scan --yes --firmware-defaults
 					check grep -qxF 'check runtime refuse gl-cloud' "$work/out"
-				else run 0 isolate-scan; fi
+				else run 0 isolate-scan --yes --firmware-defaults; fi
 				check test "$(grep -cxF 'scan isolated' "$work/out")" = 1
 				unchanged 0 status
 				check grep -qxF 'scan backup retired' "$work/out"
@@ -214,9 +215,9 @@ for pm in opkg apk; do
 				check cmp -s "$archive/aw_arp_scan" "$work/unknown"
 			fi ;;
 		*)
-			unchanged 18 remove
+			unchanged 18 remove --yes
 			export FYGC_SCAN_SHA256="${digest%% *}"
-			unchanged 18 isolate-scan ;;
+			unchanged 18 isolate-scan --yes --firmware-defaults ;;
 		esac
 		unset FYGC_CORE_ONLY FYGC_SCAN_SHA256
 	done
@@ -234,6 +235,7 @@ for pm in opkg apk; do
 			rm "$root/rom/etc/config/mptun"
 			printf '# CRON-CANARY-preserve\n' >>"$root/etc/config/mptun"
 			cp "$root/etc/config/mptun" "$work/shared"
+			echo /etc/config/mptun >"$lists/other.list"
 			;;
 		changed) echo 'CRON-CANARY-edit' >>"$root$job"; cp "$root$job" "$part"; cat "$parts"/* >"$tab" ;;
 		runtime) echo 'CRON-CANARY-edit' >>"$part"; cat "$parts"/* >"$tab" ;;
@@ -255,6 +257,11 @@ for pm in opkg apk; do
 			unchanged 18 prepare --confirm-0755
 			unset FYGC_CORE_ONLY
 			chmod 755 "$root/etc"
+			if [ "$defect" = listlink ]; then
+				unchanged 4 remove --yes
+				check grep -qx "check ownership refuse firmware" "$work/out"
+				continue
+			fi
 			unchanged 3 remove --yes
 			export FYGC_CORE_ONLY=1
 			unchanged 18 remove --yes
@@ -265,12 +272,16 @@ for pm in opkg apk; do
 		run 0 prepare --confirm-0755
 		unchanged 0 remove --yes --dry-run
 		check grep -q 'retire legacy' "$work/out"
+		cp "$part" "$work/pinned"
 		run 0 remove --yes
-		saved=$root/etc/gl-fygc-helper/saved$job
-		check test "$(stat -c %a "$saved")" = 600
+		saved=$work/pinned
+		check test ! -e "$root/etc/gl-fygc-helper/saved$job"
 		if [ "$defect" = interrupted ]; then
 			cp "$saved" "$root$job"; chmod 755 "$root$job"
 			cp -p "$root$job" "$held"; cp "$work/original" "$tab"
+			echo "$job" >"$root/rom${lists#"$root"}/foreign.list"
+			unchanged 3 reapply
+			rm "$root/rom${lists#"$root"}/foreign.list"
 			run 1 verify
 			run 0 reapply
 		fi
@@ -292,101 +303,50 @@ for pm in opkg apk; do
 		run 0 remove --yes
 		unchanged 0 restore --dry-run
 		run 0 restore
-		check grep -qxF "retired $job" "$work/out"
 		if [ "$defect" = sole ]; then check cmp -s "$work/shared" "$root/etc/config/mptun"; fi
 		check test ! -e "$root$job"
 		check test ! -e "$part"
 		check cmp -s "$tab" "$work/clean"
 	done
 
-	# Interrupt the actual retirement path at four distinct filesystem states.
+	# Stop after publishing intent, parking the job and each unlink.
 	for cut in stage parked held root; do
 		unbound cut-$cut
 		legacy
 		cp "$part" "$work/pinned"
 		# shellcheck disable=SC2016
 		case "$cut" in
-		stage) anchor='hide_file "$AW" extra stage' ;;
+		stage) anchor='case "$cron_before" in' ;;
 		parked) anchor='if [ "$legacy_job" = 2 ]; then' ;;
 		held) anchor='[ "$(cron_state)" = parked ] && rm -f "$HELD_AW"' ;;
 		root) anchor='[ "$(cron_state)" = absent ] && legacy_aw && rm -f "$ROOT$AW"' ;;
 		esac
 		awk -v anchor="$anchor" -v cut="$cut" '
-			cut=="parked" && $0==anchor {print "exit 77"; hits++}
+			(cut=="stage" || cut=="parked") && $0==anchor {print "exit 77"; hits++}
 			{print}
-			cut!="parked" && index($0,anchor) {print "exit 77"; hits++}
+			(cut=="held" || cut=="root") && index($0,anchor) {print "exit 77"; hits++}
 			END {exit (hits!=1)}' "$engine" >"$work/interrupted"
 		engine=$work/interrupted
 		run 77 remove --yes
 		engine=$work/synthetic-engine
 		check grep -qxF phase=removing "$state/state"
-		one_retirement
-		if [ "$cut" = parked ]; then check cmp -s "$work/pinned" "$held"
-		else check test ! -e "$held"; fi
-		if [ "$cut" = stage ]; then
-			check cmp -s "$tab" "$work/original"
-			check cmp -s "$part" "$work/pinned"
-			check cmp -s "$root$job" "$work/pinned"
+		unchanged 4 restore
+		if [ "$cut" != root ]; then
 			echo CRON-CANARY-edit >>"$root$job"
-			unchanged 3 restore
-			cp -p "$part" "$root$job"
-			unchanged 0 restore --dry-run
-			run 0 restore
-			check cmp -s "$root$job" "$work/pinned"
-			check cmp -s "$part" "$work/pinned"
-			check cmp -s "$tab" "$work/original"
-		else
-			check test ! -e "$part"
-			check cmp -s "$tab" "$work/clean"
-			if [ "$cut" != root ]; then
-				check cmp -s "$root$job" "$work/pinned"
-				cp -a "$root" "$root-retry"
-				echo CRON-CANARY-edit >>"$tab"
-				unchanged 3 restore
-				export FYGC_CORE_ONLY=1
-				unchanged 18 restore --dry-run
-				unset FYGC_CORE_ONLY
-				cp "$work/clean" "$tab"
-				unchanged 0 restore --dry-run
-				# Force a race after mutation. Use the dashboard error mapping
-				# only here because recovery from "removing" is CLI-only.
-				# shellcheck disable=SC2016
-				awk '
-					{ print }
-					/if \[ "\$finish_legacy" = 1 \]; then/ {
-						print "FYGC_CORE_ONLY=1"
-						print "echo CRON-CANARY-edit >>\"$ROOT/tmp/gl_crontabs/root\""
-						hits++
-					}
-					END {exit (hits!=1)}' "$engine" >"$work/changed-table"
-				engine=$work/changed-table
-				run 3 restore
-				check grep -qxF phase=restoring "$state/state"
-				check grep -q 'cannot retire .* GL job during restore' "$work/err"
-				check cmp -s "$root$job" "$work/pinned"
-				engine=$work/synthetic-engine
-				cp "$work/clean" "$tab"
-				run 0 restore
-				check test ! -e "$root$job"
-				check test ! -e "$held"
-				check test ! -e "$state"
-				check cmp -s "$tab" "$work/clean"
-				root=$root-retry
-				state=$root/etc/gl-fygc-helper
-				tab=$root/tmp/gl_crontabs/root
-			else check test ! -e "$root$job"; fi
-			run 0 remove --yes
-			one_retirement
-			run 0 verify
-			run 0 restore
-			check test ! -e "$root$job"
-			check cmp -s "$tab" "$work/clean"
+			unchanged 3 remove --yes
+			cp -p "$work/pinned" "$root$job"
 		fi
-		check test ! -e "$state"
+		run 0 reapply
+		check_discarded
+		run 0 verify
+		run 0 restore
+		check test ! -e "$root$job"
+		check test ! -e "$part"
+		check test ! -e "$held"
+		check cmp -s "$tab" "$work/clean"
 	done
 
-	# A late timer copy is removable only if its bytes, mode, ownership
-	# and complete table still agree with the retired X and other jobs.
+	# Only the pinned runtime job can be retired without a source.
 	unbound late
 	legacy
 	cp "$part" "$work/pinned"
@@ -396,12 +356,18 @@ for pm in opkg apk; do
 	echo CRON-CANARY-edit >>"$part"
 	unchanged 3 remove --yes
 	cp -p "$work/pinned" "$part"
+	chmod 644 "$part"
+	unchanged 3 remove --yes
+	chmod 755 "$part"
+	echo "$job" >"$root/rom${lists#"$root"}/foreign.list"
+	unchanged 3 remove --yes
+	rm "$root/rom${lists#"$root"}/foreign.list"
 	echo "$job" >"$lists/foreign.list"
 	unchanged 3 remove --yes
 	rm "$lists/foreign.list"
 	unchanged 1 verify
 	run 0 reapply
-	one_retirement
+	check_discarded
 	check test ! -e "$held"
 	check test ! -e "$part"
 	check cmp -s "$tab" "$work/clean"
@@ -409,7 +375,7 @@ for pm in opkg apk; do
 	unchanged 1 verify
 	run 0 reapply
 	check test ! -e "$held"
-	one_retirement
+	check_discarded
 	run 0 verify
 	run 0 restore
 	check test ! -e "$root$job"
@@ -429,7 +395,7 @@ for pm in opkg apk; do
 	unchanged 3 reapply
 	mv "$dir" "$root/tmp/late"
 	run 0 reapply
-	one_retirement
+	check_discarded
 	check test ! -e "$root$job"
 	check test ! -e "$dir"
 	run 0 verify
@@ -444,10 +410,10 @@ for pm in opkg apk; do
 	cp "$tab" "$work/original"
 	cp -a "$previous" "$state"
 	run 0 reapply
-	one_retirement
+	check_discarded
 	removed
 	run 0 remove --yes
-	one_retirement
+	check_discarded
 	unchanged 0 status
 	check grep -qxF 'state removed' "$work/out"
 	restored
@@ -505,7 +471,7 @@ for pm in opkg apk; do
 		check grep -qxF 'FOUND cron aw_arp_scan' "$work/out"
 		unchanged 0 remove --yes --dry-run
 		check grep -qxF 'WOULD cron aw_arp_scan removed' "$work/out"
-		run 0 "$command"
+		if [ "$command" = remove ]; then run 0 remove --yes; else run 0 reapply; fi
 		removed
 		restored
 	done

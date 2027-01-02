@@ -41,7 +41,7 @@ for pm in opkg apk; do
         unchanged
         run 0 remove --yes
         unchanged
-        grep -qx 'options=core' "$FYGC_ROOT/etc/gl-fygc-helper/state"
+        grep -qx 'options=defaults' "$FYGC_ROOT/etc/gl-fygc-helper/state"
         run 0 reapply
         unchanged
         run 0 verify
@@ -54,7 +54,7 @@ for pm in opkg apk; do
         for path in /etc/config/gl_ddns /usr/bin/ddns-gl /usr/lib/oui-httpd/rpc/ddns \
             /usr/lib/oui-httpd/rpc/ddns.so /www/i18n/gl-sdk4-ui-dynamicdns.en.json; do
             echo "$path" >>"$list"
-            run 3 remove --yes
+            run 4 remove --yes
             test ! -e "$FYGC_ROOT/etc/gl-fygc-helper"
             unchanged
             cp "$work/list" "$list"

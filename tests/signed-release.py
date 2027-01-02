@@ -44,6 +44,16 @@ with tempfile.TemporaryDirectory() as tmp:
     other.mkdir()
     unrelated = reserve_args(other, usign)
     precheck = audit + ["--before-usign"]
+    # Match the unified signer's option order, including trailing reserve pins.
+    explicit = work / "explicit"
+    subprocess.run([sys.executable, "-B", root / "packaging/manifest.py", "--apk", apk,
+                    "--update-key", public, "--installer", "--apk-sign-key", work / "ec.pem",
+                    "--published", "1000000000", "--out", explicit,
+                    "--apk-public-key", apk_public, *reserves], check=True)
+    subprocess.run([explicit if arg == out else arg for arg in precheck] + ["--production"], check=True)
+    for asset in ("release", "install-gl-fygc-helper.sh"):
+        subprocess.run([usign, "-S", "-s", secret, "-m", explicit / asset], check=True)
+    subprocess.run([explicit if arg == out else arg for arg in audit] + ["--production"], check=True)
     single_out = work / "working-only"
     single_build = [single_out if a == out else a for a in build if a not in reserves] + ["--update-key", public]
     single_audit = [single_out if a == out else a for a in audit if a not in reserves]
@@ -204,7 +214,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check = redirect(check, "/sysupgrade.tgz", str(work / "sysupgrade.tgz"), 7)
     check = redirect(check, "/tmp/sysupgrade.tar", str(work / "sysupgrade.tar"), 7)
     for path, name in (("/usr/lib/opkg/info", "opkg"), ("/lib/apk/packages", "apk")):
-        check = redirect(check, path, str(work / name), 19 if name == "opkg" else 15)
+        check = redirect(check, path, str(work / name), 6)
     cli.write_text(check)
     curl = work / "curl"
     curl.write_text("""#!/bin/sh

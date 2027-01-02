@@ -92,7 +92,7 @@
       return {ok:true,state:'deleted'};
     }
     if (method!=='status') {
-      contract(args?.confirm===(method==='remove'?'remove_scan_v1':method),'confirmation');
+      contract(args?.confirm===(method==='remove'?'remove_defaults_v1':method),'confirmation');
       actions.push(method);
       if (method==='prepare') {
         contract(Object.keys(args).length===1 && preparation,'prepare scope');
@@ -285,7 +285,7 @@
   assert(dialog.querySelectorAll('li').length===1 && !/terminal|Site-to-Site|GoodPAS|Account/i.test(dialog.textContent),
     'only cloud installed');
   click('Remove GoodCloud');
-  assert(!/terminal|Site-to-Site|GoodPAS|Account/i.test(dialog.textContent),'unavailable components in confirmation');
+  assert(!/terminal|Site-to-Site|GoodPAS|GL.iNet Account/i.test(dialog.textContent),'unavailable components in confirmation');
   click('Cancel');
   for (state of ['partial','error']) {
     dialog.close();
