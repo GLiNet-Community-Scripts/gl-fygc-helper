@@ -89,6 +89,15 @@ installations through the community feed, LuCI and SSH.
 | Slate AX (GL-AXT1800) | 4.8.4 beta 2 and 4.8.6 beta 1 |
 | Beryl 7 (GL-MT3600BE) | 4.9.2 |
 
+On the Beryl AX running 4.11.2-op25, we installed FYGC 1.1.0 over SSH from the community
+feed and then uninstalled it. We next installed the signed APK from GitHub.
+Both fresh installs downloaded the offline recovery files automatically with the default
+**Manual only** setting.
+
+With the GitHub APK installed, we removed GoodCloud, restored it and removed it again.
+Restore put back all three startup links and left remote access off. Dynamic DNS settings
+matched their original values after each step.
+
 On the Beryl AX, we tested automatic removal after these firmware upgrades with
 **Keep Settings** enabled.
 
