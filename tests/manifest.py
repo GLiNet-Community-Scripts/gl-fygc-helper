@@ -90,7 +90,12 @@ class ManifestTests(unittest.TestCase):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         module = runpy.run_path(str(CLI))
-        _, engine, verifier, _ = module["installer_inputs"](next(self.out.glob("*.ipk")))
+        paths, engine, verifier, _ = module["installer_inputs"](next(self.out.glob("*.ipk")))
+        # The SSH installer checks the payload and startup link, not their parent.
+        self.assertNotIn("/usr/share/gl-fygc-helper", paths)
+        self.assertIn("/etc/rc.d/S11gl-fygc-helper", paths)
+        self.assertEqual(sum(p.startswith("/usr/share/gl-fygc-helper/") for p in paths), 4)
+        self.assertEqual(len(paths), 14)
         self.assertEqual(module["embedded"](engine, b"RESERVE_APK"), b"")
         self.assertEqual(module["embedded"](verifier, b"RESERVE_USIGN"), b"")
 

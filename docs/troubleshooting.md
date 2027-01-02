@@ -573,11 +573,27 @@ Include the version shown. Wait for help before retrying, deleting FYGC or upgra
 
 **FYGC installation needs repair**
 
-FYGC could not verify the installation. Select **Check status**. If the warning remains,
-[open a GitHub issue][report] and include the version shown, if available. The maintainers can
-help check whether any files need replacing.
+FYGC could not verify the installation. Leave FYGC installed and postpone firmware
+upgrades. Select **Check status** if available.
 
-Leave FYGC installed. Wait for help before updating FYGC, reinstalling it or upgrading firmware.
+**Did this happen after updating to v1.2.0 on an opkg router?** The router may have
+registered FYGC without installing four files. The FYGC panel may also disappear.
+For this specific failure, you can follow the steps below even if the old dashboard
+asks you to report the issue first.
+
+1. Connect to the router locally over Wi-Fi or Ethernet and back up its settings.
+2. [Check which package manager your router uses](../README.md#install-luci).
+   If you see **Configure apk** or are unsure, skip this repair and report the problem below.
+3. If you see **Configure opkg**, follow the [LuCI IPK instructions](../README.md#install-ipk)
+   to verify and upload the corrected package over v1.2.0. **Do not uninstall FYGC first.**
+   If LuCI refuses the upgrade, stop and report the error.
+4. Wait up to two minutes, reload the admin page and reopen FYGC Helper. Check the version
+   and GoodCloud status. If only [FYGC-305](#fygc-305) remains, follow its steps to
+   finish setting up offline recovery before upgrading firmware.
+
+**For other versions, or if the panel is still missing or FYGC-304 remains**, [open a GitHub issue][report].
+Include your router model, firmware version, FYGC version if known and how you updated.
+Wait for help before retrying or deleting FYGC.
 
 ## FYGC-305
 

@@ -1,14 +1,9 @@
 <h1 align="center">Fix Your GoodCloud Helper (FYGC) for GL.iNet Routers</h1>
 
-> [!WARNING]
-> **Do not install or upgrade to v1.2.0.** On a GL-MT3000 running 4.11.5, opkg registered FYGC but failed to install four files. The instructions below use [v1.1.0](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.1.0), the current stable release.
->
-> If you already tried v1.2.0, pause firmware upgrades. Please [report any installation errors](https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new/choose) with your router model and firmware version.
-
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.1.0">Stable release v1.1.0</a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.2.1"><img src="docs/images/badge-release.svg" alt="Release v1.2.1"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -41,6 +36,11 @@ We believe GL.iNet should install these components only when you request them.
 We’ll keep offering FYGC for devices that ship with these components installed by default.
 
 ## Update FYGC before upgrading your firmware
+
+> [!IMPORTANT]
+> **Did an update to v1.2.0 leave FYGC showing FYGC-304 or missing from the dashboard?**
+> Leave FYGC installed. On routers using opkg, follow the
+> [v1.2.0 repair steps](docs/troubleshooting.md#fygc-304) before upgrading firmware.
 
 **Upgrading from v1.0.x?** Finish any interrupted removal or restoration first. If you need
 your old cloud settings, restore GoodCloud with your current version before updating.
@@ -103,6 +103,12 @@ With the GitHub APK installed, we removed GoodCloud, restored it and removed it 
 Restore put back all three startup links and left remote access off. Dynamic DNS settings
 matched their original values after each step.
 
+On the Beryl AX, we tested fresh installation of the v1.2.1 candidate and upgrades from
+v1.1.0 and v1.2.0 on 4.11.5 (opkg) and 4.11.2-op25 beta 1 (apk). On 4.11.5, we also
+reproduced a failed dashboard update to v1.2.0 and verified that installing the corrected
+IPK over it cleared the repair warning. GoodCloud stayed removed and Dynamic DNS settings
+were unchanged.
+
 On the Beryl AX, we tested automatic removal after these firmware upgrades with
 **Keep Settings** enabled.
 
@@ -125,8 +131,8 @@ firmware downgrade is safe for other settings, services or router models.
 ### Community success reports
 
 Community members on Discord and Reddit report that FYGC works on **Brume 3** (4.9.2),
-**Flint 2, Flint 3, Flint 3e, Flint 4, Mango 2, Mudi 7, Slate Plus, Slate 7** and
-**Spitz AX** (4.8.5).
+**Flint 2, Flint 3, Flint 3e, Flint 4, Mango 2, Mudi 7, Slate Plus, Slate 7**,
+**Spitz AX** (4.8.5) and **Velica 7** (4.11.2 beta).
 
 FYGC collects no telemetry. These results are self-reported and may vary by firmware version.
 
@@ -152,6 +158,9 @@ even when a VPN is active.
 | [A. gl-open-repo](#install-through-gl-open-repo) | **Recommended if you use community plugins.** Set up the feed once to install and update plugins by name. |
 | [B. LuCI upload](#install-luci) | Choose this for a browser-only installation without SSH or a new software feed. |
 | [C. Standalone SSH installer](#install-over-ssh-ipk-or-apk) | Choose this for automatic package selection and offline recovery setup in one command block. |
+
+If you choose LuCI or SSH, you can [add the community repository later](#optional-community-plug-ins)
+from FYGC without reinstalling the plug-in.
 
 Prefer a guided installation? Visit the [FYGC Helper website](https://remotetohome.io/tools/fygc/).
 
@@ -239,14 +248,14 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.1.0 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.1.0/gl-fygc-helper_1.1.0-1_all.ipk) to your computer.
-2. In the download folder, run `Get-FileHash .\gl-fygc-helper_1.1.0-1_all.ipk` in Windows
-   PowerShell or `shasum -a 256 gl-fygc-helper_1.1.0-1_all.ipk` in macOS Terminal.
-   On Linux, use `sha256sum gl-fygc-helper_1.1.0-1_all.ipk`. Compare the result with the value below,
+1. [Download the v1.2.1 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.2.1/gl-fygc-helper_1.2.1-1_all.ipk) to your computer.
+2. In the download folder, run `Get-FileHash .\gl-fygc-helper_1.2.1-1_all.ipk` in Windows
+   PowerShell or `shasum -a 256 gl-fygc-helper_1.2.1-1_all.ipk` in macOS Terminal.
+   On Linux, use `sha256sum gl-fygc-helper_1.2.1-1_all.ipk`. Compare the result with the value below,
    ignoring capitalization. **Stop if the checksum differs.**
 
    ```text
-   e5821b367e5d63c8cee671c13ec8c328827b33a697c2435a9beeccdc6b6f4595
+   8891115b30fbc9e402d5efab4879de6f6f6991e4413773101936c41ab16e6825
    ```
 
 3. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
@@ -254,7 +263,7 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 #### Install through LuCI (OP25 routers, APK)
 
 1. Download the [RemoteToHome APK public key](https://remotetohome.io/keys/rth-plugin-apk-2026.pub.pem) and the
-   [v1.1.0 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.1.0/gl-fygc-helper-1.1.0-r1.apk).
+   [v1.2.1 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.2.1/gl-fygc-helper-1.2.1-r1.apk).
    If your browser displays the key, save the PEM file or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -278,8 +287,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.1.0/install-gl-fygc-helper.sh -o "$f" &&
-  echo "f5da96a52c13baa89ce462301f9620d129a75911d58170419acf2c8e4cca8806  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.2.1/install-gl-fygc-helper.sh -o "$f" &&
+  echo "059e3dfef293dccadbeec1d73b845b51ed4eae3459bd85ab1a23eb2a41fec1d7  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -335,6 +344,26 @@ sh install-gl-fygc-helper.sh
 If verification fails, stop and check the files and release version.
 
 </details>
+
+### Optional community plug-ins
+
+If you installed FYGC through LuCI or SSH, you can add
+[gl-open-repo](https://gl-repo.remotetohome.io/) without running another setup script.
+Open **FYGC Helper → Community plug-ins (optional)** below the update settings.
+Select **Add repository**, review the trust notice and select **Confirm addition**.
+Skip this if you only want FYGC. Its built-in updater works independently.
+
+This installs the bundled keyring, adds a third-party package source and refreshes
+the lists for **all** configured sources. It may also install a newer keyring from the feed.
+Each provider can see your public IP address.
+Only proceed if you trust RemoteToHome to provide optional software packages for your router.
+Some versions of opkg may skip package index signature checks.
+You can then find community packages under **Applications → Plug-ins**.
+
+If the source is already configured, disabled or missing its keyring registration, FYGC leaves it
+alone. Follow the [repository setup guide](https://gl-repo.remotetohome.io/#setup)
+to review it. If the package list was unavailable, check your connection and refresh
+the lists before installing anything. Deleting FYGC leaves the repository and keys in place.
 
 ## Troubleshooting
 
@@ -903,7 +932,8 @@ to see the original cloud menu.
   reinstall can bring it back, even with Keep Settings enabled.** FYGC will no longer remove
   it automatically. Firmware can also restore default service settings.
 
-A v1.1.0 removal marker contains no previous cloud settings. Older recovery files can contain credentials.
+A removal marker created by v1.1.0 or later contains no previous cloud settings.
+Older recovery files can contain credentials.
 
 To put GoodCloud back now, choose **Restore GoodCloud** before deleting FYGC. If you delete
 FYGC while GoodCloud is removed, its private recovery files remain in `/etc/gl-fygc-helper/`.

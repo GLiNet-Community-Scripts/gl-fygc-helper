@@ -26,6 +26,15 @@ update the pins and any changed filenames in the engine, keep list and package t
 
 Run `python3 tests/packages.py /path/to/apk` for two independent builds, package content
 and owner checks, isolated offline APK installation and removal, and stubbed reload tests.
+The IPK test starts without the kit directory and processes members in archive order.
+The directory must precede its files. On the MT3000 with 4.11.5, opkg can register
+missing files and return success even when extraction fails.
+
+For hardware validation, install the actual IPK on a router without the kit directory
+and repeat as an upgrade from v1.1.0. Check that the directory is absent before each
+test, since an uninstall can leave it behind. Run `gl-fygc-helper verify-package` and
+check its exit status, the startup link, and `nginx -t` after each installation.
+
 The APK lifecycle uses a temporary root with scripts disabled. The synthetic hook tests redirect
 the device paths and stub nginx and ubus. Never run these hooks directly on the
 development machine.
@@ -366,7 +375,8 @@ The SSH installer and managed updater handle caching themselves. The hook skips
 the worker when it confirms the parent’s lock and writes the installation receipt.
 The worker uses the FYGC writer lock and the same installation and state
 checks as an update. It requests only the installed tag, verifies both
-formats and never changes the update schedule or the last check result.
+formats and preserves the update mode. The [v1.2.0 repair](#recovering-an-interrupted-fygc-update)
+can clear a verified installation warning before the download.
 This [one-time download](../docs/offline-registration.md#fygc-integration)
 also applies in Manual mode.
 
@@ -564,6 +574,17 @@ below before clearing the flag with `gl-fygc-helper preferences manual` and opti
 back in. Changing modes does not repair a damaged installation.
 
 ## Recovering an interrupted FYGC update
+
+On opkg, an update to v1.2.0 could register FYGC without installing its four
+repository setup files. Installing the corrected v1.2.1 IPK directly over the
+failed update lets the post-install worker check for this case. It requires the
+v1.2.0 release's repair record and an exact match between the quarantined nginx
+file and the verified active copy. It checks package ownership, version, cloud
+state and nginx before removing the duplicate and clearing the warning. The
+same checks run on an explicit `refresh-cache`. This repair works even if the
+subsequent download fails. Check the cache separately before upgrading firmware.
+
+If FYGC-304 remains, leave the files in place and follow the checks below.
 
 If the update stopped before installation, check release access, temporary space and package
 manager availability. Wait for any firmware upgrade to finish. If restore cleanup is pending,

@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C
 CDPATH=
 # Restore before downgrading. Older builds without parent-mode support reject that record.
-VERSION="1.2.0"
+VERSION="1.2.1"
 CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
 gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
 COND_PKGS="v2ray-core:/usr/bin/mptun"
@@ -2164,7 +2164,8 @@ fi
 # opt-out must finish before a delayed worker can initiate a request.
 if [ "$CMD" = update ]; then
 	read_preferences || cache_stop 15 preferences
-	[ "$advisory" != repair ] || cache_stop 15 repair
+	# Only the post-install cache path can validate the known 1.2.0 failure below.
+	[ "$advisory" != repair ] || [ "$offline" = 3 ] || cache_stop 15 repair
 	if [ "$scheduled" = 1 ]; then
 		[ "$update_mode" != manual ] || exit 0
 		now=$(date +%s) || exit 14
@@ -3050,7 +3051,11 @@ purge() (
 	off=$conf.fygc-off
 	disabled=$conf.fygc-disabled
 	quarantined=0
-	if exists "$disabled"; then
+	if [ "${1:-}" = repair-120 ] && [ "$CMD" = update ]; then
+		! exists "$off" && ! exists "$IMAGE/etc/nginx/gl-conf.d/fygc.conf.fygc-disabled" &&
+			package_file_ok "$disabled" /etc/nginx/gl-conf.d/fygc.conf &&
+			cmp -s "$conf" "$disabled" || purge_refuse conflict
+	elif exists "$disabled"; then
 		[ "$CMD" = purge ] && ! exists "$conf" && ! exists "$off" &&
 			! exists "$IMAGE/etc/nginx/gl-conf.d/fygc.conf.fygc-disabled" &&
 			package_file_ok "$disabled" /etc/nginx/gl-conf.d/fygc.conf || purge_refuse conflict
@@ -3211,10 +3216,38 @@ finish_install() {
 	else save_preferences "$update_mode" "$latest" "$published" "$advisory" "$checked"
 	fi
 }
+# opkg registered 1.2.0 despite missing kit files. The failed updater retained
+# its marker and quarantined nginx config. A direct replacement restores the
+# active copy. Require both copies and the full installed-state preflight before
+# retiring the duplicate. This local repair must also work without GitHub.
+recover_120() (
+	[ "$CMD/$offline/$PM" = update/3/opkg ] &&
+		[ "$advisory/$latest/$published" = repair/1.2.0/1798879150 ] || exit 1
+	conf=$ROOT/etc/nginx/gl-conf.d/fygc.conf
+	dashboard_dirs && [ "$(registration_count)" = 1 ] &&
+		! exists "$ROOT$plugin_engine.purging" || exit 1
+	for vendor in "$ROOT/www/gl_home.html" "$ROOT/usr/share/gl-ngx/oui-access.lua"; do
+		regular "$vendor" && [ -s "$vendor" ] || exit 1
+	done
+	installed=$(purge_tool opkg list-installed gl-fygc-helper) &&
+		[ "$installed" = "gl-fygc-helper - $VERSION-1" ] || exit 1
+	purge repair-120 >/dev/null && reload_if_running >/dev/null 2>&1 &&
+		update_idle && package_ok || exit 1
+	package_file_ok "$conf.fygc-disabled" /etc/nginx/gl-conf.d/fygc.conf &&
+		cmp -s "$conf" "$conf.fygc-disabled" && rm "$conf.fygc-disabled" || exit 1
+	if [ "$update_mode" = manual ]; then
+		rm "$PREF" && sync
+	else
+		save_preferences "$update_mode" "$latest" "$published" - "$checked"
+	fi
+)
 install_update() (
 	# Reuse the same state, ownership, file digest and recovery checks as deletion.
 	update_idle || cache_stop 9 firmware
 	package_ok || cache_stop 15 package
+	if [ "$advisory" = repair ]; then
+		recover_120 || cache_stop 15 repair
+	fi
 	if [ "$scheduled" = 1 ] && [ "$update_mode" = notify ]; then
 		# Metadata needs no uninstall simulation. Keep the package integrity,
 		# stable phase, directory safety and concurrent operation guards.

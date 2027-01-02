@@ -23,6 +23,7 @@ KEEP = {line[1:] for p in (ROOT / "src/upgrade/keep.d").iterdir()
         for line in p.read_text().splitlines() if not line.endswith("/")}
 KEEP.remove("etc/gl-fygc-updates")  # opt-in data, never installed by a package
 LINK = "etc/rc.d/S11gl-fygc-helper"
+KIT_DIR = "usr/share/gl-fygc-helper"
 KIT = ("KEYRING", "gl-open-repo-setup.sh", "gl-open-repo-keyring_1.1.0_all.ipk",
        "gl-open-repo-keyring-1.1.0.apk")
 
@@ -45,19 +46,32 @@ def test_kit(work):
     subprocess.run(cmd, check=True)
 
 
-def unpack(stream):
+def unpack(stream, install_root=None):
     result = {}
     with tarfile.open(fileobj=io.BytesIO(stream), mode="r:gz") as archive:
         for item in archive:
             name = item.name.removeprefix("./")
             assert item.uid == item.gid == 0 and name not in result
+            if install_root is not None and item.isdir():
+                assert name == KIT_DIR and item.mode == 0o755
+                assert item.mtime == int(os.environ.get("SOURCE_DATE_EPOCH", "1797033600"))
+                assert item.uname == item.gname == "root"
+                (install_root / name).mkdir()
+                continue
             assert item.isfile() or (name == LINK and item.issym())
             data = item.linkname if item.issym() else archive.extractfile(item).read()
+            if install_root is not None:
+                assert name in KEEP, name
+                target = install_root / name
+                if item.issym():
+                    target.symlink_to(data)
+                else:
+                    target.write_bytes(data)
             result[name] = (data, item.mode)
     return result
 
 
-def compare_packages(ipk, apk):
+def compare_packages(ipk, apk, install_root):
     outer = unpack(ipk.read_bytes())
     assert list(outer) == ["debian-binary", "data.tar.gz", "control.tar.gz"]
     assert outer["debian-binary"][0] == b"2.0\n"
@@ -66,7 +80,14 @@ def compare_packages(ipk, apk):
                        control["control"][0].decode().splitlines() if line.startswith("Description: "))
     assert "GitHub" in description and "Manual" in description and "public IP" in description
     assert control["postrm"] == (POSTREMOVE, 0o755)
-    payload = unpack(outer["data.tar.gz"][0])
+    # Seed the shared firmware directories only. Each child must have a parent when read.
+    for name in KEEP:
+        parent = Path(name).parent
+        if parent == Path(KIT_DIR):
+            parent = parent.parent
+        (install_root / parent).mkdir(parents=True, exist_ok=True)
+    assert not (install_root / KIT_DIR).exists()
+    payload = unpack(outer["data.tar.gz"][0], install_root)
     digest = hashlib.sha256(payload["usr/bin/gl-fygc-helper"][0]).hexdigest().encode()
     hook = HOOK.replace(b"@ENGINE_HASH@", digest)
     assert control["postinst"] == (hook, 0o755)
@@ -365,7 +386,7 @@ with tempfile.TemporaryDirectory() as tmp:
     apk, = (work / "a").glob("*.apk")
     for package in (ipk, apk):
         assert package.read_bytes() == (work / "b" / package.name).read_bytes()
-    files = compare_packages(ipk, apk)
+    files = compare_packages(ipk, apk, work / "ipk-root")
     postinst(work, ipk, "OFF")
     assert 'cache="$OFF"/etc/gl-fygc-cache' in (work / "postinst").read_text()
     old = 'if [ -f /etc/gl-fygc-cache/release.sig ]; then'

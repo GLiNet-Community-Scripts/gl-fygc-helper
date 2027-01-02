@@ -20,7 +20,7 @@ subprocess.run([sys.executable, "packaging/build.py", "--out", work], check=True
 with tarfile.open(next(work.glob("*.ipk"))) as outer:
     stream = outer.extractfile("./data.tar.gz").read()
 with tarfile.open(fileobj=io.BytesIO(stream)) as package:
-    paths = [m.name[2:] for m in package]
+    paths = [m.name[2:] for m in package if not m.isdir()]
 assert len(paths) == 14 and "usr/bin/fygc-verify" in paths
 kit = [path for path in paths if path.startswith("usr/share/gl-fygc-helper/")]
 assert len(kit) == 4
@@ -45,6 +45,87 @@ def run(code, *cmd):
     assert b"SECRET-CANARY" not in result.stdout + result.stderr
     checks += 1
     return result.stdout
+
+
+def check_repair_120():
+    # Exercise refresh-cache with the unsigned fixture package. Point the entry checks at its
+    # verifier and manager directories. An empty cache ends the real refresh before any download.
+    original = script.read_text()
+    verifier = base / "usr/bin/fygc-verify"
+    pin = hashlib.sha256(verifier.read_bytes()).hexdigest()
+    adapted = original.replace("UPDATE_DIGEST=''", f"UPDATE_DIGEST='{pin}'")
+    adapted = adapted.replace('[ "$MODE" = live ] || die \'online check',
+                              '[ "$MODE" = fixture ] || die \'online check')
+    adapted = adapted.replace("verifier=/usr/bin/fygc-verify", 'verifier="$ROOT/usr/bin/fygc-verify"')
+    adapted = adapted.replace(" /usr/lib/opkg/info ]", ' "$ROOT/usr/lib/opkg/info" ]')
+    adapted = adapted.replace(" /lib/apk/packages ]", ' "$ROOT/lib/apk/packages" ]')
+    script.write_text(adapted)
+    pref = base / "etc/gl-fygc-updates"
+    cache = base / "etc/gl-fygc-cache"
+    cache.mkdir(mode=0o700)
+    log = work / f"repair-{phase}.reloads"
+    env["RELOAD_LOG"] = str(log)
+    baseline = snapshot(base)
+    cases = ["manual", "notify", "automatic"]
+    if phase == "stock":
+        cases += ["changed", "symlink", "missing", "unsafe-mode", "wrong-version", "wrong-marker", "wrong-published",
+                  "unregistered", "ownership", "partial", "nginx-test", "reload"]
+    for case in cases:
+        mode = case if case in ("manual", "notify", "automatic") else "manual"
+        version = "1.1.9" if case == "wrong-marker" else "1.2.0"
+        published = "1798879151" if case == "wrong-published" else "1798879150"
+        record = f"FYGC1 {mode} {version} {published} repair 1798879867\n"
+        pref.write_text(record)
+        pref.chmod(0o600)
+        if case == "symlink":
+            disabled.symlink_to(conf)
+        elif case != "missing":
+            shutil.copy2(conf, disabled)
+        if case == "unsafe-mode":
+            disabled.chmod(0o644)
+        if case == "changed":
+            disabled.write_bytes(saved + b"changed")
+        if case == "wrong-version":
+            env["INSTALLED_VERSION"] = "1.2.0-1"
+        if case == "unregistered":
+            db.write_bytes(good.replace(b"Package: gl-fygc-helper\n", b"Package: other\n"))
+            listing.unlink()
+        if case == "ownership":
+            listing.write_text(owned + "/etc/config/gl_ddns\n")
+        if case == "partial":
+            payload = base / "usr/sbin/rtty"
+            held = payload.with_suffix(".held")
+            payload.rename(held)
+        env["FAULT"] = case
+        before = snapshot(base)
+        if case == mode:
+            assert run(0, "refresh-cache") == b"cache reason invalid-cache\n"
+            assert log.read_text().splitlines() == ["active"]
+            assert conf.read_bytes() == saved and not os.path.lexists(disabled)
+            if mode == "manual":
+                assert not os.path.lexists(pref)
+            else:
+                assert pref.read_text() == record.replace(" repair ", " - ")
+                assert pref.stat().st_mode & 0o777 == 0o600
+        else:
+            assert run(15, "refresh-cache") == b"cache reason repair\n", case
+            assert snapshot(base) == before, case
+            assert log.exists() == (case == "reload"), case
+        log.unlink(missing_ok=True)
+        disabled.unlink(missing_ok=True)
+        pref.unlink(missing_ok=True)
+        env.pop("INSTALLED_VERSION", None)
+        del env["FAULT"]
+        if case == "unregistered":
+            db.write_bytes(good)
+        if case in ("ownership", "unregistered"):
+            listing.write_text(owned)
+        if case == "partial":
+            held.rename(payload)
+        assert snapshot(base) == baseline, case
+    del env["RELOAD_LOG"]
+    cache.rmdir()
+    script.write_text(original)
 
 
 for pm in ("opkg", "apk"):
@@ -82,15 +163,17 @@ for pm in ("opkg", "apk"):
     case "$*" in
     'pidof nginx') return "${PIDOF_RC:-0}" ;;
     'nginx -t')
+        [ "${FAULT:-}" != nginx-test ] || return 1
         [ "${FAULT:-}" != detached-invalid ] || [ ! -e "$ticket" ] || return 1
         [ "${FAULT:-}" != invalid ] || [ -f "$engine" ] ;;
     'nginx -s reload')
         [ "${INTERRUPT:-}" != detached ] || exit 71
         if [ -n "${RELOAD_LOG:-}" ]; then
-            if [ -f "$conf" ]; then echo active; else echo detached; fi >>"$RELOAD_LOG"
+            if [ -f "$ROOT/etc/nginx/gl-conf.d/fygc.conf" ]; then echo active; else echo detached; fi >>"$RELOAD_LOG"
         fi
         [ "${FAIL_RELOAD:-}" != 1 ] && [ "${FAULT:-}" != reload ] ;;
     'opkg --noaction remove gl-fygc-helper') return 0 ;;
+    'opkg list-installed gl-fygc-helper') echo "gl-fygc-helper - ${INSTALLED_VERSION:-$VERSION-1}" ;;
     'apk --no-network info -L gl-fygc-helper')
         echo 'gl-fygc-helper-1.0.7-r1 contains:'
         sed 's|^/||' "$LISTDIR/gl-fygc-helper.list" ;;
@@ -283,6 +366,9 @@ for pm in ("opkg", "apk"):
         owned = "".join("/" + path + "\n" for path in paths)
         listing.write_text(owned + "/etc/config/gl_ddns\n")
         run(4, *apply)
+        # A directory entry never authorizes extra files inside the kit.
+        listing.write_text(owned + "/usr/share/gl-fygc-helper/unrelated\n")
+        assert b"check purge refuse ownership" in run(4, "purge", "--dry-run")
         listing.write_text(owned)
         if pm == "opkg":
             good = db.read_bytes()
@@ -303,6 +389,7 @@ for pm in ("opkg", "apk"):
                 assert b"registration present\n" in run(0, "status")
                 run(0, "purge", "--dry-run")
             db.write_bytes(good)
+            check_repair_120()
         if pm == "apk":
             env["EXTRA"] = "1"
             run(4, *apply)

@@ -272,7 +272,7 @@ esac ;; esac
                 stream = io.BytesIO(package.extractfile("./data.tar.gz").read())
             with tarfile.open(fileobj=stream) as data:
                 data.extractall(base, filter="data")
-                paths = [entry.name[2:] for entry in data]
+                paths = [entry.name[2:] for entry in data if not entry.isdir()]
             def native_installed():
                 args = ([apk, "--root", off, "--no-network", "list", "--installed"] if pm == "apk"
                         else [opkg, "-f", work / "opkg.conf", "--offline-root", off, "list-installed"])

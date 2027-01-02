@@ -47,7 +47,8 @@ def installer_inputs(ipk):
     # Take the exact verifier, keys and paths from the completed package.
     with tarfile.open(ipk) as outer:
         with tarfile.open(fileobj=outer.extractfile("./data.tar.gz")) as archive:
-            files = [m.name.removeprefix(".") for m in archive]
+            # First-install collision checks cover payload files and symlinks.
+            files = [m.name.removeprefix(".") for m in archive if not m.isdir()]
             if not all(re.fullmatch(r"/[a-zA-Z0-9_./-]+", name) for name in files):
                 raise ValueError("Unexpected install path")
             engine = archive.extractfile("./usr/bin/gl-fygc-helper").read()

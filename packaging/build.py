@@ -18,6 +18,7 @@ NAME = "gl-fygc-helper"
 DESCRIPTION = ("Remove or restore GoodCloud. Install or upgrade may contact GitHub once "
                "for recovery files even in Manual mode, revealing version and public IP.")
 EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1797033600"))
+KIT_DIR = f"usr/share/{NAME}"
 KIT = {
     "KEYRING": "7d01a00618ba1e8332272abc3b4f6bacf58103bc13ee759a5f65237bc26ecbf8",
     "gl-open-repo-setup.sh": "39bc8263500ecc494dce4eef1bb5848beced226fb17669d9725b56ab922e1780",
@@ -35,7 +36,7 @@ FILES = {
     "www/fygc.js": ("www/fygc.js", 0o644),
     "lib/upgrade/keep.d/gl-fygc-helper": ("upgrade/keep.d/gl-fygc-helper", 0o644),
     "lib/upgrade/keep.d/gl-fygc-ui": ("upgrade/keep.d/gl-fygc-ui", 0o644),
-    **{f"usr/share/{NAME}/{file}": (f"repo/{file}", 0o644) for file in KIT},
+    **{f"{KIT_DIR}/{file}": (f"repo/{file}", 0o644) for file in KIT},
 }
 LINK = "etc/rc.d/S11gl-fygc-helper"
 
@@ -86,7 +87,7 @@ def payload(update_key=None, apk_sign_key=None, apk_public_key=None,
                 raise ValueError(source)
             data[name] = (path.read_bytes(), mode)
     for file, expected in KIT.items():
-        if hashlib.sha256(data[f"usr/share/{NAME}/{file}"][0]).hexdigest() != expected:
+        if hashlib.sha256(data[f"{KIT_DIR}/{file}"][0]).hexdigest() != expected:
             raise ValueError("Setup kit checksum mismatch: " + file)
     if update_key is not None:
         working, raw = usign_public(update_key)
@@ -132,7 +133,11 @@ def archive(entries):
             info = tarfile.TarInfo("./" + name)
             info.mode = mode
             info.mtime = EPOCH
-            if isinstance(value, str):
+            if value is None:
+                info.type = tarfile.DIRTYPE
+                info.uname = info.gname = "root"
+                tar.addfile(info)
+            elif isinstance(value, str):
                 info.type, info.linkname = tarfile.SYMTYPE, value
                 tar.addfile(info)
             else:
@@ -142,7 +147,8 @@ def archive(entries):
 
 
 def build_ipk(out, version, files, hook):
-    data = archive(files)
+    # opkg needs the private kit directory before its files on a fresh router.
+    data = archive({KIT_DIR: (None, 0o755), **files})
     control = (f"Package: {NAME}\nVersion: {version}-1\nArchitecture: all\n"
                f"Description: {DESCRIPTION}\nLicense: GPL-3.0-or-later\n"
                f"Installed-Size: {len(gzip.decompress(data))}\n")
