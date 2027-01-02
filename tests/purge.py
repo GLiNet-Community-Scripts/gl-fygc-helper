@@ -21,7 +21,9 @@ with tarfile.open(next(work.glob("*.ipk"))) as outer:
     stream = outer.extractfile("./data.tar.gz").read()
 with tarfile.open(fileobj=io.BytesIO(stream)) as package:
     paths = [m.name[2:] for m in package]
-assert len(paths) == 10 and "usr/bin/fygc-verify" in paths
+assert len(paths) == 14 and "usr/bin/fygc-verify" in paths
+kit = [path for path in paths if path.startswith("usr/share/gl-fygc-helper/")]
+assert len(kit) == 4
 engine = "usr/bin/gl-fygc-helper"
 checks = 0
 
@@ -53,6 +55,12 @@ for pm in ("opkg", "apk"):
         with tarfile.open(fileobj=io.BytesIO(stream)) as package:
             package.extractall(base, filter="data")
         script = base / engine
+        # The installed feed has its own lifecycle. Only the bundled copies belong to FYGC.
+        for name in ("etc/opkg/customfeeds.conf", "etc/opkg/keys/c286e93e57eb5783",
+                     "etc/apk/repositories.d/customfeeds.list", "lib/upgrade/keep.d/gl-open-repo-keyring"):
+            sentinel = base / name
+            sentinel.parent.mkdir(exist_ok=True, parents=True)
+            sentinel.write_bytes(b"independent feed")
         env = dict(FYGC_ROOT=str(base), PATH=str(root / "tests/stubs") + ":" + os.environ["PATH"])
         if phase == "removed":
             run(0, "remove", "--yes")
@@ -221,11 +229,12 @@ for pm in ("opkg", "apk"):
         run(3, *apply)
         del env["FAIL_RELOAD"]
         assert baseline == snapshot(base)
-        file = base / "www/fygc.js"
-        content = file.read_bytes()
-        file.write_bytes(content + b"changed")
-        run(4, *apply)
-        file.write_bytes(content)
+        for name in ["www/fygc.js", *kit]:
+            file = base / name
+            content = file.read_bytes()
+            file.write_bytes(content + b"changed")
+            run(4, *apply)
+            file.write_bytes(content)
         link = base / "etc/rc.d/S11gl-fygc-helper"
         link.unlink()
         link.symlink_to("../init.d/gl_ddns")

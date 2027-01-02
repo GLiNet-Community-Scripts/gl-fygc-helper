@@ -4,7 +4,25 @@ From the repository root, run `python3 packaging/build.py` for an unsigned IPK. 
 build an unsigned APK, pass `--apk /path/to/apk` with native apk-tools v3. Output goes
 under `build/`. Do not publish these test artifacts. Set SOURCE_DATE_EPOCH for a release.
 The build only reads the listed project files. It embeds a separate SHA-256 digest for
-each of eight companion files in the engine. The startup symlink is checked separately.
+each companion file in the engine. The startup symlink is checked separately.
+
+The four files in [src/repo](../src/repo) come from the gl-open-repo setup kit at revision
+`76f9336447ad019b574d1ee889e5901f73d625f4` and its pinned keyring 1.1.0 release. Both FYGC
+packages carry both keyring formats under `/usr/share/gl-fygc-helper/`. The files stay together
+in the Keep Settings list. An installed keyring and the router's feed settings are separate.
+
+To reproduce the bundle offline with gl-open-repo checked out alongside this project, put the
+two original packages named in [KEYRING](../src/repo/KEYRING) in an existing directory and set
+`KEYRING_DIR` to its path. Use a fresh destination and compare before replacing any files.
+
+```sh
+sh ../gl-open-repo/kit/fetch-keyring.sh --from "$KEYRING_DIR" build/repo
+diff -r src/repo build/repo
+```
+
+The builder checks all four files against SHA-256 values in `packaging/build.py` before writing
+either package. When updating the kit, review the setup script and the release checksums, then
+update the pins and any changed filenames in the engine, keep list and package tests together.
 
 Run `python3 tests/packages.py /path/to/apk` for two independent builds, package content
 and owner checks, isolated offline APK installation and removal, and stubbed reload tests.
@@ -40,7 +58,7 @@ gone, request help before reinstalling or attempting manual cleanup.
 
 ## Recovery after a firmware change
 
-For v1.1.0, see [Switching to firmware defaults](#switching-to-firmware-defaults) first.
+For v1.1.0 and later, see [Switching to firmware defaults](#switching-to-firmware-defaults) first.
 Resolve any interrupted operation with the version that started it before upgrading.
 
 ### Recovery on v1.0.x only
@@ -127,7 +145,7 @@ until the review is resolved and the cache is ready.
 
 ## Switching to firmware defaults
 
-FYGC v1.1.0 uses the current firmware for every restore. There is no
+FYGC v1.1.0 and later use the current firmware for every restore. There is no
 separate switch or archive command. Finish any interrupted v1.0.x operation
 before upgrading. Restore with the old version first if you need old settings.
 
@@ -144,7 +162,7 @@ copies the current payload and builds disabled settings from its templates.
 It uses the firmware's startup links for GoodCloud, Site-to-Site and AstroWarp
 when present. It leaves remote terminal and alarm startup off and does not
 rerun one-time setup scripts. The earlier duplicate and startup-link recovery
-options described for v1.0.x do not apply to v1.1.0.
+options described for v1.0.x do not apply to v1.1.0 or later.
 
 ## Interrupted operations
 
@@ -209,11 +227,11 @@ options described for v1.0.x do not apply to v1.1.0.
   `gl-fygc-helper preferences manual` locally to stop checks and remove a malformed
   private record. Verify status before opting back in. If ownership, permissions,
   link count or size checks fail, preserve the file for manual inspection.
-* For a v1.1.0 removal, connect locally and use **Resume removal** if offered. Restoration
+* For removals with v1.1.0 or later, connect locally and use **Resume removal** if offered. Restoration
   requires a completed removal. If restoration stops, use **Retry restoration** when offered.
   Leave unexpected files alone and follow the [dashboard warning](../docs/troubleshooting.md).
   Older releases used a private journal and could offer `restore --keep-duplicates`. Do not
-  use that option with v1.1.0.
+  use that option with v1.1.0 or later.
 
 * An interrupted uninstall can leave a receipt beside the engine. Repeat the preview
   and confirm the same operation only after checking the cloud state. The helper

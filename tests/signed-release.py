@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check = redirect(check, "/sysupgrade.tgz", str(work / "sysupgrade.tgz"), 7)
     check = redirect(check, "/tmp/sysupgrade.tar", str(work / "sysupgrade.tar"), 7)
     for path, name in (("/usr/lib/opkg/info", "opkg"), ("/lib/apk/packages", "apk")):
-        check = redirect(check, path, str(work / name), 19 if name == "opkg" else 15)
+        check = redirect(check, path, str(work / name), 6)
     cli.write_text(check)
     curl = work / "curl"
     curl.write_text("""#!/bin/sh

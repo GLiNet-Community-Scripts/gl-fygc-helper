@@ -339,7 +339,7 @@ esac ;; esac
             call = 'if ! "$verifier" "$next" "$other" companion' if legacy else 'if ! fetch_companion'
             script = redirect(script, call, 'verifier=$OFF/usr/bin/fygc-verify; ' + call)
             if phase == "removed":
-                count = {"1.0.6": 20, "1.0.7": 24, "1.0.8": 24, "1.0.9": 27, "": 27}[tag_version]
+                count = {"1.0.6": 20, "1.0.7": 24, "1.0.8": 24, "1.0.9": 27, "": 20}[tag_version]
                 script = redirect(script, "wc -c <", '"$WORK/tools/padded-wc" -c <', count)
             engine.write_text(script)
             if registered:

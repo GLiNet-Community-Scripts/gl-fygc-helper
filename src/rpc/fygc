@@ -20,6 +20,7 @@ local commands = {
     preview = "purge --dry-run", delete_stock = "purge --confirm-stock",
     delete_removed = "purge --confirm-removed",
     update_stock = "update --confirm-stock", update_removed = "update --confirm-removed",
+    repository_status = "repo-status", repository_add = "repo-add --confirm-repository",
     manual = "preferences manual", notify = "preferences notify", automatic = "preferences automatic"
 }
 -- Allow two complete runtime scans during verification, including the final remove check.
@@ -27,6 +28,7 @@ commands.register = "register-local >/dev/null"
 local limits = {register = 120000, status = 60000, verify = 45000, prepare = 90000, remove = 120000, restore = 90000}
 limits.preview, limits.delete_stock, limits.delete_removed = 60000, 90000, 90000
 limits.update_stock, limits.update_removed = 180000, 180000
+limits.repository_status, limits.repository_add = 60000, 180000
 local modes = {manual=true, notify=true, automatic=true}
 limits.manual, limits.notify, limits.automatic = 90000, 90000, 90000
 local failures = {
@@ -482,8 +484,34 @@ local function update(before)
     return after
 end
 
+local repository_results = {
+    absent=true, present=true, older=true, disabled=true, configured=true,
+    added=true, refresh=true, failed=true, unavailable=true, invalid=true
+}
+local function repository(method, args)
+    if method == "repository_status" then
+        if next(args) ~= nil then return nil, "invalid_args" end
+    elseif next(args) ~= "confirm" or next(args, "confirm") ~= nil or args.confirm ~= "add_repository_v1" then
+        return nil, "invalid_args"
+    end
+    local info, err = status()
+    if not info then return nil, err end
+    if info.warning == "repair" then return nil, "update_repair" end
+    if info.checkpoint_pending or (info.state ~= "stock" and info.state ~= "removed") then
+        return nil, "wrong_state"
+    end
+    if info.recovery_review then return nil, "recovery_review" end
+    if not info.packaged or info.registration ~= "present" then return nil, "unsupported" end
+    local out, failure = run(method)
+    if not out then return nil, failure end
+    local result = out:match("^([a-z]+)\n$")
+    if not repository_results[result] then return nil, "verify_failed" end
+    return {repository=result}
+end
+
 local function manage(method, args)
     if type(args) ~= "table" then return nil, "invalid_args" end
+    if method == "repository_status" or method == "repository_add" then return repository(method, args) end
     if method == "status" or method == "header" then
         if next(args) ~= nil then return nil, "invalid_args" end
         -- Never spawn a helper or take the writer lock for the login probe.
@@ -640,6 +668,7 @@ local function endpoint(method)
 end
 
 return {
+    repository_status = endpoint("repository_status"), repository_add = endpoint("repository_add"),
     recover = endpoint("recover"),
     header = endpoint("header"),
     status = endpoint("status"), prepare = endpoint("prepare"), remove = endpoint("remove"),

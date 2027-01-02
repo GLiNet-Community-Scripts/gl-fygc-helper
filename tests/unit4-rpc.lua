@@ -34,12 +34,15 @@ end
 local function expect(method, args, desired, ...)
     commands, queue = {}, {...}
     local result = api[method](args)
+    local repository = desired:match("^repository=(%a+)$")
     local success = desired == "deleted" or desired == "stock" or desired == "removed" or desired == "partial" or desired == "none"
     local key = success and "state" or "code"
+    if repository then success, key, desired = true, "repository", repository end
     check(result.ok == success and result[key] == desired,
           method .. " expected " .. desired .. ", got " .. tostring(result[key]))
     local fields = {mode=true, installed=true, available=true, warning=true, notice_id=true, last_check=true}
     for k in pairs(result) do
+        if repository then check(k == "ok" or k == key, "unexpected repository field") end
         check(k == "ok" or k == key or (k=="retained" and method=="status" and desired=="stock") or (k=="modified" and method=="remove" and desired=="refused") or
             (k == "control" and method=="restore" and desired=="refused" and result[k]=="restore_links") or
             (k == "blocked_interface" and result.interrupted=="removing" and result.firmware_defaults and
@@ -78,7 +81,7 @@ local function expect(method, args, desired, ...)
             (k == "archived" and (desired == "stock" or desired == "removed") and result[k] == true) or
             (k == "preparation" and desired == "stock" and result[k] == true))), "unexpected field")
     end
-    if success and desired ~= "deleted" then
+    if success and not repository and desired ~= "deleted" then
         check(type(result.components) == "table", "missing components")
         local allowed = {account=true, cloud=true, terminal=true, s2s=true, goodpas=true}
         for name, value in pairs(result.components) do
@@ -96,6 +99,11 @@ local function expect(method, args, desired, ...)
         if update[item.action] then expected = update[item.action] end
         check(argv[3]:find("/usr/bin/gl-fygc-helper " .. expected .. " ", 1, true), "wrong command")
         local checked = argv[3]
+        if item.action == "repo-status" or item.action == "repo-add" then
+            local cmd = item.action == "repo-add" and "repo-add --confirm-repository" or "repo-status"
+            check(checked:find("gl-fygc-helper " .. cmd .. " </dev/null", 1, true), "repository command")
+            checked = checked:gsub("%-%-confirm%-repository ", "", 1)
+        end
         if item.action == "restore" then
             check((checked:find("FYGC_NO_ARCHIVE=1 ",1,true) ~= nil) == (args.confirm ~= "restore_archive"), "archive guard")
         end
@@ -113,6 +121,7 @@ local function expect(method, args, desired, ...)
         local limits = {status=60000, verify=45000, prepare=90000, remove=120000, restore=90000}
         limits.preview, limits.delete_stock, limits.delete_removed = 60000, 90000, 90000
         limits.update_stock, limits.update_removed = 180000, 180000
+        limits["repo-status"], limits["repo-add"] = 60000, 180000
         if method=="recover" and item.action:find("-",1,true) then limits[item.action]=120000 end
         if item.action:match("^preferences ") then limits[item.action] = 90000 end
         check(opts.stdout_read_timeout == limits[item.action], "invalid timeout")
@@ -125,7 +134,8 @@ local stock = step("status", "private\nfygc none\nstate stock\n")
 local removed = step("status", "fygc removed\nstate removed\n")
 local clean = step("verify", "verify clean\n")
 local partial = step("status", "fygc removing\nstate partial\n")
-for _, method in ipairs({"recover","header", "status", "prepare", "remove", "restore", "delete", "update", "preferences"}) do
+for _, method in ipairs({"recover","header", "status", "prepare", "remove", "restore", "delete", "update",
+        "preferences", "repository_status", "repository_add"}) do
     -- Valid identities reach argument validation. Denials must precede it,
     -- even for an empty or malformed request to a mutating endpoint.
     for _, admin in ipairs({{aclgroup="root"}, {username="root", aclgroup="root"},
@@ -301,6 +311,43 @@ for _, action in ipairs({"prepare", "remove", "restore", "update", "preferences"
 end
 local update = {confirm="update"}
 local keyed = "purge supported\nupdate supported\n"
+do
+    local add = {confirm="add_repository_v1"}
+    expect("repository_status", add, "invalid_args")
+    for _, args in ipairs({{}, {confirm=true}, {confirm="repository_add"}, {confirm="add_repository_v1 "},
+            {confirm="add_repository_v1", url="private"}, {confirm="add_repository_v1; id"}}) do
+        expect("repository_add", args, "invalid_args")
+    end
+    local prefix = keyed .. "registration present\n"
+    local ready = step("status", prefix .. "package-manager opkg\nfygc none\nstate stock\n")
+    local function hidden(extra)
+        return step("status", prefix .. "package-manager apk\nfygc removed\n" .. extra .. "state removed\n")
+    end
+    for method, args in pairs({repository_status={}, repository_add=add}) do
+        local cmd = method == "repository_add" and "repo-add" or "repo-status"
+        for _, token in ipairs({"absent", "present", "older", "disabled", "configured", "added",
+                "refresh", "failed", "unavailable", "invalid"}) do
+            local response = step(cmd, token .. "\n")
+            expect(method, args, "repository=" .. token, ready, response)
+            expect(method, args, "repository=" .. token, hidden(""), clean, response)
+        end
+        for _, bad in ipairs({"", "added", "added\n\n", "added\nprivate\n", "present \n", "unknown\n"}) do
+            expect(method, args, "verify_failed", ready, step(cmd, bad))
+        end
+        expect(method, args, "busy", ready, step(cmd, "added\n", 9))
+        expect(method, args, "unavailable", ready, {action=cmd, output="added\n"})
+        expect(method, args, "unsupported", stock)
+        expect(method, args, "unsupported", packaged)
+        for _, reg in ipairs({"absent","broken"}) do
+            expect(method, args, "unsupported", step("status", keyed .. "registration " .. reg .. "\nfygc none\nstate stock\n"))
+        end
+        expect(method, args, "wrong_state", step("status", prefix .. "fygc removing\nstate partial\n"))
+        expect(method, args, "wrong_state", hidden("archive required\ncheckpoint pending\n"), clean)
+        expect(method, args, "recovery_review", hidden("recovery review\n"), clean)
+        expect(method, args, "update_repair", hidden("updates manual 1.2.0 - repair repair -\n"), clean)
+        expect(method, args, "verify_failed", hidden(""), step("verify", "", 1))
+    end
+end
 local ready = step("status", "fygc none\n" .. keyed .. "state stock\n")
 local locked = step("status", "fygc removed\n" .. keyed .. "state removed\n")
 local conflict = step("status", "fygc removed\nrecovery review\n" .. keyed .. "state removed\n")
@@ -687,6 +734,9 @@ if fixture then
     local before = actual("status", "stock")
     local after = actual("status", "removed")
     local verified = actual("verify", "verify")
+    -- The fixture runs an unpackaged helper, even when the cloud payload verifies clean.
+    expect("repository_status", {}, "unsupported", before)
+    expect("repository_add", {confirm="add_repository_v1"}, "unsupported", after, verified)
     local expected = {cloud=true, terminal=true, s2s=true, goodpas=true}
     local defaults_request = {confirm="remove_defaults_v1"}
     inventory(expect("remove", defaults_request, "removed", before, step("remove"), after, verified), expected)

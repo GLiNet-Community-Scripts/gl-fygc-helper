@@ -22,6 +22,16 @@ for pm in opkg apk; do
 	}
 	check_ddns >"$work/before"
 	"$@" src/scripts/gl-fygc-helper status >"$work/stock"
+	# Both fixed RPC commands must parse but refuse a fixture. Missing consent is a usage error.
+	rc=0
+	"$@" src/scripts/gl-fygc-helper repo-status >"$work/repo" || rc=$?
+	[ "$rc" = 4 ] && [ ! -s "$work/repo" ] || exit 1
+	rc=0
+	"$@" src/scripts/gl-fygc-helper repo-add --confirm-repository >"$work/repo" || rc=$?
+	[ "$rc" = 4 ] && [ ! -s "$work/repo" ] || exit 1
+	rc=0
+	"$@" src/scripts/gl-fygc-helper repo-add >"$work/repo" 2>"$work/usage" || rc=$?
+	[ "$rc" = 2 ] && [ ! -s "$work/repo" ] || exit 1
 	# Active cloud switches must not prevent an explicit removal.
 	for name in single mixed; do
 		sed -i "s/enable '0'/enable '1'/" "$FYGC_ROOT/etc/config/mptun"

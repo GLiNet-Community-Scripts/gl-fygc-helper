@@ -228,6 +228,7 @@
   const restrictedUpdates = data => data.checkpoint_pending === true || data.recovery_review === true || data.registration === 'broken' ||
     data.registration_required === true;
   let packaged = false;
+  let repositoryEligible = false;
   let updatable = false;
   let recoveryNotice = '';
   function offlineNotice(data) {
@@ -596,6 +597,7 @@
     brokenRegistration = false;
     restricted = false;
     packaged = false;
+    repositoryEligible = false;
     updatable = false;
     updates = {};
     statusFrom = reading ? original : '';
@@ -760,6 +762,8 @@
               : 'Do not change scheduled tasks. Select Report an issue on GitHub for help.'));
       }
       problem = problemFor(data);
+      repositoryEligible = packaged && data.registration === 'present' && !restricted &&
+        ['', 'archived', 'cache'].includes(problem);
       readChoices(data);
       if (state === 'stock' || state === 'removed') components = componentNames(data.components);
       markCheck('');
@@ -912,6 +916,75 @@
     wrapper.append(line,explanation);
     return wrapper;
   }
+  const repositoryMessages = {
+    present:'The repository and its keyring are already configured.',
+    older:'A different version of the keyring is installed. FYGC will leave it in place.',
+    disabled:'The source is disabled, missing or customized. FYGC will leave it as it is.',
+    configured:'The source is configured, but the package manager does not list its keyring. Review the setup instructions before using it.',
+    added:'Repository added. You can now choose which plug-ins to install.',
+    refresh:'The repository is installed, but FYGC could not confirm the package list refresh. Check your connection and refresh the lists before installing plug-ins.',
+    failed:'Setup failed. Check the repository status before trying again.',
+    unavailable:'Repository setup is unavailable on this router.',
+    invalid:'FYGC could not verify the repository setup. Review the setup instructions.'
+  };
+  const repositoryLink = () => externalLink('Learn more','https://gl-repo.remotetohome.io/');
+  async function repositoryCall(add) {
+    try {
+      const client = window.$rpcRequest ?? (applications && window.$request);
+      const method = add ? 'repository_add' : 'repository_status';
+      const args = add ? {confirm:'add_repository_v1'} : {};
+      const data = await client.call(window,'call',['sid','fygc',method,args],
+        {isCancel:false,timeout:add ? 350000 : 180000});
+      if (data?.ok === true && typeof data.repository === 'string') return data.repository;
+    } catch {
+      // The router may still be processing a write. Never retry it automatically.
+    }
+  }
+  function communityPlugins() {
+    const details = element('details','','repository note');
+    const result = element('p');
+    result.setAttribute('aria-live','polite');
+    details.append(element('summary','Community plug-ins (optional)'),
+      element('p','The RemoteToHome repository offers additional router plug-ins. FYGC updates work independently.'),
+      repositoryLink(),result);
+    let sequence = 0;
+    details.addEventListener('toggle',async () => {
+      const id = ++sequence;
+      const current = () => id === sequence && details.open && panel.open && panel.contains(details) &&
+        screen === 'manage' && repositoryEligible && !pending && !needsCheck;
+      if (!current()) return;
+      result.textContent = 'Checking repository status…';
+      const status = await repositoryCall(false);
+      if (!current()) return;
+      if (status === 'absent') {
+        const add = button('Add repository',() => {
+          if (current() && result.contains(add)) show('repository');
+        });
+        result.replaceChildren(add);
+      } else {
+        result.textContent = Object.keys(repositoryMessages).includes(status) && !['added','refresh'].includes(status)
+          ? repositoryMessages[status] : 'Could not check repository status. Close this section and reopen it to check again.';
+      }
+    });
+    return details;
+  }
+  let addingRepository = false;
+  let repositoryResult = '';
+  async function addRepository() {
+    const token = ++generation;
+    pending = writing = addingRepository = true;
+    show('repository-result');
+    const status = await repositoryCall(true);
+    pending = writing = addingRepository = false;
+    if (token !== generation) {
+      screen = 'manage';
+      if (dashboard) request('status');
+      return;
+    }
+    repositoryResult = Object.keys(repositoryMessages).includes(status) ? repositoryMessages[status] :
+      'FYGC could not confirm the result. Setup may still be running. Wait, then reopen Community plug-ins to check status.';
+    if (panel.open) show('repository-result');
+  }
   let screen = '';
   const marker = button('', () => open(marker.hasAttribute('data-fygc-replacement') ? 'manage' : 'quick'));
   const menu = button('', () => open('manage'));
@@ -1029,6 +1102,7 @@
     panel.style.top = Math.max(12,Math.min(box.bottom+9,innerHeight-panel.offsetHeight-12))+'px';
   }
   function show(next) {
+    if (addingRepository) next = 'repository-result';
     const previousHelp = panel.querySelector('.diagnostic details');
     if (!panel.open) expandedIssue = undefined;
     else if (previousHelp) expandedIssue = previousHelp.open ? previousHelp.dataset.issue : undefined;
@@ -1140,6 +1214,7 @@
             });
             body.append(element('p','FYGC updates: ' + modes[updates.mode] + '.'),stop);
           }
+          if (repositoryEligible) body.append(communityPlugins());
           if (notice === reloadNotice) footer.append(button('Reload admin page', () => {
             if (applications && removed && /^#\/cloud(?:[/?]|$)/.test(location.hash)) {
               history.replaceState(history.state,'','#/internet');
@@ -1178,8 +1253,28 @@
       }
       if (!pending) expandedIssue = undefined;
       const help = documentation();
-      help.open = !!panel.querySelector('details.note[open]');
+      help.open = !!panel.querySelector('details.note:not(.repository)[open]');
       body.append(help);
+    } else if (next === 'repository') {
+      title.textContent = 'Add the RemoteToHome repository?';
+      body.append(element('p','This installs a keyring and adds a third-party software source. Continue only if you trust RemoteToHome to provide software for your router.'),
+        element('p','Some versions of opkg may skip package index signature checks.','warning'),
+        element('p','The router will refresh package lists from all configured sources and may download and install a newer keyring. Each provider can see your public IP address. You choose which plug-ins to install.'),
+        element('p','The repository and its keys remain if you delete FYGC. FYGC updates work independently.'),
+        repositoryLink());
+      const confirm = button('Confirm addition',() => {
+        if (panel.open && screen === next && panel.contains(confirm) && repositoryEligible &&
+            !pending && !writing && !needsCheck && dashboard) addRepository();
+      },'primary');
+      footer.append(button('Cancel',back),confirm);
+    } else if (next === 'repository-result') {
+      title.textContent = addingRepository ? 'Adding repository…' : 'Community plug-ins';
+      title.setAttribute('aria-live','polite');
+      body.append(element('p',addingRepository ? 'This can take several minutes. Keep this tab open until setup finishes.' : repositoryResult));
+      if (!addingRepository) {
+        body.append(repositoryLink());
+        footer.append(button('Back to FYGC',() => open('manage'),'primary'));
+      }
     } else if (Object.prototype.hasOwnProperty.call(recoveryActions,next)) {
       const [label,explanation] = recoveryActions[next];
       const approval = choices[next];
@@ -1356,6 +1451,7 @@
       brokenRegistration = false;
       restricted = false;
       packaged = false;
+      repositoryEligible = false;
       updatable = false;
       updates = {};
       recoveryNotice = '';

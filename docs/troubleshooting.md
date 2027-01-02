@@ -67,7 +67,7 @@ If the advice conflicts with the dashboard or this guide, pause and [ask the FYG
 If you want GoodCloud to stay removed, cancel the restore. You don't need
 to add startup links. If a command-line restore stopped, see [FYGC-103](#fygc-103).
 
-**v1.1.0** uses the current firmware’s verified startup links when available. Remote access
+**v1.1.0 and later** use the current firmware’s verified startup links when available. Remote access
 stays off. If FYGC cannot verify the links, leave it installed and [ask for help][report].
 
 **v1.0.9 only** — If the dashboard says both startup links are missing, **Restore GoodCloud**
@@ -125,7 +125,7 @@ Leave FYGC installed. Uninstalling or reinstalling it could interfere with recov
 
 **GoodCloud removal did not finish**
 
-For new removals using firmware defaults (v1.1.0), select **Resume removal**
+For new removals using firmware defaults (v1.1.0 and later), select **Resume removal**
 if offered. You must finish removal before you can restore disabled defaults.
 FYGC may resume removal at startup. Only earlier versions can offer
 **Restore GoodCloud** during removal.
@@ -257,7 +257,7 @@ If FYGC also mentions an unfinished recovery file, follow [Pending checkpoint](#
 
 Some original files may be missing from this firmware, or saved settings may conflict.
 
-**v1.1.0** — Restore GoodCloud uses the current firmware. There is
+**v1.1.0 and later** — Restore GoodCloud uses the current firmware. There is
 no need to move or delete recovery files. If the old record cannot be checked,
 [open a GitHub issue][report] and include the error code and firmware version.
 
@@ -286,7 +286,7 @@ offline installer is also missing.
 FYGC stopped the action. Some steps may already have finished. Select **Check status**.
 If FYGC offers recovery, follow that prompt before trying another change.
 
-**v1.1.0** — If cleanup was interrupted, restart the router once
+**v1.1.0 and later** — If cleanup was interrupted, restart the router once
 and select **Check status**. If the warning remains, [open a GitHub issue][report].
 Do not post saved settings or router backups.
 
@@ -378,7 +378,7 @@ checksum in a [GitHub issue][report]. Report any [running program](troubleshooti
 
 **Private recovery files retained**
 
-**v1.1.0** — FYGC found older recovery files it could not safely clear.
+**v1.1.0 and later** — FYGC found older recovery files it could not safely clear.
 Leave them in place and [open a GitHub issue][report]. Include your router model,
 firmware version and FYGC-118. Never attach the files.
 

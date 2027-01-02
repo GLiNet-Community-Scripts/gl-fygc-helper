@@ -1,5 +1,9 @@
 /usr/bin/gl-fygc-helper
 /usr/bin/fygc-verify
+/usr/share/gl-fygc-helper/KEYRING
+/usr/share/gl-fygc-helper/gl-open-repo-setup.sh
+/usr/share/gl-fygc-helper/gl-open-repo-keyring_1.1.0_all.ipk
+/usr/share/gl-fygc-helper/gl-open-repo-keyring-1.1.0.apk
 /etc/init.d/gl-fygc-helper
 /etc/rc.d/S11gl-fygc-helper
 /lib/upgrade/keep.d/gl-fygc-helper

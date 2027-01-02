@@ -60,6 +60,8 @@ stock_defaults() {
 }
 install_files() {
 	mkdir -p "$root/lib/upgrade/keep.d" "$root/usr/bin"
+	mkdir -p "$root/usr/share/gl-fygc-helper"
+	cp "$repo"/src/repo/* "$root/usr/share/gl-fygc-helper/"
 	cp -p "$engine" "$root/usr/bin/gl-fygc-helper"
 	cp -p "$repo/src/scripts/fygc-verify" "$root/usr/bin/fygc-verify"
 	cp -p "$repo/src/init.d/gl-fygc-helper" "$root/etc/init.d/"
@@ -70,6 +72,10 @@ archive() (
 	cd "$root"
 	# Compare independently against the intended paths before accepting the supplied keep list.
 	printf '%s\n' /usr/bin/gl-fygc-helper /usr/bin/fygc-verify /etc/init.d/gl-fygc-helper /etc/rc.d/S11gl-fygc-helper \
+		/usr/share/gl-fygc-helper/KEYRING \
+		/usr/share/gl-fygc-helper/gl-open-repo-keyring-1.1.0.apk \
+		/usr/share/gl-fygc-helper/gl-open-repo-keyring_1.1.0_all.ipk \
+		/usr/share/gl-fygc-helper/gl-open-repo-setup.sh \
 		"/$keep" "/$state/" /etc/gl-fygc-updates /etc/gl-fygc-cache/ | sort >"$work/expected"
 	sort "$keep" >"$work/actual"
 	cmp -s "$work/actual" "$work/expected" || exit 1

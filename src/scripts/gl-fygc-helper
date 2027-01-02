@@ -8,7 +8,7 @@ umask 077
 export LC_ALL=C
 CDPATH=
 # Restore before downgrading. Older builds without parent-mode support reject that record.
-VERSION="1.1.0"
+VERSION="1.2.0"
 CORE_PKGS="gl-sdk4-ui-cloud gl-sdk4-ui-account gl-sdk4-ui-goodpas gl-sdk4-ui-astrowarp
 gl-sdk4-rtty rtty-openssl gl-sdk4-cloud lua-eco-mqtt gl-sdk4-s2s aw-s2s mptun-core gl-sdk4-p2p-daemon"
 COND_PKGS="v2ray-core:/usr/bin/mptun"
@@ -72,8 +72,8 @@ stop-review|disable-review|finish-disable)
 	case "${FYGC_REVIEW:-}" in ''|*[!a-f0-9]*) usage_error ;; esac
 	[ "${#FYGC_REVIEW}" = 64 ] || usage_error
 	shift ;;
-refresh-cache|cache-release|register-local|guard-ui|watch-updates|resume-updates|scheduled|verify-package|check-update) [ "$#" = 1 ] || usage_error; shift ;;
-preferences|update|purge|prepare) [ "$#" = 2 ] || usage_error; shift ;;
+repo-status|refresh-cache|cache-release|register-local|guard-ui|watch-updates|resume-updates|scheduled|verify-package|check-update) [ "$#" = 1 ] || usage_error; shift ;;
+repo-add|preferences|update|purge|prepare) [ "$#" = 2 ] || usage_error; shift ;;
 status|verify|remove|restore|reapply) shift ;;
 *) usage_error ;;
 esac
@@ -86,7 +86,7 @@ DRY=0
 for arg do
 	case "$CMD/$arg" in
 	preferences/manual|preferences/notify|preferences/automatic) requested=$arg ;;
-	prepare/--confirm-0755) ;;
+	repo-add/--confirm-repository|prepare/--confirm-0755) ;;
 	prepare/--recover-0755) [ "${FYGC_CORE_ONLY:-0}" != 1 ] || usage_error; RECOVER_PARENT=1 ;;
 	prepare/--dry-run|purge/--dry-run) DRY=1 ;;
 	update/--confirm-stock|purge/--confirm-stock) purge_state=stock ;;
@@ -1648,7 +1648,11 @@ plugin_files='/etc/nginx/gl-conf.d/fygc.conf
 /usr/lib/oui-httpd/rpc/fygc
 /usr/share/gl-ngx/fygc-shell.lua
 /usr/bin/fygc-verify
-/www/fygc.js'
+/www/fygc.js
+/usr/share/gl-fygc-helper/KEYRING
+/usr/share/gl-fygc-helper/gl-open-repo-keyring-1.1.0.apk
+/usr/share/gl-fygc-helper/gl-open-repo-keyring_1.1.0_all.ipk
+/usr/share/gl-fygc-helper/gl-open-repo-setup.sh'
 plugin_link=/etc/rc.d/S11gl-fygc-helper
 plugin_engine=/usr/bin/gl-fygc-helper
 
@@ -1992,8 +1996,12 @@ finish_check() {
 UPDATE_DIGEST=''
 APK_KEY=''
 RESERVE_APK=''
+case "$CMD/$MODE" in
+repo-status/live|repo-add/live) ;;
+repo-status/*|repo-add/*) exit 4 ;;
+esac
 case "$CMD" in
-stop-review|disable-review|finish-disable)
+repo-status|repo-add|stop-review|disable-review|finish-disable)
 	case "$MODE" in live) export PATH=/usr/sbin:/usr/bin:/sbin:/bin ;; fixture) ;; *) exit 4 ;; esac ;;
 status)
 	if [ "$MODE" = live ] && [ -n "$PACKAGE_DIGEST" ]; then export PATH=/usr/sbin:/usr/bin:/sbin:/bin; fi ;;
@@ -2086,7 +2094,7 @@ fi
 # from the first journal read until exit. Child init scripts do not inherit its descriptor.
 # Dashboard reads must not observe a half-written transaction.
 case "$CMD/$DRY/${FYGC_CORE_ONLY:-0}" in
-stop-review/*/*|disable-review/*/*|finish-disable/*/*|guard-ui/*/*|resume-updates/*/*|preferences/*/*|update/*/*|purge/*/*|prepare/*/*|remove/0/*|restore/0/*|reapply/0/*|status/0/1|verify/0/1)
+repo-status/*/*|repo-add/*/*|stop-review/*/*|disable-review/*/*|finish-disable/*/*|guard-ui/*/*|resume-updates/*/*|preferences/*/*|update/*/*|purge/*/*|prepare/*/*|remove/0/*|restore/0/*|reapply/0/*|status/0/1|verify/0/1)
 	safe_dir "$ROOT/etc" && [ -d "$ROOT/etc" ] || die 'unsafe configuration directory'
 	command -v flock >/dev/null 2>&1 || die 'flock unavailable'
 	# The installer can hand its lock to guard-ui or cache-release. Verify the descriptor's
@@ -3423,7 +3431,87 @@ END
 	printf 'installed %s\n' "$next"
 )
 
+# Only the bundled, digest-checked kit may change package sources. Keep the
+# parent lock for the full operation, including the package list refresh.
+repository_kit() (
+	umask 022
+	unset GL_OPEN_REPO_ROOT
+	sh "$kit/gl-open-repo-setup.sh" "$1" </dev/null 9<&- 2>/dev/null
+)
+repository_state() (
+	# The kit's status alone does not distinguish disabled and older installs.
+	installed=$(repository_kit status) || exit 1
+	case "$PM" in
+	opkg)
+		url=https://gl-repo.remotetohome.io/opkg/all
+		listing=$(opkg list-installed gl-open-repo-keyring 9<&- 2>/dev/null) || exit 1
+		version=${listing#gl-open-repo-keyring - }
+		set -- /etc/opkg.conf /etc/opkg/*.conf ;;
+	apk)
+		url=https://gl-repo.remotetohome.io/apk/noarch/packages.adb
+		listing=$(apk list --installed gl-open-repo-keyring 9<&- 2>/dev/null) || exit 1
+		version=${listing#gl-open-repo-keyring-}
+		version=${version%% *}
+		set -- /etc/apk/repositories /etc/apk/repositories.d/*.list ;;
+	esac
+	case "$installed/$listing" in
+	absent/) ;;
+	'present/gl-open-repo-keyring - '[0-9]*|present/gl-open-repo-keyring-[0-9]*) ;;
+	*) exit 1 ;;
+	esac
+	source_state=none
+	for feed in "$@"; do
+		exists "$feed" || continue
+		safe_file "$feed" || exit 1
+		match=$(awk -v url="$url" -v pm="$PM" '
+			index($0,url) || (pm=="opkg" && $2=="gl_open_repo") {seen=1}
+			pm=="opkg" && ($1=="src/gz" || $1=="src") && ($3==url || $3==url"/") {active=1}
+			pm=="apk" && $1==url {active=1}
+			END {print active ? "active" : seen ? "custom" : "none"}' "$feed") || exit 1
+		case "$match" in active) source_state=active; break ;; custom) source_state=custom ;; esac
+	done
+	case "$installed/$source_state" in
+	absent/none) echo absent ;;
+	absent/active) echo configured ;;
+	present/active)
+		read -r _ bundled <"$kit/KEYRING" || exit 1
+		case "$version" in "$bundled"|"$bundled"-r[0-9]*|"$bundled"-[0-9]*) echo present ;; *) echo older ;; esac ;;
+	*) echo disabled ;;
+	esac
+)
+repository_setup() (
+	kit=/usr/share/gl-fygc-helper
+	package_ok || { echo invalid; exit 0; }
+	[ "$INVALID" = 0 ] && ! exists "$CLEAN" && update_idle &&
+		[ "$(registration_count)" = 1 ] && read_preferences && [ "$advisory" != repair ] || exit 4
+	case "$PHASE" in
+	none) [ "$N_PACKAGES" -gt 0 ] && [ "$N_PACKAGES" = "$N_PRESENT" ] || exit 4 ;;
+	removed) check_recovery
+		[ "$RECOVERY_REVIEW" = 0 ] && ! checkpoint_present && verify_final >/dev/null || exit 4 ;;
+	*) exit 4 ;;
+	esac
+	before=$(repository_state) || { echo unavailable; exit 0; }
+	if [ "$CMD" = repo-status ] || [ "$before" != absent ]; then echo "$before"; exit 0; fi
+	update_idle || exit 9
+	rc=0
+	result=$(repository_kit add) || rc=$?
+	case "$rc/$result" in
+	0/added|5/added-not-refreshed|0/present)
+		after=$(repository_state) || { echo unavailable; exit 0; }
+		case "$after/$result" in
+		present/added|older/added) echo added ;;
+		present/added-not-refreshed|older/added-not-refreshed) echo refresh ;;
+		absent/*) echo failed ;;
+		*) echo "$after" ;;
+		esac ;;
+	2/) echo unavailable ;;
+	3/) echo invalid ;;
+	*) echo failed ;;
+	esac
+)
+
 collect
+case "$CMD" in repo-status|repo-add) repository_setup; exit $? ;; esac
 if [ "$CMD" = restore ] && [ -z "$RECOVERY_ACTION" ]; then
 	[ "$DEFAULTS_MODE" = 1 ] || die 'no supported removal record'
 	restore; exit $?

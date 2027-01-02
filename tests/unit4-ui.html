@@ -103,10 +103,22 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
   const components = {account:true,cloud:true,terminal:true,s2s:true,goodpas:true};
   let reads=0, errorCode, mode, recovery_review, updatable, packaged=true;
   let settings = {};
+  const repositoryCalls=[];
+  let repository='absent';
   const status = () => ({ok:true,state,components,recovery_review,packaged,updatable,...settings});
   const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
   window.$rpcRequest = async (op,[sid,obj,method,args],opts) => {
     assert(op==='call' && sid==='sid' && obj==='fygc','RPC contract');
+    if (method==='repository_status' || method==='repository_add') {
+      const add=method==='repository_add';
+      assert(opts.isCancel===false && opts.timeout===(add ? 350000 : 180000),'repository timeout');
+      assert(JSON.stringify(args)===JSON.stringify(add ? {confirm:'add_repository_v1'} : {}),'repository arguments');
+      repositoryCalls.push(method);
+      if (repository==='wait') return new Promise(resolve=>{hold=resolve});
+      if (repository==='timeout') throw Error('private');
+      if (repository==='error') return {ok:false,repository:'absent',code:'private'};
+      return {ok:true,repository};
+    }
     assert(opts.timeout===(method==='recover' && args.confirm.startsWith('repair-permissions:') ? 560000 : method==='status' ? 120000 : (method==='update'||method==='recover') ? 410000 : 350000),'timeout');
     if (method === 'status') {
       reads++;
@@ -169,6 +181,71 @@ if (location.hash === '#update-reload') sessionStorage.setItem('fygc.checkRequir
     return status();
   };
   await redraw();
+  if (!location.hash || location.hash==='#repository') {
+    const section=()=>dialog.querySelector('details.repository');
+    const openSection=async()=>{
+      assert(section(),'missing community section');
+      const next=new Promise(resolve=>section().addEventListener('toggle',resolve,{once:true}));
+      section().querySelector('summary').click();
+      await next; await settle();
+    };
+    const reload=async(overrides={})=>{
+      dialog.close();
+      settings={registration:'present',updatable:true,mode:'manual',...overrides};
+      manage(); await settle();
+    };
+    for (const flags of [{packaged:false},{registration:undefined},{registration:'absent'},
+      {registration:'broken'},{registration_required:true},{checkpoint_pending:true},
+      {recovery_review:true},{state:'none'},{state:'partial'},{warning:'repair'}]) {
+      await reload(flags); assert(!section(),'unexpected repository option '+JSON.stringify(flags));
+    }
+    await reload({state:'stock'});
+    assert(section() && !section().open && section().previousElementSibling.querySelector('.settings'),
+      'collapsed community section below updates');
+    assert(!repositoryCalls.length,'automatic repository check');
+    for (const [value,message] of [['present','already configured'],['older','different version'],
+      ['disabled','disabled, missing'],['configured','does not list its keyring'],['unavailable','unavailable'],
+      ['invalid','could not verify'],['error'],['timeout'],['added'],['refresh'],['constructor'],['<private>']]) {
+      repository=value;
+      await reload(); await openSection();
+      check(message || 'Could not check repository status');
+      assert(!section().querySelector('button') && !dialog.textContent.includes('private'),
+        'unsafe repository state '+repository);
+    }
+    repository='absent'; await reload(); await openSection();
+    const link=section().querySelector('a');
+    assert(link.href==='https://gl-repo.remotetohome.io/' && link.relList.contains('noreferrer'),'learn more');
+    click('Add repository'); check('third-party'); check('opkg'); check('all configured');
+    check('delete FYGC'); check('FYGC updates'); check('install a newer keyring');
+    const confirm=()=>[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Confirm addition');
+    const stale=confirm(); click('Cancel'); stale.click();
+    assert(repositoryCalls.every(call=>call==='repository_status'),'unconfirmed addition');
+    await openSection(); click('Add repository');
+    repository='wait'; const submit=confirm(); submit.click(); submit.click(); check('Adding');
+    dialog.close(); manage(); check('Adding');
+    assert(repositoryCalls.filter(call=>call==='repository_add').length===1,'repeated addition');
+    hold({ok:true,repository:'refresh'}); await new Promise(resolve=>setTimeout(resolve,0));
+    check('could not confirm the package list refresh');
+    click('Back to FYGC'); await settle(); check('GoodCloud removed');
+    assert(section() && !section().open,'repository reopened after setup');
+    for (const [outcome,message] of [['added','Repository added'],['failed','failed'],['timeout','may still be running']]) {
+      repository='absent'; await reload(); await openSection(); click('Add repository');
+      repository=outcome; click('Confirm addition'); await settle(); check(message);
+    }
+    repository='wait'; await reload(); await openSection(); const old=hold;
+    repository='present'; await reload(); await openSection();
+    old({ok:true,repository:'absent'}); await new Promise(resolve=>setTimeout(resolve,0));
+    assert(!section().querySelector('button'),'late response revived consent');
+    assert(repositoryCalls.filter(call=>call==='repository_add').length===4,'unexpected write count');
+    repository='absent'; await reload(); await openSection(); click('Add repository');
+    repository='wait'; click('Confirm addition'); await redraw(); manage(); check('Adding');
+    hold({ok:true,repository:'added'}); await new Promise(resolve=>setTimeout(resolve,0));
+    check('GoodCloud removed');
+    assert(!dialog.textContent.includes('Repository added') &&
+      repositoryCalls.filter(call=>call==='repository_add').length===5,'write crossed dashboard remount');
+    dialog.close(); settings={}; await redraw(); await settle();
+    if (location.hash==='#repository') { document.body.dataset.result='pass'; return; }
+  }
   if (location.hash==='#recovery') {
     const token='ab'.repeat(32), binary='01'.repeat(32);
     for (const [verb,label,phase,number] of [

@@ -58,7 +58,8 @@ exec "$APK" --root "$OFF" "$@"
     for fmt, shell in (("apk", ["busybox", "sh"]), ("ipk", ["dash"])):
         off = w / fmt
         (off/"tmp").mkdir(parents=True)
-        for path in ("usr/bin", "etc/init.d", "etc/rc.d", "etc/nginx/gl-conf.d", "usr/lib/oui-httpd/rpc", "lib/upgrade/keep.d"):
+        for path in ("usr/bin", "etc/init.d", "etc/rc.d", "etc/nginx/gl-conf.d", "usr/lib/oui-httpd/rpc",
+                     "lib/upgrade/keep.d", "usr/share/gl-fygc-helper"):
             (off / path).mkdir(parents=True)
         for directory in ("etc/nginx", "etc/nginx/gl-conf.d"):
             (off / directory).chmod(0o755)
@@ -78,7 +79,7 @@ exec "$APK" --root "$OFF" "$@"
         body = redirect(text, "export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin", "export LC_ALL=C")
         body = redirect(body, '$(id -u)" = 0', '$(id -u)" = ' + str(os.getuid()))
         body, hits = re.subn(r'(?<![a-zA-Z0-9])/(etc|lib|usr|www)(?=/| |$)', str(off)+r'/\1', body, flags=re.M)
-        assert hits == 40, hits
+        assert hits == 44, hits
         body = redirect(body, "$3==0 && $4==0", f"$3=={os.getuid()} && $4=={os.getgid()}", 2)
         body = redirect(body, '"$engine" guard-ui', 'FYGC_ROOT="$OFF" "$engine" guard-ui')
         # Installed files and registration come from real native tools. The
@@ -105,6 +106,12 @@ exec "$APK" --root "$OFF" "$@"
         assert "Cannot determine package manager" in invoke("ambiguous").stderr
         other.rmdir()
         before = db.read_bytes()
+        bundled = off / "usr/share/gl-fygc-helper/KEYRING"
+        bundled.write_bytes(b"existing")
+        assert "Existing FYGC files" in invoke("existing-kit").stderr
+        assert bundled.read_bytes() == b"existing" and db.read_bytes() == before
+        bundled.unlink()
+        bundled.parent.rmdir()  # First install must create the kit directory.
         pending = off / "etc/gl-fygc-cache.pending"
         pending.mkdir(mode=0o700)
         for name in ("release", ".foreign"):

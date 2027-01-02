@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -22,6 +23,26 @@ KEEP = {line[1:] for p in (ROOT / "src/upgrade/keep.d").iterdir()
         for line in p.read_text().splitlines() if not line.endswith("/")}
 KEEP.remove("etc/gl-fygc-updates")  # opt-in data, never installed by a package
 LINK = "etc/rc.d/S11gl-fygc-helper"
+KIT = ("KEYRING", "gl-open-repo-setup.sh", "gl-open-repo-keyring_1.1.0_all.ipk",
+       "gl-open-repo-keyring-1.1.0.apk")
+
+
+def test_kit(work):
+    # Run the real builder against an isolated copy. Check each pinned file independently.
+    tree = work / "source"
+    shutil.copytree(ROOT / "src", tree / "src", symlinks=True)
+    shutil.copytree(ROOT / "packaging", tree / "packaging")
+    cmd = [sys.executable, tree / "packaging/build.py", "--out", tree / "out"]
+    for name in KIT:
+        path = tree / "src/repo" / name
+        assert not path.is_symlink() and not path.parent.is_symlink()
+        original = path.read_bytes()
+        path.write_bytes(original + b"x")
+        result = subprocess.run(cmd, capture_output=True)
+        assert result.returncode and b"Setup kit checksum mismatch: " + name.encode() in result.stderr, result
+        assert not (tree / "out").exists()
+        path.write_bytes(original)
+    subprocess.run(cmd, check=True)
 
 
 def unpack(stream):
@@ -50,6 +71,13 @@ def compare_packages(ipk, apk):
     hook = HOOK.replace(b"@ENGINE_HASH@", digest)
     assert control["postinst"] == (hook, 0o755)
     assert payload.keys() == KEEP
+    for name in KIT:
+        assert payload["usr/share/gl-fygc-helper/" + name] == ((ROOT / "src/repo" / name).read_bytes(), 0o644)
+    version, ipk_pin, apk_pin = (ROOT / "src/repo/KEYRING").read_text().splitlines()
+    assert version == "version 1.1.0"
+    for kind, line, name in (("ipk", ipk_pin, KIT[2]), ("apk", apk_pin, KIT[3])):
+        digest = hashlib.sha256(payload["usr/share/gl-fygc-helper/" + name][0]).hexdigest()
+        assert line == f"{kind} {name} {digest}"
     for data, _ in payload.values():
         if isinstance(data, bytes):
             assert b"--with-ddns" not in data and b"core+ddns" not in data
@@ -81,11 +109,13 @@ def lifecycle(root, apk, payload, mode):
     etc = root / "etc"
     etc.mkdir()
     etc.chmod(mode)
-    sentinels = ["etc/config/gl_ddns", "www/gl_home.html", "etc/gl-fygc-helper/state"]
+    sentinels = ["etc/config/gl_ddns", "www/gl_home.html", "etc/gl-fygc-helper/state",
+                 "etc/apk/repositories.d/customfeeds.list",
+                 "etc/apk/keys/gl-open-repo-11dd7253ededdeba5aaf9d633eb34f02.pem"]
     for path in sentinels:
         file = root / path
         file.parent.mkdir(exist_ok=True, parents=True)
-        file.write_bytes(b"unchanged")
+        file.write_bytes(b"# unchanged\n")
     args = [APK, "--root", root, "--no-network", "--no-scripts"]
     subprocess.run([*args, "add", "--usermode", "--initdb", "--allow-untrusted",
                     "--force-non-repository", apk], check=True)
@@ -101,7 +131,7 @@ def lifecycle(root, apk, payload, mode):
     assert all(os.path.lexists(root / path) for path in KEEP)
     subprocess.run([*args, "del", "gl-fygc-helper"], check=True)
     assert not any(os.path.lexists(root / path) for path in KEEP)
-    assert all((root / path).read_bytes() == b"unchanged" for path in sentinels)
+    assert all((root / path).read_bytes() == b"# unchanged\n" for path in sentinels)
     assert etc.stat().st_mode & 0o7777 == mode
 
 
@@ -326,6 +356,7 @@ esac""",
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
+    test_kit(work)
     test_reload(work)
     for build in ("a", "b"):
         subprocess.run([sys.executable, ROOT / "packaging/build.py", "--out", work / build,

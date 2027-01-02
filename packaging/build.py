@@ -18,6 +18,12 @@ NAME = "gl-fygc-helper"
 DESCRIPTION = ("Remove or restore GoodCloud. Install or upgrade may contact GitHub once "
                "for recovery files even in Manual mode, revealing version and public IP.")
 EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1797033600"))
+KIT = {
+    "KEYRING": "7d01a00618ba1e8332272abc3b4f6bacf58103bc13ee759a5f65237bc26ecbf8",
+    "gl-open-repo-setup.sh": "39bc8263500ecc494dce4eef1bb5848beced226fb17669d9725b56ab922e1780",
+    "gl-open-repo-keyring_1.1.0_all.ipk": "11850b4549f1ea86aaf2acd0ec84297536c72711c4f17cb5d3ac80ebd2c2cb80",
+    "gl-open-repo-keyring-1.1.0.apk": "11a233d1fec0320c0e5fc52dd27243ad4bc61965ac347f4f862b23262ce4dcdd",
+}
 FILES = {
     "usr/bin/gl-fygc-helper": ("scripts/gl-fygc-helper", 0o755),
     "usr/bin/fygc-verify": ("scripts/fygc-verify", 0o755),
@@ -29,6 +35,7 @@ FILES = {
     "www/fygc.js": ("www/fygc.js", 0o644),
     "lib/upgrade/keep.d/gl-fygc-helper": ("upgrade/keep.d/gl-fygc-helper", 0o644),
     "lib/upgrade/keep.d/gl-fygc-ui": ("upgrade/keep.d/gl-fygc-ui", 0o644),
+    **{f"usr/share/{NAME}/{file}": (f"repo/{file}", 0o644) for file in KIT},
 }
 LINK = "etc/rc.d/S11gl-fygc-helper"
 
@@ -78,6 +85,9 @@ def payload(update_key=None, apk_sign_key=None, apk_public_key=None,
             if path.is_symlink() or not path.is_file():
                 raise ValueError(source)
             data[name] = (path.read_bytes(), mode)
+    for file, expected in KIT.items():
+        if hashlib.sha256(data[f"usr/share/{NAME}/{file}"][0]).hexdigest() != expected:
+            raise ValueError("Setup kit checksum mismatch: " + file)
     if update_key is not None:
         working, raw = usign_public(update_key)
         reserve = b""
