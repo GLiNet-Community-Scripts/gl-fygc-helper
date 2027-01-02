@@ -41,6 +41,7 @@ We’ll keep offering FYGC for devices that ship with these components installed
 your old cloud settings, restore GoodCloud with your current version before updating.
 From v1.1.0, [Restore GoodCloud](#before-removal) uses the installed firmware’s defaults.
 FYGC discards verified copies of older settings when it reapplies removal or restores GoodCloud.
+This can happen on the first reboot after updating, even if GoodCloud is already removed.
 
 FYGC includes a [self-updater](#updating-fygc). If GL.iNet changes which files its firmware
 upgrades remove, we plan to release compatibility fixes to help keep FYGC installed.
@@ -361,13 +362,15 @@ On some firmware, `v2ray-core` supplies the GoodPAS executable. FYGC targets tha
 
 This list combines paths from multiple firmware
 versions, so your router may have different files or startup link numbers.
-Starting with FYGC 1.0.5, if no targeted package lists `/etc/config/mptun`,
-FYGC leaves that file alone. Some firmware still uses it for network interfaces
-after dropping AstroWarp. FYGC stops removal if the retained tunnel setting
-(`mptun.global.enable`) is unreadable or has any value other than `0` (off).
+From v1.1.0, FYGC can remove an old `/etc/config/mptun` even if the tunnel setting is on.
+This applies when the file is absent from the current firmware and neither the live nor the
+firmware package lists claim it. Restore will not bring that file back. If another package
+owns the configuration, FYGC leaves it in place. A retained tunnel setting must be readable
+and off for removal to proceed.
 
-**Files for review.** If FYGC finds `/usr/bin/mptun` or `/etc/init.d/mptun`
-outside the targeted packages’ file lists, it leaves the unrecognized file in place.
+**Files for review.** FYGC can remove an obsolete, unowned `/etc/init.d/mptun` if it matches
+a known firmware copy. It leaves unrecognized copies of that script or `/usr/bin/mptun`
+outside the targeted packages in place for review.
 When the safety checks pass, FYGC removes the other cloud components and continues
 protecting them across supported upgrades with **Keep Settings** enabled.
 
@@ -669,8 +672,9 @@ does not block removal. We have a user report of mesh continuing to work after r
 We have not verified pairing or role changes on a mesh pair.
 
 **Upgrading from v1.0.x?** FYGC can use a completed, verified removal record. You do not need to
-remove GoodCloud again. Reapplying removal or restoring GoodCloud clears verified old settings
-and conflict archives. Restore GoodCloud before downgrading FYGC because older releases cannot
+remove GoodCloud again. Reapplying removal or restoring GoodCloud clears verified old settings,
+including during startup. FYGC also tries to delete verified conflict archives.
+Restore GoodCloud before downgrading FYGC because older releases cannot
 read the new removal marker.
 
 If FYGC finds an unfamiliar executable in an old backup, it keeps a private copy in
