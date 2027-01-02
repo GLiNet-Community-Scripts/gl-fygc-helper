@@ -104,6 +104,8 @@ On the Beryl AX, we tested automatic removal after these firmware upgrades with
 - 4.5.16 → 4.6.8
 - 4.6.8 → 4.7.4
 - 4.7.4 → 4.8.1 → 4.11.5
+- 4.11.2-op25 → 4.11.5 (`apk` → `opkg`). FYGC 1.1.0 registered automatically with
+  `opkg` after the upgrade. GoodCloud was removed and Dynamic DNS settings were unchanged.
 
 ### Community success reports
 
