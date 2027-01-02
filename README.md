@@ -107,7 +107,8 @@ On the Beryl AX, we tested automatic removal after these firmware upgrades with
 - 4.11.2-op25 → 4.11.5 (`apk` → `opkg`). FYGC 1.1.0 registered automatically with
   `opkg` after the upgrade. GoodCloud was removed and Dynamic DNS settings were unchanged.
 
-We also tested the reverse path on the same Beryl AX.
+We also tested the reverse path on the same Beryl AX. In the GL.iNet admin panel, we turned
+**Keep Settings** back on before starting the downgrade.
 
 - **4.11.5 → 4.11.2-op25** (`opkg` → `apk`). After this forced firmware downgrade,
   FYGC 1.1.0 registered automatically with `apk`. GoodCloud was still removed and Dynamic DNS
