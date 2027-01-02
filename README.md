@@ -3,7 +3,7 @@
 <p align="center"><strong>Persistently remove or restore GoodCloud components from your router.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.0.9"><img src="docs/images/badge-release.svg" alt="Release v1.0.9"></a>
+  <a href="https://github.com/RemoteToHome-io/gl-fygc-helper/releases/tag/v1.2.1"><img src="docs/images/badge-release.svg" alt="Release v1.2.1"></a>
   <a href="#first-installation"><img src="docs/images/badge-packages.svg" alt="Packages: IPK and APK"></a>
   <a href="LICENSE"><img src="docs/images/badge-license.svg" alt="License: GPL-3.0-or-later"></a>
 </p>
@@ -36,6 +36,17 @@ We believe GL.iNet should install these components only when you request them.
 We’ll keep offering FYGC for devices that ship with these components installed by default.
 
 ## Update FYGC before upgrading your firmware
+
+> [!IMPORTANT]
+> **Did an update to v1.2.0 leave FYGC showing FYGC-304 or missing from the dashboard?**
+> Leave FYGC installed. On routers using opkg, follow the
+> [v1.2.0 repair steps](docs/troubleshooting.md#fygc-304) before upgrading firmware.
+
+**Upgrading from v1.0.x?** Finish any interrupted removal or restoration first. If you need
+your old cloud settings, restore GoodCloud with your current version before updating.
+From v1.1.0, [Restore GoodCloud](#before-removal) uses the installed firmware’s defaults.
+FYGC discards verified copies of older settings when it reapplies removal or restores GoodCloud.
+This can happen on the first reboot after updating, even if GoodCloud is already removed.
 
 FYGC includes a [self-updater](#updating-fygc). If GL.iNet changes which files its firmware
 upgrades remove, we plan to release compatibility fixes to help keep FYGC installed.
@@ -83,18 +94,45 @@ installations through the community feed, LuCI and SSH.
 | Slate AX (GL-AXT1800) | 4.8.4 beta 2 and 4.8.6 beta 1 |
 | Beryl 7 (GL-MT3600BE) | 4.9.2 |
 
+On the Beryl AX running 4.11.2-op25, we installed FYGC 1.1.0 over SSH from the community
+feed and then uninstalled it. We next installed the signed APK from GitHub.
+Both fresh installs downloaded the offline recovery files automatically with the default
+**Manual only** setting.
+
+With the GitHub APK installed, we removed GoodCloud, restored it and removed it again.
+Restore put back all three startup links and left remote access off. Dynamic DNS settings
+matched their original values after each step.
+
+On the Beryl AX, we tested fresh installation of the v1.2.1 candidate and upgrades from
+v1.1.0 and v1.2.0 on 4.11.5 (opkg) and 4.11.2-op25 beta 1 (apk). On 4.11.5, we also
+reproduced a failed dashboard update to v1.2.0 and verified that installing the corrected
+IPK over it cleared the repair warning. GoodCloud stayed removed and Dynamic DNS settings
+were unchanged.
+
 On the Beryl AX, we tested automatic removal after these firmware upgrades with
 **Keep Settings** enabled.
 
 - 4.5.16 → 4.6.8
 - 4.6.8 → 4.7.4
 - 4.7.4 → 4.8.1 → 4.11.5
+- 4.11.2-op25 → 4.11.5 (`apk` → `opkg`). FYGC 1.1.0 registered automatically with
+  `opkg` after the upgrade. GoodCloud was removed and Dynamic DNS settings were unchanged.
+
+We also tested the reverse path on the same Beryl AX. In the GL.iNet admin panel, we turned
+**Keep Settings** back on before starting the downgrade.
+
+- **4.11.5 → 4.11.2-op25** (`opkg` → `apk`). After this forced firmware downgrade,
+  FYGC 1.1.0 registered automatically with `apk`. GoodCloud was still removed and Dynamic DNS
+  settings matched the pre-downgrade configuration.
+
+**This test confirmed FYGC recovery on this router only.** It does not establish that a forced
+firmware downgrade is safe for other settings, services or router models.
 
 ### Community success reports
 
 Community members on Discord and Reddit report that FYGC works on **Brume 3** (4.9.2),
-**Flint 2, Flint 3, Flint 3e, Flint 4, Mango 2, Mudi 7, Slate Plus, Slate 7** and
-**Spitz AX** (4.8.5).
+**Flint 2, Flint 3, Flint 3e, Flint 4, Mango 2, Mudi 7, Slate Plus, Slate 7**,
+**Spitz AX** (4.8.5) and **Velica 7** (4.11.2 beta).
 
 FYGC collects no telemetry. These results are self-reported and may vary by firmware version.
 
@@ -120,6 +158,9 @@ even when a VPN is active.
 | [A. gl-open-repo](#install-through-gl-open-repo) | **Recommended if you use community plugins.** Set up the feed once to install and update plugins by name. |
 | [B. LuCI upload](#install-luci) | Choose this for a browser-only installation without SSH or a new software feed. |
 | [C. Standalone SSH installer](#install-over-ssh-ipk-or-apk) | Choose this for automatic package selection and offline recovery setup in one command block. |
+
+If you choose LuCI or SSH, you can [add the community repository later](#optional-community-plug-ins)
+from FYGC without reinstalling the plug-in.
 
 Prefer a guided installation? Visit the [FYGC Helper website](https://remotetohome.io/tools/fygc/).
 
@@ -207,14 +248,14 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 
 #### Install through LuCI — IPK (all stable and most beta firmware)
 
-1. [Download the v1.0.9 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.9/gl-fygc-helper_1.0.9-1_all.ipk) to your computer.
-2. In the download folder, run `Get-FileHash .\gl-fygc-helper_1.0.9-1_all.ipk` in Windows
-   PowerShell or `shasum -a 256 gl-fygc-helper_1.0.9-1_all.ipk` in macOS Terminal.
-   On Linux, use `sha256sum gl-fygc-helper_1.0.9-1_all.ipk`. Compare the result with the value below,
+1. [Download the v1.2.1 IPK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.2.1/gl-fygc-helper_1.2.1-1_all.ipk) to your computer.
+2. In the download folder, run `Get-FileHash .\gl-fygc-helper_1.2.1-1_all.ipk` in Windows
+   PowerShell or `shasum -a 256 gl-fygc-helper_1.2.1-1_all.ipk` in macOS Terminal.
+   On Linux, use `sha256sum gl-fygc-helper_1.2.1-1_all.ipk`. Compare the result with the value below,
    ignoring capitalization. **Stop if the checksum differs.**
 
    ```text
-   95012dc203de5a0cb0f6216be7853a4fd786240af09b9ff8ca52ae88288bbb8c
+   8891115b30fbc9e402d5efab4879de6f6f6991e4413773101936c41ab16e6825
    ```
 
 3. In LuCI, open **System → Software → Upload Package**, select the IPK and confirm installation.
@@ -222,7 +263,7 @@ pre-OP25 stable releases. Check LuCI for the firmware actually installed on your
 #### Install through LuCI (OP25 routers, APK)
 
 1. Download the [RemoteToHome APK public key](https://remotetohome.io/keys/rth-plugin-apk-2026.pub.pem) and the
-   [v1.0.9 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.9/gl-fygc-helper-1.0.9-r1.apk).
+   [v1.2.1 APK](https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.2.1/gl-fygc-helper-1.2.1-r1.apk).
    If your browser displays the key, save the PEM file or copy the entire key including the BEGIN and END lines.
 2. In LuCI, open **System → Administration → Repo Public Keys**.
    Drop the PEM file into the box or paste its contents, then select **Add key**.
@@ -246,8 +287,8 @@ The router needs internet access to GitHub. Sign in as root over SSH and paste t
 (
   f=$(mktemp /tmp/fygc.XXXXXX) || exit 1
   trap 'rm -f "$f"' EXIT
-  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.0.9/install-gl-fygc-helper.sh -o "$f" &&
-  echo "66613485bd8014a4d6edf634a6c0ba8ed17d2938978299dc6feb8722d2261131  $f" | sha256sum -c - &&
+  curl -fsSL https://github.com/RemoteToHome-io/gl-fygc-helper/releases/download/v1.2.1/install-gl-fygc-helper.sh -o "$f" &&
+  echo "059e3dfef293dccadbeec1d73b845b51ed4eae3459bd85ab1a23eb2a41fec1d7  $f" | sha256sum -c - &&
   sh "$f"
 )
 ```
@@ -259,7 +300,8 @@ selects the right package for your router and saves both IPK and APK files for
 ## After installation
 
 If you rely on GoodPAS (AstroWarp) or Site-to-Site, keep GoodCloud installed.
-Otherwise, turn those services off and reassign the hardware switch if it controls GoodPAS.
+Removal disconnects active cloud services and discards their local settings.
+Reassign the hardware switch first if it controls GoodPAS.
 If you use mesh or have a linked GoodCloud account, read the [removal guidance](#before-removal).
 
 1. Reload the GL.iNet admin panel and open **FYGC Helper**.
@@ -303,6 +345,26 @@ If verification fails, stop and check the files and release version.
 
 </details>
 
+### Optional community plug-ins
+
+If you installed FYGC through LuCI or SSH, you can add
+[gl-open-repo](https://gl-repo.remotetohome.io/) without running another setup script.
+Open **FYGC Helper → Community plug-ins (optional)** below the update settings.
+Select **Add repository**, review the trust notice and select **Confirm addition**.
+Skip this if you only want FYGC. Its built-in updater works independently.
+
+This installs the bundled keyring, adds a third-party package source and refreshes
+the lists for **all** configured sources. It may also install a newer keyring from the feed.
+Each provider can see your public IP address.
+Only proceed if you trust RemoteToHome to provide optional software packages for your router.
+Some versions of opkg may skip package index signature checks.
+You can then find community packages under **Applications → Plug-ins**.
+
+If the source is already configured, disabled or missing its keyring registration, FYGC leaves it
+alone. Follow the [repository setup guide](https://gl-repo.remotetohome.io/#setup)
+to review it. If the package list was unavailable, check your connection and refresh
+the lists before installing anything. Deleting FYGC leaves the repository and keys in place.
+
 ## Troubleshooting
 
 Select the **FYGC code** in the dashboard to see what happened and what to do next.
@@ -311,7 +373,7 @@ You can also [browse all error codes and recovery steps](docs/troubleshooting.md
 For example, [FYGC-102](docs/troubleshooting.md#fygc-102) means GoodCloud removal was interrupted.
 Leave FYGC installed and select **Check status** if no recovery options appear.
 
-[![FYGC Helper showing the FYGC-102 troubleshooting link below the recovery buttons](docs/images/fygc-102.png)](docs/troubleshooting.md#fygc-102)
+[![FYGC Helper showing the FYGC-102 troubleshooting link below Resume removal](docs/images/fygc-102.png)](docs/troubleshooting.md#fygc-102)
 
 If **Need help with FYGC?** appears, open it and select **Copy diagnostic details** if available.
 [Submit a GitHub issue to the FYGC maintainers](https://github.com/RemoteToHome-io/gl-fygc-helper/issues/new?template=fygc-help.yml).
@@ -355,13 +417,15 @@ On some firmware, `v2ray-core` supplies the GoodPAS executable. FYGC targets tha
 
 This list combines paths from multiple firmware
 versions, so your router may have different files or startup link numbers.
-Starting with FYGC 1.0.5, if no targeted package lists `/etc/config/mptun`,
-FYGC leaves that file alone. Some firmware still uses it for network interfaces
-after dropping AstroWarp. FYGC stops removal if the retained tunnel setting
-(`mptun.global.enable`) is unreadable or has any value other than `0` (off).
+From v1.1.0, FYGC can remove an old `/etc/config/mptun` even if the tunnel setting is on.
+This applies when the file is absent from the current firmware and neither the live nor the
+firmware package lists claim it. Restore will not bring that file back. If another package
+owns the configuration, FYGC leaves it in place. A retained tunnel setting must be readable
+and off for removal to proceed.
 
-**Files for review.** If FYGC finds `/usr/bin/mptun` or `/etc/init.d/mptun`
-outside the targeted packages’ file lists, it leaves the unrecognized file in place.
+**Files for review.** FYGC can remove an obsolete, unowned `/etc/init.d/mptun` if it matches
+a known firmware copy. It leaves unrecognized copies of that script or `/usr/bin/mptun`
+outside the targeted packages in place for review.
 When the safety checks pass, FYGC removes the other cloud components and continues
 protecting them across supported upgrades with **Keep Settings** enabled.
 
@@ -373,7 +437,7 @@ mptun startup or shutdown link, even if the linked script is missing.
 If FYGC can verify the running service, you can [stop it or stop it and disable startup](docs/troubleshooting.md#fygc-105).
 Connect locally first. Stopping the program can interrupt a tunnel. Both options leave the executable in place.
 
-If the saved tunnel configuration no longer belongs to a single recognized cloud package,
+**Through v1.0.9** — If the saved tunnel configuration no longer belongs to a single recognized cloud package,
 FYGC leaves the live configuration alone and preserves the old recovery journal
 privately in `/etc/gl-fygc-conflicts/` during restore. The dashboard tells you
 before you confirm. The archive may contain credentials and stays on the
@@ -645,21 +709,32 @@ Restoring GoodCloud leaves `0755` in place. While GoodCloud is removed, FYGC may
 
 <a name="before-removal"></a>
 
-**Before removal**, turn off GoodPAS (AstroWarp) and Site-to-Site if enabled.
-If the hardware switch is assigned to GoodPAS, change that assignment first.
-FYGC refuses removal in these cases, even with `--yes`.
+**Removing GoodCloud from your device does not remove an existing account binding in the online
+GoodCloud platform. Enabling GoodCloud again may reconnect it to the previously linked account.**
 
-**Using local mesh?** FYGC leaves local mesh settings unchanged. Starting with 1.0.7,
-mesh alone does not block dashboard removal or automatic removal after an upgrade.
-Earlier versions can pause for mesh alone. We have a user report of mesh continuing to
-work after removal. We have not verified pairing or role changes on a mesh pair.
+**Before removing GoodCloud**, connect locally by Wi-Fi or Ethernet. Reassign the hardware
+switch if it controls GoodPAS. Removal stops active cloud services and discards settings in
+the files FYGC removes. Settings stored elsewhere may remain. Finish removal before restoring.
+If interrupted, FYGC may resume removal at startup, even on a router still linked online.
 
-**Linked to a GoodCloud account?** Removal ends GoodCloud remote access. Connect locally
-and review [FYGC-112](docs/troubleshooting.md#fygc-112) before removing GoodCloud.
+**Restore GoodCloud** uses the current firmware’s files with remote access off. FYGC restores
+verified startup links for GoodCloud, Site-to-Site and AstroWarp when present. It skips one-time
+setup scripts and leaves remote terminal and alarm startup off. Before enabling AstroWarp,
+check which connections it can use. Defaults may allow a metered connection you previously excluded.
 
-**After a firmware upgrade**, a linked account can pause automatic removal. Cloud services
-may be running again. Open FYGC and follow the code you see. If **Remove GoodCloud** is
-missing and the dashboard shows [FYGC-101](docs/troubleshooting.md#fygc-101), start there.
+**Using local mesh?** FYGC leaves local mesh and Dynamic DNS settings unchanged. Mesh alone
+does not block removal. We have a user report of mesh continuing to work after removal.
+We have not verified pairing or role changes on a mesh pair.
+
+**Upgrading from v1.0.x?** FYGC can use a completed, verified removal record. You do not need to
+remove GoodCloud again. Reapplying removal or restoring GoodCloud clears verified old settings,
+including during startup. FYGC also tries to delete verified conflict archives.
+Restore GoodCloud before downgrading FYGC because older releases cannot
+read the new removal marker.
+
+If FYGC finds an unfamiliar executable in an old backup, it keeps a private copy in
+`/etc/gl-fygc-evidence/` and reports the original path and SHA-256. FYGC never reinstalls
+that copy. Keep it private while you investigate. A checksum difference alone does not prove malware.
 
 <details>
 <summary>Preview removal over SSH</summary>
@@ -680,8 +755,7 @@ can reach the router locally. Previous confirmation applies only to the original
 The panel lists the main services. The SSH preview also lists the supporting files.
 Read the confirmation and keep the tab open until the change finishes.
 
-**Restore GoodCloud** puts back the firmware files and stops automatic removal. Switches disabled by
-FYGC stay off. If you inherited the router, review account ownership and remote access settings
+Restoring GoodCloud stops automatic removal. Review account ownership and remote access settings
 before enabling services. Reload the dashboard to refresh the vendor menus.
 
 If your firmware includes the GoodPAS scan job, FYGC restores it to the schedule.
@@ -690,9 +764,8 @@ If the schedule check fails, leave FYGC installed and follow [FYGC-107](docs/tro
 **Upgrading older firmware?** Update FYGC first. FYGC recognizes changes to
 the cloud, MQTT and AstroWarp files across firmware upgrades. See the
 [tested upgrade paths](#firmware-compatibility-and-testing).
-Check the FYGC panel after each upgrade. If FYGC reports a
-configuration conflict, leave FYGC installed and review [FYGC-110](docs/troubleshooting.md#fygc-110).
-If the restore preview marks a file as `retired`, FYGC leaves the obsolete file out.
+Check the FYGC panel after each upgrade. If FYGC reports a recovery problem,
+leave it installed and follow the [troubleshooting guide](docs/troubleshooting.md).
 
 <details>
 <summary>How to recover after a firmware upgrade</summary>
@@ -707,39 +780,13 @@ and reapply** when offered. If FYGC reports an [unfinished recovery file](docs/t
 resolve that warning before trying to update or repair the offline installer.
 
 After Keep Settings, FYGC can use its [signed offline cache](docs/offline-registration.md)
-to register the same version with the new package manager. Registration can
-succeed while two saved configurations still need review. It leaves both
-copies intact. The dashboard continues to withhold Restore, updates and
-deletion until the conflict is resolved. If you previously opted in, **Stop daily checks**
-lets you turn them off during review. A package repair warning takes priority and blocks
-dashboard changes until you verify the installation.
+to register the same version with the new package manager. If the cache is missing or outdated,
+check [FYGC-305](docs/troubleshooting.md#fygc-305).
 
-If FYGC reports missing files or conflicting saved settings after an upgrade, the dashboard
-withholds Restore. Leave FYGC installed. If you use SSH, inspect `gl-fygc-helper restore --dry-run`.
-Running the command without `--dry-run` can restore only part of the installation.
-If FYGC says the GoodCloud and Site-to-Site startup links are missing,
-[review your startup options](docs/troubleshooting.md#restoring-startup-defaults)
-before restoring.
-
-If the preview reports `additional-copy`, FYGC saved more than one version of a
-configuration. Back up `/etc/gl-fygc-helper/` privately before proceeding. To restore
-the original and keep the other versions for comparison, preview
-`gl-fygc-helper restore --keep-duplicates --dry-run`. If the plan is correct, run
-`gl-fygc-helper restore --keep-duplicates` over SSH. The dashboard leaves this
-decision to you.
-
-After a successful `restore --keep-duplicates`, the full recovery record moves to
-`/etc/gl-fygc-conflicts/`. The extra copies have a `.fygc-N` suffix under
-`saved/`. This directory can contain credentials. Save it securely off the router
-before changing firmware. FYGC refuses to overwrite an existing conflict archive.
-
-If an upgrade interrupts automatic removal, FYGC can resume from a verified checkpoint
-on the next boot. If the recovery record is incomplete, FYGC stops. Check the dashboard
-after upgrading. Leave FYGC installed until you have verified the result.
-
-If FYGC can verify the interrupted operation on the same firmware and helper version,
-it may offer [Resume removal or Restore GoodCloud](docs/troubleshooting.md#fygc-102)
-or [Retry restoration](docs/troubleshooting.md#fygc-103). Review the confirmation before proceeding.
+If removal or restoration stops, connect locally and select **Check status**. Follow
+[Resume removal](docs/troubleshooting.md#fygc-102) or
+[Retry restoration](docs/troubleshooting.md#fygc-103) when offered. If an older version
+started the operation, leave FYGC installed and follow the warning before upgrading again.
 
 If the dashboard disappears after an upgrade, connect over SSH. Running
 `gl-fygc-helper guard-ui` can disable FYGC’s dashboard integration when required GL files are missing or
@@ -759,8 +806,8 @@ if a firmware installation has already removed FYGC.
 
 An FYGC update can succeed even if the other package format fails to download. If the
 dashboard warns about the offline installer cache, [check recovery readiness](docs/offline-registration.md#check-recovery-readiness)
-before upgrading firmware. This cache restores the package manager entry. Your saved
-GoodCloud settings are stored separately.
+before upgrading firmware. The cache restores the package manager entry. It does
+not contain your cloud settings.
 
 **Updating an installed copy through gl-open-repo on OP25?** On the MT3000 with
 4.11.2-op25 beta 1, use SSH for feed upgrades. The GL Plug-ins page reported success
@@ -885,12 +932,15 @@ to see the original cloud menu.
   reinstall can bring it back, even with Keep Settings enabled.** FYGC will no longer remove
   it automatically. Firmware can also restore default service settings.
 
+A removal marker created by v1.1.0 or later contains no previous cloud settings.
+Older recovery files can contain credentials.
+
 To put GoodCloud back now, choose **Restore GoodCloud** before deleting FYGC. If you delete
 FYGC while GoodCloud is removed, its private recovery files remain in `/etc/gl-fygc-helper/`.
 The first-install script refuses to overwrite these files or an existing
 `/etc/gl-fygc-conflicts/` archive. Do not delete them to bypass that check.
 Back them up privately and get help with recovery before reinstalling.
-Deletion leaves any conflict archive on the router. It can contain credentials.
+Through v1.0.9, deletion leaves any conflict archive on the router. It can contain credentials.
 FYGC never includes the conflict archive in its Keep Settings lists. Deleting FYGC
 also removes its Keep Settings protection for `/etc/gl-fygc-helper/`.
 

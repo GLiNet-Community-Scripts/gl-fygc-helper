@@ -33,35 +33,12 @@ interrupt() {
 	FYGC_ROOT="$root" STOP="$label" $shell -c '
 		mkdir() {
 			command mkdir "$@" || return 1
-			case "$STOP:$*" in cleanup:*/.gl-fygc-restored|partial:*/.gl-fygc-restored) kill -TERM "$$" ;; esac
-		}
-		cp() {
-			case "$STOP:$*" in duplicate:*.fygc-tmp) kill -TERM "$$" ;; esac
-			command cp "$@"
+			case "$STOP:$*" in cleanup:*/.gl-fygc-restored|partial:*/.gl-fygc-restored) exit 143 ;; esac
 		}
 		sync() { if [ "$STOP" = flush ]; then return 1; fi; command sync; }
 		. "$0"
-	' "$engine" restore "$@" >"$work/out" 2>"$work/err" || rc=$?
+	' "$engine" restore >"$work/out" 2>"$work/err" || rc=$?
 	if [ "$label" = flush ]; then test "$rc" = 3; else test "$rc" = 143; fi
-}
-# A failure to flush a reservation, saved copy or promoted manifest
-# must leave the source intact and permit a normal retry.
-save_fault() {
-	cp -p "$root/rom/etc/init.d/rtty" "$root/etc/init.d/rtty" || return 1
-	echo '# modified' >>"$root/etc/init.d/rtty" || return 1
-	cp -p "$root/etc/init.d/rtty" "$work/original" || return 1
-	rc=0
-	# shellcheck disable=SC2086,SC2016
-	FYGC_ROOT="$root" STOP="$label" $shell -c '
-		sync() {
-			if [ -f "$FYGC_ROOT/etc/gl-fygc-helper/$STOP.tmp.$$" ]; then return 1; fi
-			command sync
-		}
-		. "$0"
-	' "$engine" remove --yes >"$work/out" 2>"$work/err" || rc=$?
-	set -- "$state/$label".tmp.*
-	test "$rc" = 3 && test -s "$1" && cmp -s "$root/etc/init.d/rtty" "$work/original" &&
-		run 0 remove --yes && run 0 restore && cmp -s "$root/etc/init.d/rtty" "$work/original"
 }
 scenario() {
 	case "$label" in
@@ -85,40 +62,39 @@ scenario() {
 		printf '#!/bin/sh\ntouch "%s/unexpected"\n' "$work" >"$root$p"
 		chmod 755 "$root$p"
 		cp "$root$p" "$work/stray"
-		unchanged 1 restore --dry-run &&
-			grep -qxF "WOULD bootlink $link skipped unverified" "$work/out" &&
-			grep -qxF 'restore incomplete 1' "$work/out" &&
-			unchanged 1 restore && grep -qxF "bootlink $link skipped unverified" "$work/out" &&
-			grep -qxF 'restore incomplete 1' "$work/out" && grep -qxF phase=removed "$state/state" &&
+		unchanged 4 restore --dry-run && unchanged 4 restore &&
+			grep -qxF phase=removed "$state/state" &&
 			test ! -L "$root/etc/rc.d/$link" && test ! -e "$work/unexpected" &&
 			cmp -s "$root$p" "$work/stray" && test -f "$state/manifest" || return 1
 		if [ "$label" = init-missing-source ]; then mv "$work/original" "$root/rom$p" || return 1; fi
-		cp -p "$root/rom$p" "$root$p" || return 1
+		rm "$root$p" || return 1
 		case "$label" in
 		*-unlisted)
-			unchanged 1 restore && test ! -L "$root/etc/rc.d/$link" &&
+			unchanged 4 restore && test ! -L "$root/etc/rc.d/$link" &&
 				cp "$work/list" "$list" || return 1 ;;
 		esac
-		run 0 restore && test -L "$root/etc/rc.d/$link" && test ! -e "$state" ;;
+		run 0 restore && test ! -e "$state" || return 1
+		case "$link" in
+		S99rtty|S90gl-alarm) test ! -L "$root/etc/rc.d/$link" ;;
+		*) test -L "$root/etc/rc.d/$link" ;;
+		esac ;;
 	absent-source)
 		mv "$root/rom/etc/init.d/rtty" "$work/init" &&
-			unchanged 1 restore --dry-run && unchanged 1 restore &&
-			grep -qxF 'bootlink S99rtty skipped unverified' "$work/out" &&
+			unchanged 4 restore --dry-run && unchanged 4 restore &&
+			test ! -L "$root/etc/rc.d/S99rtty" &&
 			mv "$work/init" "$root/rom/etc/init.d/rtty" && run 0 restore ;;
 	wrong-link)
 		ln -s ../init.d/rtty "$root/etc/rc.d/S89mptun" &&
-			unchanged 1 restore --dry-run && unchanged 1 restore &&
+			unchanged 4 restore --dry-run && unchanged 4 restore &&
 			rm "$root/etc/rc.d/S89mptun" && run 0 restore ;;
 	review)
-		# The orphan was already present at removal. There is no record
-		# authorizing FYGC to replace it when the service is restored.
-		case "$pm" in opkg) list=$root/usr/lib/opkg/info ;; apk) list=$root/lib/apk/packages ;; esac
-		list=$list/mptun-core.list
-		run 0 restore && cp "$list" "$work/list" &&
-			grep -vxF /usr/bin/mptun "$work/list" >"$list" && run 19 remove --yes &&
-			unchanged 1 restore --dry-run && unchanged 1 restore &&
-			grep -qxF phase=removed "$state/state" && test ! -e "$root/usr/bin/gl-cloud" &&
-			test ! -L "$root/etc/rc.d/S89mptun" && cp "$work/list" "$list" && run 0 restore ;;
+		run 0 restore || return 1
+		case "$pm" in opkg) list=/usr/lib/opkg/info ;; apk) list=/lib/apk/packages ;; esac
+		for side in "$root" "$root/rom"; do
+			sed -i '\|^/usr/bin/mptun$|d' "$side$list/mptun-core.list"
+		done
+		run 19 remove --yes && unchanged 4 restore --dry-run && unchanged 4 restore &&
+			test -f "$root/usr/bin/mptun" && test ! -L "$root/etc/rc.d/S89mptun" ;;
 	late-change)
 		# The preflight must not replace the last check immediately before linking.
 		rc=0
@@ -130,12 +106,12 @@ scenario() {
 			}
 			. "$0"
 		' "$engine" restore >"$work/out" 2>"$work/err" || rc=$?
-		test "$rc" = 1 && grep -qxF 'bootlink S89mptun skipped unverified' "$work/out" &&
-			test ! -L "$root/etc/rc.d/S89mptun" &&
+		test "$rc" = 4 && test ! -L "$root/etc/rc.d/S89mptun" &&
+			test ! -L "$root/etc/rc.d/S99gl-cloud" &&
+			grep -qx phase=restoring "$state/state" &&
 			cp -p "$root/rom/usr/bin/mptun" "$root/usr/bin/mptun" && run 0 restore ;;
-	saving|copy|promote) save_fault ;;
-	parent) chmod 775 "$root/etc" && unchanged 3 restore --dry-run && unchanged 3 restore ;;
-	linked) ln "$state/saved/etc/config/gl-cloud" "$root/alias" && unchanged 3 restore ;;
+	parent) chmod 775 "$root/etc" && unchanged 4 restore --dry-run && unchanged 4 restore ;;
+	linked) ln "$state/state" "$root/alias" && unchanged 3 restore ;;
 	flush)
 		interrupt && grep -qxF phase=removed "$state/state" &&
 			test ! -e "$root/etc/config/gl-cloud" && run 0 restore ;;
@@ -159,28 +135,9 @@ scenario() {
 		cp -p "$root/rom/etc/init.d/gl-cloud" "$root/etc/init.d/gl-cloud"
 		run 0 reapply || return 1
 		mv "$root/rom/etc/rc.d/S98gl-cloud" "$root/rom/etc/rc.d/S97gl-cloud"
-		unchanged 3 restore || return 1
-		rm "$root/rom/etc/rc.d/S97gl-cloud"
-		unchanged 3 restore || return 1
-		ln -s ../init.d/gl-cloud "$root/rom/etc/rc.d/S98gl-cloud"
-		unchanged 0 restore --dry-run && grep -qxF 'WOULD bootlink S99gl-cloud retired' "$work/out" &&
-			run 0 restore &&
-			test -L "$root/etc/rc.d/S98gl-cloud" && test ! -L "$root/etc/rc.d/S99gl-cloud" ;;
-	duplicate)
-		cp "$state/saved/etc/config/gl-cloud" "$root/etc/config/gl-cloud"
-		echo " option other 'synthetic'" >>"$root/etc/config/gl-cloud"
-		run 0 reapply && interrupt --keep-duplicates && test -f "$state/pending" || return 1
-		ln "$state/pending" "$root/alias" && unchanged 3 restore --keep-duplicates || return 1
-		rm "$root/alias" || return 1
-		cp "$state/pending" "$work/reservation" || return 1
-		printf '/etc/shadow\n' >"$state/pending" || return 1
-		unchanged 1 restore --keep-duplicates || return 1
-		cp "$work/reservation" "$state/pending" || return 1
-			unchanged 0 restore --keep-duplicates --dry-run && test ! -s "$work/err" &&
-			run 0 restore --keep-duplicates &&
-			grep -qxF 'archived recovery' "$work/out" &&
-			grep -qxF 'FYGC saved private recovery data in /etc/gl-fygc-conflicts/. It may contain credentials. Keep it secure even after deleting FYGC.' "$work/err" &&
-			test -f "$root/etc/gl-fygc-conflicts/saved/etc/config/gl-cloud.fygc-1" ;;
+		unchanged 0 restore --dry-run && run 0 restore &&
+			test -L "$root/etc/rc.d/S97gl-cloud" && test ! -L "$root/etc/rc.d/S98gl-cloud" &&
+			test ! -L "$root/etc/rc.d/S99gl-cloud" ;;
 	esac
 }
 failed=0
@@ -192,7 +149,7 @@ for pm in opkg apk; do
 	sed -i '/bindtime/d; /option token/d' "$root/etc/config/gl-cloud" "$root/rom/etc/config/gl-cloud"
 	run 0 remove --yes
 	for label in init-changed init-missing-source init-unlisted binary-changed binary-unlisted other-init rtty-program cloud-program alarm-program absent-source wrong-link \
-		review late-change parent linked flush cleanup partial empty priority duplicate saving copy promote; do
+		review late-change parent linked flush cleanup partial empty priority; do
 		root=$work/$pm-$label
 		cp -a "$base" "$root"
 		state=$root/etc/gl-fygc-helper

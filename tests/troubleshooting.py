@@ -59,7 +59,7 @@ assert readme.split('<a name="retained-scan">')[0].count('<details>') == readme.
 assert 'System → Software → Installed' in section(204) and 'manual-settings-recovery' in section(301)
 assert '/releases/latest' in section(303) and 'do not need to repeat' not in section(303)
 codes = re.findall(r"^    (\w+):\['(\d{3})','([^']+)'\]", ui, re.M)
-assert {int(n) for _, n, _ in codes} >= {*range(101, 122), *range(201, 210), *range(301, 308)}
+assert {int(n) for _, n, _ in codes} >= {*range(101, 123), *range(201, 210), *range(301, 308)}
 for vague in ('keep your backup', 'keep your recovery files', 'keep the recovery files', 'leave lock files alone', 'keep the backup', 'keep the recovery data', 'keep the recovery record'):
     assert vague not in (guide + ui + (root / 'README.md').read_text()).lower(), vague
 assert 'gl-fygc-helper ' not in ui[ui.index('const reviewMessage'):ui.index('const problems')]

@@ -184,6 +184,11 @@ esac
 for dir in etc usr lib; do
 	[ ! -d "$D/$dir" ] || cp -Rp "$D/$dir" "$D/rom/"
 done
+# Runtime credentials and the initialized rtty section are not ROM defaults.
+if [ -f "$D/rom/etc/config/gl-cloud" ]; then
+	sed -i '/token/d;/bindtime/d' "$D/rom/etc/config/gl-cloud"
+	: >"$D/rom/etc/config/rtty"
+fi
 case "$VARIANT" in
 booted) rm -f "$D"/etc/uci-defaults/* "$D/etc/rc.d/S99rtty" ;;
 mesh) config gl-cloud cloud cloud enable 1; config gl-mesh base mesh enabled 1 ;;

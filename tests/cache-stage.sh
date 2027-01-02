@@ -26,6 +26,7 @@ for path in /etc/gl-fygc-cache.pending /etc/gl-fygc-cache.pending/gl-fygc-cache/
 	if valid_path "$path"; then exit 1; fi
 done
 verifier=true
+advisory=-
 export MODE offline plugin_engine verifier
 update_idle() { return 0; }
 package_ok() { return 0; }

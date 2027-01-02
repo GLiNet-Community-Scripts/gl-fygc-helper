@@ -20,6 +20,7 @@ local commands = {
     preview = "purge --dry-run", delete_stock = "purge --confirm-stock",
     delete_removed = "purge --confirm-removed",
     update_stock = "update --confirm-stock", update_removed = "update --confirm-removed",
+    repository_status = "repo-status", repository_add = "repo-add --confirm-repository",
     manual = "preferences manual", notify = "preferences notify", automatic = "preferences automatic"
 }
 -- Allow two complete runtime scans during verification, including the final remove check.
@@ -27,6 +28,7 @@ commands.register = "register-local >/dev/null"
 local limits = {register = 120000, status = 60000, verify = 45000, prepare = 90000, remove = 120000, restore = 90000}
 limits.preview, limits.delete_stock, limits.delete_removed = 60000, 90000, 90000
 limits.update_stock, limits.update_removed = 180000, 180000
+limits.repository_status, limits.repository_add = 60000, 180000
 local modes = {manual=true, notify=true, automatic=true}
 limits.manual, limits.notify, limits.automatic = 90000, 90000, 90000
 local failures = {
@@ -55,7 +57,7 @@ end
 local function digest(text)
     return type(text) == "string" and #text == 64 and text:match("^[a-f0-9]+$")
 end
-local function run(action, archive_confirmed, token)
+local function run(action, archive_confirmed, token, use_defaults)
     -- GL oui-init.lua implements wait() as read_all(). Only a complete
     -- trailing marker establishes that the engine actually returned.
     local guard = action == "restore" and not archive_confirmed and "FYGC_NO_ARCHIVE=1 " or ""
@@ -64,8 +66,13 @@ local function run(action, archive_confirmed, token)
         guard = "FYGC_NO_ARCHIVE=1 " ..
             (action == "isolate-scan" and "FYGC_SCAN_SHA256=" or "FYGC_REVIEW=") .. token .. " "
     end
+    local command = commands[action]
+    if use_defaults then
+        if action ~= "remove" and action ~= "isolate-scan" then return nil, "invalid_args" end
+        command = command .. " --yes --firmware-defaults"
+    end
     local cmd = guard .. "FYGC_ROOT='' FYGC_CORE_ONLY=1 /usr/bin/gl-fygc-helper " ..
-        commands[action] .. " </dev/null 2>/dev/null; printf '\\nFYGC_RC=%s\\n' \"$?\""
+        command .. " </dev/null 2>/dev/null; printf '\\nFYGC_RC=%s\\n' \"$?\""
     local proc = ngx.pipe.spawn({"/bin/sh", "-c", cmd}, {
         stdout_read_timeout = limits[action]
     })
@@ -104,9 +111,19 @@ local function run(action, archive_confirmed, token)
         return nil, "archive_changed"
     end
     if rc == "19" and action == "remove" then return nil, "incomplete_removal" end
+    if action == "restore" and rc == "4" and out == "check restore refuse links\n" then
+        return nil, "refused", "restore_links"
+    end
     if action == "remove" and rc == "4" then
         -- Only exact preflight markers are safe to turn into settings advice.
-        local checks = {["check goodpas refuse enabled"]="goodpas",
+        local changes = {}
+        for path, hash in ("\n" .. out):gmatch("\nmodified (/[%w%._/%-]+) ([0-9a-f]+)") do
+            if digest(hash) and #path <= 256 then changes[path] = hash end
+        end
+        if next(changes) then return nil, "refused", changes end
+        local checks = {["check ownership refuse firmware"]="inventory",
+            ["check interface refuse gl_s2s"]="wg1", ["check interface refuse mptun"]="mptun0",
+            ["check recovery refuse existing"]="record", ["check goodpas refuse enabled"]="goodpas",
             ["check s2s refuse enabled"]="s2s", ["check hwswitch refuse assigned"]="hwswitch"}
         local control
         for line in (out .. "\n"):gmatch("([^\n]+)\n") do
@@ -122,6 +139,9 @@ local function run(action, archive_confirmed, token)
         return nil, "checkpoint"
     end
     if action == "repair-permissions" and rc == "22" then return nil, "wrong_state" end
+    if action == "status" and rc == "3" and out == "check recovery refuse missing\n" then
+        return nil, "missing_record"
+    end
     if failures[rc] then return nil, failures[rc] end
     if rc ~= "0" then return nil, "failed" end
     return out
@@ -212,9 +232,10 @@ local function status()
     local checkpoint_removed
     local state, phase, preparation, review, packaged, keyed, settings, checkpoint, custom_init
     local cache, registration, manager, unrecognized, review_only
-    local running, boot, shutdown, archived, archive_required
+    local running, boot, shutdown, archived, archive_required, retained
     local components, options = {}, {}
-    local firmware, helper, model, schedule, scan_backup, mesh, engine_changed, defaults, startup_defaults
+    local firmware_defaults, firmware, helper, model, schedule, scan_backup, mesh, engine_changed, defaults, startup_defaults
+    local blocked_interface
     for line in data:gmatch("[^\n]+") do
         if line:sub(1,4) == "can " then
             local name, token = line:match("^can ([a-z%-]+) ([a-f0-9]+)$")
@@ -240,6 +261,9 @@ local function status()
         elseif line == "interrupted firmware links" then
             if defaults then return nil, "failed" end
             defaults = true
+        elseif line == "interrupted interface wg1" or line == "interrupted interface mptun0" then
+            if blocked_interface then return nil, "failed" end
+            blocked_interface = line:match("(%w+)$")
         elseif line:sub(1, 12) == "interrupted " then
             local previous = line:match("^interrupted engine ([0-9.]+)$")
             if engine_changed or not previous or not valid_version(previous) then return nil, "failed" end
@@ -248,6 +272,9 @@ local function status()
             mesh = true
         elseif line == "cron aw_arp_scan unresolved" then
             schedule = true
+        elseif line == "firmware defaults" then
+            if firmware_defaults then return nil, "failed" end
+            firmware_defaults = true
         elseif line:sub(1,9) == "firmware " then
             firmware = line:match("^firmware (%d+%.%d+%.%d+%-?%w*)$")
         elseif line:sub(1,6) == "model " then
@@ -260,6 +287,11 @@ local function status()
             if name and (disposition == "present" or disposition == "removed") then
                 components[name] = true
             end
+        elseif line:sub(1,9) == "evidence " then
+            local path, hash = line:match("^evidence (/[%w%._/%-]+) ([0-9a-f]+)$")
+            if not path or #path > 256 or not digest(hash) then return nil, "failed" end
+            retained = retained or {}
+            retained[hash] = path
         elseif line == "archive present" and not archived then
             archived = true
         elseif line == "archive required" and not archive_required then
@@ -327,7 +359,12 @@ local function status()
     if not phase or not state or data:sub(-7 - #state) ~= "state " .. state .. "\n" then
         return nil, "failed"
     end
-    if review and (state ~= "removed" or phase ~= "removed") then return nil, "failed" end
+    if review and phase ~= "removed" then return nil, "failed" end
+    -- Never offer Remove on top of an unsealed record, even when a
+    -- firmware upgrade put every cloud file back. Show FYGC-101.
+    if review and (state == "stock" or state == "partial") then
+        return {state="partial", components=components}
+    end
     if unrecognized and state ~= "partial" and state ~= "stock" then return nil, "failed" end
     if review_only and (state ~= "partial" or phase ~= "removed" or not unrecognized) then
         return nil, "failed"
@@ -337,7 +374,7 @@ local function status()
     if archive_required and (state ~= "removed" or phase ~= "removed" or (archived and not review)) then
         return nil, "failed"
     end
-    local info = {state = state, components = components, unrecognized = unrecognized, review_only = review_only,
+    local info = {retained = retained, firmware_defaults = firmware_defaults, state = state, components = components, unrecognized = unrecognized, review_only = review_only,
         running = running, boot = boot, shutdown = shutdown, archived = archived, archive_required = archive_required}
     if helper and valid_version(helper) then
         info.device = {helper=helper, firmware=firmware and #firmware <= 24 and firmware or nil,
@@ -359,6 +396,12 @@ local function status()
     info.scan_backup = scan_backup
     if schedule then info.schedule_conflict = true end
     if phase == "removing" or phase == "restoring" then info.interrupted = phase end
+    if blocked_interface then
+        if not firmware_defaults or phase ~= "removing" or state ~= "partial" or engine_changed or next(options) then
+            return nil, "failed"
+        end
+        info.blocked_interface = blocked_interface
+    end
     if startup_defaults then
         if phase ~= "removed" or state ~= "removed" or review then return nil, "failed" end
         info.startup_defaults = true
@@ -441,8 +484,34 @@ local function update(before)
     return after
 end
 
+local repository_results = {
+    absent=true, present=true, older=true, disabled=true, configured=true,
+    added=true, refresh=true, failed=true, unavailable=true, invalid=true
+}
+local function repository(method, args)
+    if method == "repository_status" then
+        if next(args) ~= nil then return nil, "invalid_args" end
+    elseif next(args) ~= "confirm" or next(args, "confirm") ~= nil or args.confirm ~= "add_repository_v1" then
+        return nil, "invalid_args"
+    end
+    local info, err = status()
+    if not info then return nil, err end
+    if info.warning == "repair" then return nil, "update_repair" end
+    if info.checkpoint_pending or (info.state ~= "stock" and info.state ~= "removed") then
+        return nil, "wrong_state"
+    end
+    if info.recovery_review then return nil, "recovery_review" end
+    if not info.packaged or info.registration ~= "present" then return nil, "unsupported" end
+    local out, failure = run(method)
+    if not out then return nil, failure end
+    local result = out:match("^([a-z]+)\n$")
+    if not repository_results[result] then return nil, "verify_failed" end
+    return {repository=result}
+end
+
 local function manage(method, args)
     if type(args) ~= "table" then return nil, "invalid_args" end
+    if method == "repository_status" or method == "repository_add" then return repository(method, args) end
     if method == "status" or method == "header" then
         if next(args) ~= nil then return nil, "invalid_args" end
         -- Never spawn a helper or take the writer lock for the login probe.
@@ -454,9 +523,11 @@ local function manage(method, args)
     end
     local confirm = args.confirm
     local name, token
+    local use_defaults = method == "remove" and confirm == "remove_defaults_v1"
     if method == "recover" then
         if type(confirm) ~= "string" then return nil, "invalid_args" end
         name, token = confirm:match("^([a-z%-]+):([0-9a-f]+)$")
+        if name == "isolate-defaults" then name, use_defaults = "isolate-scan", true end
         if not actions[name] or not digest(token) then return nil, "invalid_args" end
     elseif method == "delete" then
         if confirm ~= "delete_removed" and confirm ~= "delete_stock" then return nil, "invalid_args" end
@@ -465,7 +536,7 @@ local function manage(method, args)
     elseif method == "preferences" then
         if not modes[confirm] then return nil, "invalid_args" end
     elseif method == "remove" then
-        if confirm ~= "remove" and confirm ~= "remove_scan_v1" then return nil, "invalid_args" end
+        if confirm ~= "remove" and confirm ~= "remove_scan_v1" and not use_defaults then return nil, "invalid_args" end
     elseif confirm ~= method then return nil, "invalid_args" end
     local info, err = status()
     if not info then
@@ -486,7 +557,7 @@ local function manage(method, args)
         elseif not info.actions or info.actions[name] ~= token then
             return nil, "wrong_state"
         end
-        local result, failure = run(name, false, token)
+        local result, failure = run(name, false, token, use_defaults)
         if not result and failure ~= "incomplete_removal" then return nil, failure end
         local after = status()
         local unverified = name == "isolate-scan" and "scan_isolated" or "verify_failed"
@@ -536,14 +607,14 @@ local function manage(method, args)
         if review then return nil, "recovery_review" end
         if info.registration == "broken" then return nil, "unsupported" end
         if confirm ~= "delete_" .. before then return nil, "wrong_state" end
-        local plan, problem = run("preview")
+        local plan, problem, detail = run("preview")
         if not plan then return nil, problem end
         if not plan:find("WOULD purge FYGC only, cloud state " .. before .. "\n", 1, true) then
             return nil, "wrong_state"
         end
         -- The module and executable no longer exist after success. The engine
         -- emits this marker only after checking every path and nginx.
-        local result, failure = run(before == "stock" and "delete_stock" or "delete_removed")
+        local result, failure, control = run(before == "stock" and "delete_stock" or "delete_removed")
         if not result then return nil, failure end
         if result:sub(-11) ~= "purge done\n" then return nil, "verify_failed" end
         return {state = "deleted"}
@@ -555,11 +626,14 @@ local function manage(method, args)
     if removing and needed then return nil, "preparation_required" end
     local archive_confirmed = confirm == "restore_archive"
     if method == "restore" and archive_confirmed ~= (info.archive_required == true) then return nil, "wrong_state" end
-    local out, failure, detail = run(method, archive_confirmed)
+    local out, failure, detail = run(method, archive_confirmed, nil, use_defaults)
+    if failure == "refused" and type(detail) == "table" then
+        return {ok=false, code=failure, modified=detail}
+    end
     if failure == "refused" and detail then return {ok=false, code=failure, control=detail} end
     local scan = detail
     -- Older dashboards only understand the schedule conflict response.
-    if scan and confirm ~= "remove_scan_v1" then return nil, "schedule_conflict" end
+    if scan and confirm ~= "remove_scan_v1" and not use_defaults then return nil, "schedule_conflict" end
     if scan then return {ok=false, code="scan_review", scan=scan} end
     if not out and failure ~= "incomplete_removal" then return nil, failure end
     local after, read_error = status()
@@ -594,6 +668,7 @@ local function endpoint(method)
 end
 
 return {
+    repository_status = endpoint("repository_status"), repository_add = endpoint("repository_add"),
     recover = endpoint("recover"),
     header = endpoint("header"),
     status = endpoint("status"), prepare = endpoint("prepare"), remove = endpoint("remove"),

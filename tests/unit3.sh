@@ -60,6 +60,8 @@ stock_defaults() {
 }
 install_files() {
 	mkdir -p "$root/lib/upgrade/keep.d" "$root/usr/bin"
+	mkdir -p "$root/usr/share/gl-fygc-helper"
+	cp "$repo"/src/repo/* "$root/usr/share/gl-fygc-helper/"
 	cp -p "$engine" "$root/usr/bin/gl-fygc-helper"
 	cp -p "$repo/src/scripts/fygc-verify" "$root/usr/bin/fygc-verify"
 	cp -p "$repo/src/init.d/gl-fygc-helper" "$root/etc/init.d/"
@@ -70,6 +72,10 @@ archive() (
 	cd "$root"
 	# Compare independently against the intended paths before accepting the supplied keep list.
 	printf '%s\n' /usr/bin/gl-fygc-helper /usr/bin/fygc-verify /etc/init.d/gl-fygc-helper /etc/rc.d/S11gl-fygc-helper \
+		/usr/share/gl-fygc-helper/KEYRING \
+		/usr/share/gl-fygc-helper/gl-open-repo-keyring-1.1.0.apk \
+		/usr/share/gl-fygc-helper/gl-open-repo-keyring_1.1.0_all.ipk \
+		/usr/share/gl-fygc-helper/gl-open-repo-setup.sh \
 		"/$keep" "/$state/" /etc/gl-fygc-updates /etc/gl-fygc-cache/ | sort >"$work/expected"
 	sort "$keep" >"$work/actual"
 	cmp -s "$work/actual" "$work/expected" || exit 1
@@ -184,7 +190,7 @@ for pm in opkg apk; do
 	chmod 755 "$root/etc"
 	chmod 775 "$root/rom/etc"
 	unchanged 0 remove --dry-run
-	run 0 remove
+	run 0 remove --yes
 	check grep -qxF "engine=$version" "$root/$state/state"
 	check grep -qxF parent=0755 "$root/$state/state"
 	archive "$work/guard.tar"
@@ -200,7 +206,7 @@ for pm in opkg apk; do
 		chmod 600 "$root/sysupgrade.tgz"
 		want=6
 		case "$trial" in
-		repair|mesh)
+		repair|mesh|bound)
 			repair_only
 			check test ! -e "$root/tmp/fygc-calls"
 			run 0 reapply
@@ -215,7 +221,7 @@ for pm in opkg apk; do
 		missing) rm "$root/sysupgrade.tgz" ;;
 		wrong-rom) chmod 755 "$root/rom/etc" ;;
 		unsafe) chmod 777 "$root/etc"; want=3 ;;
-		corrupt) printf x >>"$root/$state/saved/etc/config/gl-cloud"; want=3 ;;
+		corrupt) printf x >>"$root/$state/state"; want=3 ;;
 		changed-state|open-state)
 			# Metadata refusal must precede the retryable archive mismatch.
 			sed -i 's/^firmware=.*/firmware=9.9.8/' "$root/$state/state"
@@ -223,7 +229,6 @@ for pm in opkg apk; do
 		archive-link) mv "$root/sysupgrade.tgz" "$root/other"; ln -s other "$root/sysupgrade.tgz" ;;
 		archive-writable) chmod 666 "$root/sysupgrade.tgz" ;;
 		duplicate) (cd "$root" && tar -czf sysupgrade.tgz "$state/state" "$state/state") ;;
-		bound) want=5 ;;
 		dependent) want=4 ;;
 		lock) exec 9<"$root/etc"; flock -n 9; want=9 ;;
 		esac
@@ -250,38 +255,17 @@ for pm in opkg apk; do
 	' "$engine" reapply >"$work/out" 2>"$work/err" || rc=$?
 	check test "$rc" = 143
 	archive "$work/mid.tar"
-	# Interrupt the next edit before its unsealed intent replaces the
-	# sealed removing record. A new package member forces an edit.
-	for dir in "$root" "$root/rom"; do
-		echo 'new content' >"$dir/usr/bin/new-cloud-file"
-	done
-	echo '/usr/bin/new-cloud-file' >>"$lists/gl-sdk4-cloud.list"
-	rc=0
-	# shellcheck disable=SC2086,SC2016
-	FYGC_ROOT="$root" $shell -c '
-		mv() {
-			case "$2" in */gl-fygc-helper/state)
-				if grep -qx phase=removing "$1" && ! grep -q ^sha256= "$1"; then exit 73; fi ;;
-			esac
-			command mv "$@"
-		}
-		. "$0"
-	' "$engine" reapply >"$work/out" 2>"$work/err" || rc=$?
-	check test "$rc" = 73
-	check grep -q ^sha256= "$root/$state/state"
-	unchanged 3 reapply
-	check grep -qx 'archive guard temporary' "$work/out"
+	# A changed live list alone cannot extend deletion. Once both match,
+	# a new firmware file is covered without editing the removal marker.
+	for dir in "$root" "$root/rom"; do echo 'new content' >"$dir/usr/bin/new-cloud-file"; done
+	echo /usr/bin/new-cloud-file >>"$lists/gl-sdk4-cloud.list"
+	unchanged 4 reapply
+	echo /usr/bin/new-cloud-file >>"$root/rom${lists#"$root"}/gl-sdk4-cloud.list"
 	FYGC_CORE_ONLY=1 unchanged 0 status
-	check grep -qx 'fygc removing' "$work/out"
-	check grep -qx 'state partial' "$work/out"
 	resume=$(sed -n 's/^can resume-removal //p' "$work/out")
 	check test "${#resume}" = 64
-	check grep -q '^can rollback-removal ' "$work/out"
+	if grep -q '^can rollback-removal ' "$work/out"; then exit 1; fi
 	FYGC_CORE_ONLY=1 FYGC_REVIEW="$resume" run 0 resume-removal
-	check test -z "${FYGC_REVIEW:-}${FYGC_CORE_ONLY:-}"
-	check grep -qx 'verify clean' "$work/out"
-	set -- "$root/$state"/state.tmp.*
-	check test ! -e "$1"
 	unchanged 0 verify
 	for way in boot cli; do
 		label="$pm sealed checkpoint $way"
@@ -322,65 +306,14 @@ for pm in opkg apk; do
 	for action in status verify remove restore reapply; do
 		unchanged 3 "$action"
 	done
+	# No installed cloud packages means there is no restore inventory.
 	cp "$work/removed" "$st/state"
-	unchanged 0 reapply
-	# Simulate the next engine without relying on a source version bump. A complete
-	# sealed checkpoint from a released writer may be discarded at boot. A partial
-	# checkpoint, a restore intent or an unknown writer must not pass that gate.
-	# begin_edit writes the fields without a seal before changing the journal.
-	temp=$st/state.tmp.123
-	sed '/^format=/d; /^sha256=/d; s/^phase=.*/phase=removing/' "$st/state" >"$temp"
-	chmod 600 "$temp"
-	unchanged 3 reapply
-	FYGC_CORE_ONLY=1 unchanged 0 status
-	check grep -qx 'checkpoint pending' "$work/out"
-	rm "$temp"
-	current=$engine
-	sed 's/^VERSION="[0-9.]*"$/VERSION="9.8.7"/' "$current" >"$work/candidate"
-	engine=$work/candidate
-	check grep -qxF 'VERSION="9.8.7"' "$engine"
-	for writer in 1.0.0 1.0.1 1.0.2 1.0.3 1.0.30; do
-		label="$pm prior temporary $writer"
-		temp=$st/state.tmp.123
-		for phase in restoring removed; do
-			printf 'parent=0755\nphase=%s\nengine=%s\nfirmware=9.9.9\noptions=core\n' "$phase" "$writer" >"$work/fields"
-			sum=$({ cat "$work/fields"; sha256sum <"$st/manifest"; sha256sum <"$st/modes"; } | sha256sum)
-			printf 'format=2\nsha256=%s\n' "${sum%% *}" >"$temp"
-			cat "$work/fields" >>"$temp"
-			chmod 600 "$temp"
-			if [ "$writer" = 1.0.30 ]; then
-				unchanged 3 reapply
-				unchanged 1 restore --dry-run
-				rm "$temp"
-			elif [ "$phase" = restoring ]; then
-				unchanged 3 reapply
-				unchanged 0 restore --dry-run
-			else
-				cp "$temp" "$work/complete"
-				sed -i '$d' "$temp"
-				unchanged 3 reapply
-				check grep -qx 'archive guard temporary' "$work/out"
-				FYGC_CORE_ONLY=1 unchanged 0 status
-				check grep -qx 'checkpoint pending' "$work/out"
-				cp "$work/complete" "$temp"
-				run 0 reapply
-				check test ! -e "$temp"
-				check cmp -s "$work/removed" "$st/state"
-			fi
-		done
-	done
-	engine=$current
-	cp "$work/restoring" "$st/state.tmp.123"
-	chmod 600 "$st/state.tmp.123"
-	unchanged 0 restore --dry-run
-	run 0 restore
-	check test ! -e "$st"
-
+	unchanged 4 restore --dry-run
 	label="$pm clean retained removal"
-	fixture clean-source none
+	fixture clean-source stock
 	install_files
 	chmod 775 "$root/rom/etc"
-	run 0 remove
+	run 0 remove --yes
 	printf 'FYGC1 notify - - - -\n' >"$root/etc/gl-fygc-updates"
 	chmod 600 "$root/etc/gl-fygc-updates"
 	mkdir -m 700 "$root/etc/gl-fygc-cache"
@@ -389,7 +322,7 @@ for pm in opkg apk; do
 		chmod 600 "$root/etc/gl-fygc-cache/$name"
 	done
 	archive "$work/clean.tar"
-	fixture clean-target none
+	fixture clean-target stock
 	unpack "$work/clean.tar"
 	for name in release release.sig payload.ipk payload.apk; do
 		check grep -qxF "$name" "$root/etc/gl-fygc-cache/$name"
@@ -402,77 +335,14 @@ for pm in opkg apk; do
 	repair_only
 	rm "$root/sysupgrade.tgz"
 	run 0 reapply
-	check test ! -s "$work/out"
+	check grep -qx reapplied "$work/out"
 	check test "$(stat -c %a "$root/$state")" = 700
 	unchanged 0 reapply
 	run 0 restore
 	check test ! -e "$root/$state"
 
-	# A 0.3.0 journal can include an interrupted, sealed restore. Use real
-	# fixture payloads, and reject a changed temporary before resuming.
-	label="$pm 0.3.0 interrupted restore"
-	fixture prior-restore stock
-	stock_defaults
-	sed 's/^VERSION="[0-9.]*"$/VERSION="0.3.0"/' "$engine" >"$work/previous"
-	current=$engine
-	engine=$work/previous
-	run 0 remove
-	check grep -qxF engine=0.3.0 "$root/$state/state"
-	rc=0
-	# shellcheck disable=SC2086,SC2016
-	FYGC_ROOT="$root" $shell -c '
-		mv() {
-			case "$1" in */state.tmp.*) kill -TERM "$$" ;; esac
-			command mv "$@"
-		}
-		. "$0"
-	' "$engine" restore >"$work/out" 2>"$work/err" || rc=$?
-	engine=$current
-	check test "$rc" = 143
-	set -- "$root/$state"/state.tmp.*
-	check grep -qxF phase=restoring "$1"
-	cp "$1" "$work/prior.tmp"
-	printf x >>"$1"
-	unchanged 1 restore --dry-run
-	cp "$work/prior.tmp" "$1"
-	unchanged 0 restore --dry-run
-	run 0 restore
-	check test ! -e "$root/$state"
-
-	# No state was published. Only the original temporary's precise prefix may be discarded.
-	for initial in 775 755 750; do
-		label="$pm interrupted first removal ROM mode $initial"
-		fixture "initial-$initial" none
-		chmod "$initial" "$root/rom/etc"
-		rc=0
-		# shellcheck disable=SC2086,SC2016
-		FYGC_ROOT="$root" $shell -c '
-			mv() {
-				case "$1" in */state.tmp.*) kill -TERM "$$" ;; esac
-				command mv "$@"
-			}
-			. "$0"
-		' "$engine" remove >"$work/out" 2>"$work/err" || rc=$?
-		check test "$rc" = 143
-		check test ! -e "$root/$state/state"
-		set -- "$root/$state"/state.tmp.*
-		check grep -qxF phase=removing "$1"
-		if [ "$initial" = 750 ]; then
-			check test "$(grep -c '^parent=' "$1")" = 0
-			chmod 755 "$root/rom/etc"
-		elif [ "$initial" = 775 ]; then chmod 750 "$root/rom/etc"
-		else chmod 775 "$root/rom/etc"; fi
-		cp "$1" "$work/scratch"
-		printf x >>"$1"
-		unchanged 3 remove
-		cp "$work/scratch" "$1"
-		unchanged 0 remove --dry-run
-		run 0 remove
-		check test ! -e "$1"
-		if [ "$initial" = 775 ]; then check test "$(grep -c '^parent=' "$root/$state/state")" = 0
-		else check grep -qxF parent=0755 "$root/$state/state"; fi
-		run 0 restore
-	done
+	# tests/defaults.sh covers rejected and interrupted first writes and
+	# retry of an interrupted restore with the current sealed format.
 	for replacement in same changed; do
 		label="$pm $replacement"
 		fixture "owner-$replacement" stock
@@ -480,7 +350,7 @@ for pm in opkg apk; do
 		printf "\toption token 'owner-copy-test'\n" >>"$root/etc/config/gl-cloud"
 		chmod 640 "$root/etc/config/gl-cloud"
 		install_files
-		run 0 remove
+		run 0 remove --yes
 		original=$root
 		tarfile=$work/$pm-$replacement.tar
 		archive "$tarfile"
@@ -493,6 +363,7 @@ for pm in opkg apk; do
 				printf 'new content\n' >"$dir/usr/bin/new-cloud-file"
 			done
 			printf '/usr/bin/new-cloud-file\n' >>"$lists/gl-sdk4-cloud.list"
+			cp "$lists/gl-sdk4-cloud.list" "$root/rom${lists#"$root"}/gl-sdk4-cloud.list"
 		fi
 		unpack "$tarfile"
 		check test "$(stat -c %a "$root/$state")" = 755
@@ -530,7 +401,7 @@ for pm in opkg apk; do
 		else
 			check test ! -e "$root/tmp/fygc-calls"
 		fi
-		check test "$(stat -c %a "$root/$state/saved/etc/config")" = 700
+		check test "$(stat -c %a "$root/$state/saved")" = 700
 		check cmp -s "$db" "$work/installed"
 		run 0 verify
 		unchanged 0 reapply
@@ -544,8 +415,8 @@ for pm in opkg apk; do
 		fi
 		check cmp -s "$root/usr/bin/ddns-gl" "$root/rom/usr/bin/ddns-gl"
 		run 0 restore
-		check cmp -s "$root/etc/config/gl-cloud" "$original/$state/saved/etc/config/gl-cloud"
-		check test "$(stat -c %a "$root/etc/config/gl-cloud")" = 640
+		if grep -q owner-copy-test "$root/etc/config/gl-cloud"; then exit 1; fi
+		check test "$(stat -c %a "$root/etc/config/gl-cloud")" = 600
 		check cmp -s "$root/usr/bin/gl-cloud" "$root/rom/usr/bin/gl-cloud"
 		if [ "$replacement" = changed ]; then
 			check cmp -s "$root/usr/bin/new-cloud-file" "$root/rom/usr/bin/new-cloud-file"
@@ -571,7 +442,7 @@ for pm in opkg apk; do
 	install_files
 	# A stricter original mode must never be recorded as 0755.
 	chmod 750 "$root/etc"
-	run 0 remove
+	run 0 remove --yes
 	check test "$(grep -cF "$notice" "$work/out")" = 0
 	check test "$(grep -c '^parent=' "$root/$state/state")" = 0
 	archive "$work/no-parent.tar"
@@ -595,6 +466,16 @@ for pm in opkg apk; do
 		if [ "$scenario" != bound ]; then stock_defaults; fi
 		unpack "$work/$pm-same.tar"
 		st=$root/$state
+		# Exercise old sealed data validation with a synthetic v1.0.x record.
+		mkdir -p "$st/saved/etc/config"
+		printf 'owner-copy-test\n' >"$st/saved/etc/config/gl-cloud"
+		printf 'rt\n' >"$st/saved/etc/config/rtty"
+		printf 'F\t/usr/lib/gl-cloud/a.lua\nC\t/etc/config/gl-cloud\nC\t/etc/config/rtty\n' >"$st/manifest"
+		printf '0640\t/etc/config/gl-cloud\n0600\t/etc/config/rtty\n' >"$st/modes"
+		chmod 600 "$st/saved/etc/config/"*
+		sed '1,2d;s/^options=.*/options=core/;s/^engine=.*/engine=1.0.9/' "$st/state" >"$work/fields"
+		seal=$({ cat "$work/fields"; for path in manifest modes saved/etc/config/gl-cloud saved/etc/config/rtty; do sha256sum <"$st/$path"; done; } | sha256sum)
+		{ printf 'format=2\nsha256=%s\n' "${seal%% *}"; cat "$work/fields"; } >"$st/state"
 		want=3
 		# Use private modes for these refusal tests so directory repair cannot mask payload writes.
 		find "$st" -type d -exec chmod 700 {} +
@@ -639,14 +520,13 @@ for pm in opkg apk; do
 			run 0 reapply
 			unchanged 0 verify
 			continue ;;
-		mesh)
+		mesh|bound)
 			cp "$root/etc/config/gl-mesh" "$work/mesh-before"
 			run 0 reapply
 			unchanged 0 verify
 			unchanged 0 reapply
 			check cmp "$work/mesh-before" "$root/etc/config/gl-mesh"
 			continue ;;
-		bound) want=5 ;;
 		dependent) want=4 ;;
 		runtime-error) echo ERROR >"$root/tmp/procd-gl-alarm"; want=8 ;;
 		runtime-pending)
@@ -657,12 +537,6 @@ for pm in opkg apk; do
 		image) rm "$root/.fygc-synthetic-fixture" ;;
 		esac
 		unchanged "$want" reapply
-		if [ "$scenario" = bound ]; then
-			unchanged 0 status
-			check grep -qx 'bound yes' "$work/out"
-			check grep -qx 'fygc removed' "$work/out"
-			check grep -qx 'state stock' "$work/out"
-		fi
 		check test ! -e "$root/tmp/fygc-calls"
 		case "$scenario" in
 		lost-entry|lost-mode|edited-mode|truncated-backup|edited-backup|altered-scope|missing-digest|corrupt-digest|changed-engine|changed-firmware)
@@ -673,32 +547,20 @@ for pm in opkg apk; do
 	label="$pm restoring phase cannot become boot intent"
 	fixture phase-flip stock
 	stock_defaults
-	run 0 remove
+	run 0 remove --yes
 	st=$root/$state
 	mv "$root/rom/usr/lib/gl-cloud/a.lua" "$work/withheld"
-	run 1 restore
-	check grep -qxF phase=restoring "$st/state"
-	check test -f "$root/usr/bin/gl-cloud"
+	unchanged 4 restore
+	check grep -qxF phase=removed "$st/state"
+	check test ! -e "$root/usr/bin/gl-cloud"
 	mv "$work/withheld" "$root/rom/usr/lib/gl-cloud/a.lua"
-	cp -p "$st/state" "$work/restoring"
-	sed -i 's/^phase=restoring$/phase=removed/' "$st/state"
+	cp "$st/state" "$work/removed"
+	sed -i 's/^phase=removed$/phase=restoring/' "$st/state"
 	unchanged 3 reapply
 	unchanged 3 restore
-	check test -f "$root/usr/bin/gl-cloud"
-	cp -p "$work/restoring" "$st/state"
-	unchanged 3 reapply
+	cp "$work/removed" "$st/state"
 	run 0 restore
 	check test ! -e "$st"
-	check cmp -s "$root/usr/lib/gl-cloud/a.lua" "$root/rom/usr/lib/gl-cloud/a.lua"
-
-	label="$pm legacy manual restore"
-	fixture legacy stock
-	run 0 remove --yes
-	sed -i '/^format=/d; /^sha256=/d' "$root/$state/state"
-	unchanged 3 reapply
-	run 0 restore
-	check test ! -e "$root/$state"
-
 	label="$pm interrupted completion"
 	fixture completion stock
 	chmod 775 "$root/rom/etc"
@@ -717,17 +579,16 @@ for pm in opkg apk; do
 	check grep -qxF phase=removing "$root/$state/state"
 	set -- "$root/$state"/state.tmp.*
 	check grep -qxF phase=removed "$1"
-	unchanged 3 reapply
-	run 0 remove --yes
+	run 0 reapply
 	unchanged 0 reapply
 	run 0 restore
 
 	label="$pm empty saved omitted"
-	fixture empty none
+	fixture empty stock
 	install_files
-	run 0 remove
+	run 0 remove --yes
 	archive "$work/empty.tar"
-	fixture emptynew none
+	fixture emptynew stock
 	unpack "$work/empty.tar"
 	check test ! -e "$root/$state/saved"
 	run 0 reapply
@@ -735,34 +596,7 @@ for pm in opkg apk; do
 	check test "$(stat -c %a "$root/$state/saved")" = 700
 	unchanged 0 reapply
 
-	label="$pm obsolete and conflicting entries"
-	fixture obsolete stock
-	stock_defaults
-	unpack "$work/$pm-same.tar"
-	obsolete=/usr/lib/gl-cloud/a.lua
-	sed -i '\|^/usr/lib/gl-cloud/a.lua$|d' "$lists/gl-sdk4-cloud.list"
-	rm "$root$obsolete" "$root/rom$obsolete"
-	printf "\toption other 'other-copy'\n" >>"$root/etc/config/gl-cloud"
-	run 0 reapply
-	check test -f "$root/$state/saved/etc/config/gl-cloud.fygc-1"
-	dup=$root/$state/saved/etc/config/gl-cloud.fygc-1
-	cp -p "$dup" "$work/dup"
-	printf x >>"$dup"
-	unchanged 3 reapply
-	unchanged 3 restore
-	cp -p "$work/dup" "$dup"
-	# CLI recovery may be partial. The dashboard must refuse before the first write.
-	export FYGC_CORE_ONLY=1
-	unchanged 0 status
-	check grep -qxF 'recovery review' "$work/out"
-	unchanged 13 restore
-	unchanged 0 verify
-	unset FYGC_CORE_ONLY
-	run 1 restore
-	check grep -qxF "put $obsolete missing-in-image" "$work/out"
-	check grep -qxF 'config /etc/config/gl-cloud additional-copy' "$work/out"
-	check test -f "$root/$state/saved/etc/config/gl-cloud.fygc-1"
-	check cmp -s "$root/$state/saved/etc/config/gl-cloud" "$root/etc/config/gl-cloud"
+	# Defaults tests cover discarded obsolete and conflicting entries.
 done
 # Bind a recording stub over the fixed engine location inside a disposable /usr/bin. Exercise the
 # retained boot symlink through a synthetic dispatcher. The stub records the command and whether

@@ -110,6 +110,15 @@ trial grep grep -qxF sample "$dir/file"
 # Dollar-zero belongs to awk.
 # shellcheck disable=SC2016
 trial awk awk -F x '$0=="sample" {found=1} END{exit !found}' "$dir/file"
+# The ownership pass uses awk to read package lists named on stdin.
+inventory_probe() {
+	printf '%s\n' "$dir/file" | awk '
+		{while ((rc=(getline line < $0))>0) if(line=="sample") n++
+		 if(rc<0) exit 1
+		 close($0)}
+		END {if(n!=1) exit 1}'
+}
+trial inventory inventory_probe
 trial kill kill -0 "$$"
 trial sleep sleep 0
 trial rm rm -f "$dir/link"

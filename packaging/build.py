@@ -18,6 +18,13 @@ NAME = "gl-fygc-helper"
 DESCRIPTION = ("Remove or restore GoodCloud. Install or upgrade may contact GitHub once "
                "for recovery files even in Manual mode, revealing version and public IP.")
 EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1797033600"))
+KIT_DIR = f"usr/share/{NAME}"
+KIT = {
+    "KEYRING": "7d01a00618ba1e8332272abc3b4f6bacf58103bc13ee759a5f65237bc26ecbf8",
+    "gl-open-repo-setup.sh": "39bc8263500ecc494dce4eef1bb5848beced226fb17669d9725b56ab922e1780",
+    "gl-open-repo-keyring_1.1.0_all.ipk": "11850b4549f1ea86aaf2acd0ec84297536c72711c4f17cb5d3ac80ebd2c2cb80",
+    "gl-open-repo-keyring-1.1.0.apk": "11a233d1fec0320c0e5fc52dd27243ad4bc61965ac347f4f862b23262ce4dcdd",
+}
 FILES = {
     "usr/bin/gl-fygc-helper": ("scripts/gl-fygc-helper", 0o755),
     "usr/bin/fygc-verify": ("scripts/fygc-verify", 0o755),
@@ -29,6 +36,7 @@ FILES = {
     "www/fygc.js": ("www/fygc.js", 0o644),
     "lib/upgrade/keep.d/gl-fygc-helper": ("upgrade/keep.d/gl-fygc-helper", 0o644),
     "lib/upgrade/keep.d/gl-fygc-ui": ("upgrade/keep.d/gl-fygc-ui", 0o644),
+    **{f"{KIT_DIR}/{file}": (f"repo/{file}", 0o644) for file in KIT},
 }
 LINK = "etc/rc.d/S11gl-fygc-helper"
 
@@ -78,6 +86,9 @@ def payload(update_key=None, apk_sign_key=None, apk_public_key=None,
             if path.is_symlink() or not path.is_file():
                 raise ValueError(source)
             data[name] = (path.read_bytes(), mode)
+    for file, expected in KIT.items():
+        if hashlib.sha256(data[f"{KIT_DIR}/{file}"][0]).hexdigest() != expected:
+            raise ValueError("Setup kit checksum mismatch: " + file)
     if update_key is not None:
         working, raw = usign_public(update_key)
         reserve = b""
@@ -122,7 +133,11 @@ def archive(entries):
             info = tarfile.TarInfo("./" + name)
             info.mode = mode
             info.mtime = EPOCH
-            if isinstance(value, str):
+            if value is None:
+                info.type = tarfile.DIRTYPE
+                info.uname = info.gname = "root"
+                tar.addfile(info)
+            elif isinstance(value, str):
                 info.type, info.linkname = tarfile.SYMTYPE, value
                 tar.addfile(info)
             else:
@@ -132,7 +147,8 @@ def archive(entries):
 
 
 def build_ipk(out, version, files, hook):
-    data = archive(files)
+    # opkg needs the private kit directory before its files on a fresh router.
+    data = archive({KIT_DIR: (None, 0o755), **files})
     control = (f"Package: {NAME}\nVersion: {version}-1\nArchitecture: all\n"
                f"Description: {DESCRIPTION}\nLicense: GPL-3.0-or-later\n"
                f"Installed-Size: {len(gzip.decompress(data))}\n")
@@ -200,15 +216,19 @@ def main():
     files = payload(args.update_key, args.apk_sign_key, args.apk_public_key,
                     args.reserve_update_key, args.reserve_apk_public_key)
     args.out.mkdir(parents=True, exist_ok=not args.apk_public_key)
+    write_packages(args.out, files, args.apk, args.apk_sign_key)
+
+
+def write_packages(out, files, apk, sign_key):
     version = re.search(rb'^VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$', files["usr/bin/gl-fygc-helper"][0], re.M)
     if not version:
         raise ValueError("Missing engine version")
     release = version[1].decode()
     digest = hashlib.sha256(files["usr/bin/gl-fygc-helper"][0]).hexdigest().encode()
     hook = (ROOT / "packaging/reload").read_bytes().replace(b"@ENGINE_HASH@", digest)
-    build_ipk(args.out, release, files, hook)
-    if args.apk:
-        build_apk(args.out, release, files, hook, args.apk, args.apk_sign_key)
+    build_ipk(out, release, files, hook)
+    if apk:
+        build_apk(out, release, files, hook, apk, sign_key)
 
 
 if __name__ == "__main__":

@@ -4,10 +4,37 @@ From the repository root, run `python3 packaging/build.py` for an unsigned IPK. 
 build an unsigned APK, pass `--apk /path/to/apk` with native apk-tools v3. Output goes
 under `build/`. Do not publish these test artifacts. Set SOURCE_DATE_EPOCH for a release.
 The build only reads the listed project files. It embeds a separate SHA-256 digest for
-each of eight companion files in the engine. The startup symlink is checked separately.
+each companion file in the engine. The startup symlink is checked separately.
+
+The four files in [src/repo](../src/repo) come from the gl-open-repo setup kit at revision
+`76f9336447ad019b574d1ee889e5901f73d625f4` and its pinned keyring 1.1.0 release. Both FYGC
+packages carry both keyring formats under `/usr/share/gl-fygc-helper/`. The files stay together
+in the Keep Settings list. An installed keyring and the router's feed settings are separate.
+
+To reproduce the bundle offline with gl-open-repo checked out alongside this project, put the
+two original packages named in [KEYRING](../src/repo/KEYRING) in an existing directory and set
+`KEYRING_DIR` to its path. Use a fresh destination and compare before replacing any files.
+
+```sh
+sh ../gl-open-repo/kit/fetch-keyring.sh --from "$KEYRING_DIR" build/repo
+diff -r src/repo build/repo
+```
+
+The builder checks all four files against SHA-256 values in `packaging/build.py` before writing
+either package. When updating the kit, review the setup script and the release checksums, then
+update the pins and any changed filenames in the engine, keep list and package tests together.
 
 Run `python3 tests/packages.py /path/to/apk` for two independent builds, package content
 and owner checks, isolated offline APK installation and removal, and stubbed reload tests.
+The IPK test starts without the kit directory and processes members in archive order.
+The directory must precede its files. On the MT3000 with 4.11.5, opkg can register
+missing files and return success even when extraction fails.
+
+For hardware validation, install the actual IPK on a router without the kit directory
+and repeat as an upgrade from v1.1.0. Check that the directory is absent before each
+test, since an uninstall can leave it behind. Run `gl-fygc-helper verify-package` and
+check its exit status, the startup link, and `nginx -t` after each installation.
+
 The APK lifecycle uses a temporary root with scripts disabled. The synthetic hook tests redirect
 the device paths and stub nginx and ubus. Never run these hooks directly on the
 development machine.
@@ -40,6 +67,11 @@ gone, request help before reinstalling or attempting manual cleanup.
 
 ## Recovery after a firmware change
 
+For v1.1.0 and later, see [Switching to firmware defaults](#switching-to-firmware-defaults) first.
+Resolve any interrupted operation with the version that started it before upgrading.
+
+### Recovery on v1.0.x only
+
 In v1.0.9, FYGC checks the firmware and live opkg lists before retiring a
 record for `/etc/init.d/rtty` and its startup links. An absent script alone
 is insufficient. FYGC expects the terminal binary and RPC handler to remain.
@@ -61,7 +93,7 @@ and check `gl-fygc-helper verify`. Leave the original record in place.
 
 **If the built-in updater is blocked on an older release**, do not uninstall
 FYGC or use the first-install script. Back up your settings locally. If your
-configured feed offers v1.0.9 or later, use the router’s existing package
+configured feed offers v1.0.9, use the router’s existing package
 manager to upgrade FYGC in place. Stop if it proposes removal, replacement
 of another package or a downgrade. If unsure, [report the issue](../docs/troubleshooting.md)
 first. Verify the installed version with `gl-fygc-helper status` before continuing.
@@ -119,6 +151,27 @@ It cannot replace a stale cache during review, install an upgrade or clear FYGC-
 This preserves the existing pair while the recovery record is in question.
 An older pair cannot register the new version. Postpone firmware upgrades
 until the review is resolved and the cache is ready.
+
+## Switching to firmware defaults
+
+FYGC v1.1.0 and later use the current firmware for every restore. There is no
+separate switch or archive command. Finish any interrupted v1.0.x operation
+before upgrading. Restore with the old version first if you need old settings.
+
+FYGC validates an existing completed record before discarding saved settings
+on reapply or restore. The removal marker is written before cleanup. After
+a power loss, run `gl-fygc-helper reapply` from a local connection and check
+`gl-fygc-helper status`. A preview or status check never deletes settings.
+FYGC also checks for a sealed v1.0.x conflict archive. A recognized archive is
+deleted during removal, reapply or restore. An unrecognized archive stays in place.
+Older versions cannot read the new marker. Restore before downgrading FYGC.
+
+During restore, FYGC checks the installed package lists against the firmware,
+copies the current payload and builds disabled settings from its templates.
+It uses the firmware's startup links for GoodCloud, Site-to-Site and AstroWarp
+when present. It leaves remote terminal and alarm startup off and does not
+rerun one-time setup scripts. The earlier duplicate and startup-link recovery
+options described for v1.0.x do not apply to v1.1.0 or later.
 
 ## Interrupted operations
 
@@ -183,37 +236,12 @@ until the review is resolved and the cache is ready.
   `gl-fygc-helper preferences manual` locally to stop checks and remove a malformed
   private record. Verify status before opting back in. If ownership, permissions,
   link count or size checks fail, preserve the file for manual inspection.
-* On an interrupted removal, keep the original file and the entire private
-  journal together. If the source disappeared or the staged bytes differ,
-  preserve both for manual inspection. Do not delete temporary files.
-* Boot can discard one complete temporary checkpoint that exactly matches the
-  verified record and running firmware. It can also recover one interrupted switch
-  update when the marker matches the checkpoint and original mode. An empty legacy
-  marker never authorizes a permission change at boot. Initial manual removal
-  and incomplete edits to the manifest or saved data have no such authorization.
-  Do not bypass an integrity refusal. Preserve the journal and review the CLI preview.
-* The helper refuses to save files owned by a different user. Investigate the reported
-  path before changing anything. The saved copies must stay private to the journal owner.
-* Restore checks the owner and permissions of `/etc` before changing files. If an
-  upgrade changed a service's startup priority, FYGC can retire the old link when
-  the new firmware and recovery record agree on its replacement. If priorities
-  conflict, inspect the links and keep the recovery record intact.
-* If cleanup stops before the journal moves, retry restore. FYGC checks an
-  incomplete receipt against the original journal and refuses unexpected bytes.
-  After restore, the helper moves its journal to `/etc/.gl-fygc-restored/journal`
-  before cleanup. The next boot or write can finish removing matching files.
-  Cleanup checks the receipt checksum even when only the receipt remains.
-  If a retry finishes that cleanup, the CLI reports `restore cleanup completed`.
-  A separate restore request with no journal or receipt still fails.
-  An unexpected or changed file stops cleanup. Keep this directory private.
-* FYGC calls `sync` after publishing the state record, before removing a
-  backed-up source and before renaming a restored copy into place. These
-  steps reduce the window for data loss. Keep a separate backup.
-* A CLI restore with `--keep-duplicates` requires a sealed record with extra copies.
-  If interrupted during a copy, preview and retry with the same option. FYGC
-  validates the interrupted copy reservation before clearing it.
-  It archives the full journal separately instead of running the cleanup step.
-  The conflict archive is outside the upgrade keep lists and survives plugin deletion.
+* For removals with v1.1.0 or later, connect locally and use **Resume removal** if offered. Restoration
+  requires a completed removal. If restoration stops, use **Retry restoration** when offered.
+  Leave unexpected files alone and follow the [dashboard warning](../docs/troubleshooting.md).
+  Older releases used a private journal and could offer `restore --keep-duplicates`. Do not
+  use that option with v1.1.0 or later.
+
 * An interrupted uninstall can leave a receipt beside the engine. Repeat the preview
   and confirm the same operation only after checking the cloud state. The helper
   checks the engine, package registration, remaining files and startup link again.
@@ -282,6 +310,14 @@ The manifest builder takes `--apk` (native apk-tools), `--out` (a new directory)
 `--update-key` (the public usign key to embed). Every release also requires `--apk-sign-key`
 to sign the native APK before hashing. The builder checks the APK against the public key
 embedded in the IPK. FYGC uses that key only for its APK transactions.
+
+Starting with v1.1.0, pass the working P-256 public key to `manifest.py` with
+`--apk-public-key` alongside `--apk-sign-key`. This lets the builder embed
+the supplied public key and pass the signing path only to `apk mkpkg --sign-key`.
+An invalid or mismatched public key stops the release. Older callers can omit
+`--apk-public-key` to derive the public key from the signing key as before.
+The standalone `build.py` command still accepts only one of these two options.
+
 The optional `--published` timestamp defaults to build time in Unix seconds. It is signed
 and has no expiry. Use a strictly increasing timestamp for each publication. Opted-in
 routers reject a publication older than the one they have cached. An old, valid release
@@ -339,7 +375,8 @@ The SSH installer and managed updater handle caching themselves. The hook skips
 the worker when it confirms the parent’s lock and writes the installation receipt.
 The worker uses the FYGC writer lock and the same installation and state
 checks as an update. It requests only the installed tag, verifies both
-formats and never changes the update schedule or the last check result.
+formats and preserves the update mode. The [v1.2.0 repair](#recovering-an-interrupted-fygc-update)
+can clear a verified installation warning before the download.
 This [one-time download](../docs/offline-registration.md#fygc-integration)
 also applies in Manual mode.
 
@@ -537,6 +574,17 @@ below before clearing the flag with `gl-fygc-helper preferences manual` and opti
 back in. Changing modes does not repair a damaged installation.
 
 ## Recovering an interrupted FYGC update
+
+On opkg, an update to v1.2.0 could register FYGC without installing its four
+repository setup files. Installing the corrected v1.2.1 IPK directly over the
+failed update lets the post-install worker check for this case. It requires the
+v1.2.0 release's repair record and an exact match between the quarantined nginx
+file and the verified active copy. It checks package ownership, version, cloud
+state and nginx before removing the duplicate and clearing the warning. The
+same checks run on an explicit `refresh-cache`. This repair works even if the
+subsequent download fails. Check the cache separately before upgrading firmware.
+
+If FYGC-304 remains, leave the files in place and follow the checks below.
 
 If the update stopped before installation, check release access, temporary space and package
 manager availability. Wait for any firmware upgrade to finish. If restore cleanup is pending,
