@@ -107,6 +107,15 @@ On the Beryl AX, we tested automatic removal after these firmware upgrades with
 - 4.11.2-op25 → 4.11.5 (`apk` → `opkg`). FYGC 1.1.0 registered automatically with
   `opkg` after the upgrade. GoodCloud was removed and Dynamic DNS settings were unchanged.
 
+We also tested the reverse path on the same Beryl AX.
+
+- **4.11.5 → 4.11.2-op25** (`opkg` → `apk`). After this forced firmware downgrade,
+  FYGC 1.1.0 registered automatically with `apk`. GoodCloud was still removed and Dynamic DNS
+  settings matched the pre-downgrade configuration.
+
+**This test confirmed FYGC recovery on this router only.** It does not establish that a forced
+firmware downgrade is safe for other settings, services or router models.
+
 ### Community success reports
 
 Community members on Discord and Reddit report that FYGC works on **Brume 3** (4.9.2),
